@@ -1235,23 +1235,68 @@ section.fxa-card[data-forex-admin-market-providers] {
   flex: 1 1 100%;
 }
 
-/* Admin API Access */
+/* Admin API Access — content-driven compact panel (~40% shorter) */
 [data-forex-admin-mt5-hfm] [data-mt5-admin-access] {
   display: grid;
-  gap: 0.3rem;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  align-content: start;
+  align-self: start;
+  height: fit-content;
+  min-height: 0;
+  gap: 0.18rem 0.65rem;
+  padding: 0.4rem 0.65rem;
+}
+
+[data-forex-admin-mt5-hfm] [data-mt5-admin-access] > h3 {
+  grid-column: 1 / -1;
+  margin: 0;
+  font-size: 0.72rem;
+  line-height: 1.2;
+}
+
+[data-forex-admin-mt5-hfm] [data-mt5-admin-access] > .fxa-muted {
+  grid-column: 1 / -1;
+  margin: 0;
+  font-size: 0.68rem;
+  line-height: 1.25;
 }
 
 [data-forex-admin-mt5-hfm] [data-mt5-admin-access] > ul {
+  grid-column: 1;
   margin: 0;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 0.35rem 0.55rem;
+  gap: 0.25rem 0.45rem;
+}
+
+[data-forex-admin-mt5-hfm] [data-mt5-admin-access] > ul > li {
+  padding: 0;
+  line-height: 1.2;
 }
 
 [data-forex-admin-mt5-hfm] [data-mt5-admin-access] > .fxa-btn {
-  justify-self: start;
+  grid-column: 2;
+  justify-self: end;
+  align-self: center;
   min-height: 30px;
+  padding: 0.28rem 0.55rem;
+}
+
+[data-forex-admin-mt5-hfm] [data-mt5-admin-access] > .fxa-row {
+  grid-column: 1 / -1;
+}
+
+@media (max-width: 640px) {
+  [data-forex-admin-mt5-hfm] [data-mt5-admin-access] {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  [data-forex-admin-mt5-hfm] [data-mt5-admin-access] > .fxa-btn {
+    grid-column: 1;
+    justify-self: start;
+  }
 }
 
 /* Mode & Environment */
