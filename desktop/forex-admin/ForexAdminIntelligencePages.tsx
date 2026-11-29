@@ -1,8 +1,33 @@
 import { useEffect, useMemo, useState } from "react";
+import {
+  Activity,
+  BookOpen,
+  Brain,
+  ClipboardList,
+  Cpu,
+  Database,
+  History,
+  Info,
+  KeyRound,
+  RefreshCw,
+  Save,
+  Settings2,
+  ShieldCheck,
+  Trash2,
+} from "lucide-react";
 import { forexIntelligenceApi, forexOpenAiApi, forexProvidersApi } from "./api";
 
 function Badge({ value, tone }: { value: string; tone?: "ok" | "warn" | "danger" }) {
   return <span className="fxa-badge" data-tone={tone}>{value}</span>;
+}
+
+function Cap({ label, on }: { label: string; on: boolean }) {
+  return (
+    <span className="fxa-cap" data-on={on ? "true" : "false"}>
+      <span className="fxa-cap-dot" aria-hidden="true" />
+      {label}: {String(on)}
+    </span>
+  );
 }
 
 type OpenAiModelRow = {
@@ -115,35 +140,44 @@ export function ForexAdminAiConfigurationPage() {
 
   return (
     <div data-forex-admin-ai-configuration>
-      <section className="fxa-card">
-        <h2>AI Configuration</h2>
+      <section className="fxa-card fxa-ai-overview">
+        <h2>
+          <Settings2 size={16} strokeWidth={2} aria-hidden="true" />
+          AI Configuration
+        </h2>
         <p className="fxa-muted">
           Control panel for existing Forex AI infrastructure. External memory + knowledge only.
         </p>
-        <div className="fxa-row" style={{ gap: 8, flexWrap: "wrap" }}>
+        <div className="fxa-ai-status-row">
           <Badge value="MODEL TRAINING: Not active" tone="warn" />
           <Badge value="MEMORY LEARNING: Active" tone="ok" />
           <Badge value="KNOWLEDGE RETRIEVAL: Active" tone="ok" />
         </div>
       </section>
 
-      <section className="fxa-card">
-        <h3>Read-only system information</h3>
+      <section className="fxa-card fxa-ai-readonly">
+        <h3>
+          <Info size={15} strokeWidth={2} aria-hidden="true" />
+          Read-only system information
+        </h3>
         <p className="fxa-muted">{note}</p>
-        <ul>
-          <li>Provider: {String(readOnly.provider)}</li>
-          <li>Model ID: {String(readOnly.modelId)}</li>
-          <li>Preferred: {String(readOnly.preferredModel)}</li>
-          <li>Model status: {String(readOnly.modelStatus)}</li>
-          <li>Ollama exposure: {String(readOnly.ollamaExposure)}</li>
-          <li>Ollama host: {String(readOnly.ollamaHostDisplay)}</li>
-          <li>Prompt version: {String(readOnly.promptVersion)}</li>
-          <li>Decision engines: scenario / confirmation / invalidation / risk — ACTIVE</li>
-        </ul>
+        <div className="fxa-info-grid">
+          <div className="fxa-info-tile"><span>Provider</span><strong>{String(readOnly.provider)}</strong></div>
+          <div className="fxa-info-tile"><span>Model ID</span><strong>{String(readOnly.modelId)}</strong></div>
+          <div className="fxa-info-tile"><span>Preferred model</span><strong>{String(readOnly.preferredModel)}</strong></div>
+          <div className="fxa-info-tile"><span>Model status</span><strong>{String(readOnly.modelStatus)}</strong></div>
+          <div className="fxa-info-tile"><span>Ollama exposure</span><strong>{String(readOnly.ollamaExposure)}</strong></div>
+          <div className="fxa-info-tile"><span>Ollama host</span><strong>{String(readOnly.ollamaHostDisplay)}</strong></div>
+          <div className="fxa-info-tile"><span>Prompt version</span><strong>{String(readOnly.promptVersion)}</strong></div>
+          <div className="fxa-info-tile"><span>Decision engines</span><strong>scenario / confirmation / invalidation / risk — ACTIVE</strong></div>
+        </div>
       </section>
 
       <section className="fxa-card fxa-openai-config" data-forex-admin-openai-config>
-        <h3>OpenAI provider (Phase 44A)</h3>
+        <h3>
+          <Brain size={15} strokeWidth={2} aria-hidden="true" />
+          OpenAI provider (Phase 44A)
+        </h3>
         <p className="fxa-muted fxa-openai-lead">
           Server-side encrypted API key for independent snapshot analysis. The key is never returned by GET,
           never shown after save, and never stored in browser storage.
@@ -185,7 +219,10 @@ export function ForexAdminAiConfigurationPage() {
 
         <div className="fxa-openai-form">
           <div className="fxa-openai-field">
-            <label htmlFor="fxa-openai-key">API key (write-only)</label>
+            <label htmlFor="fxa-openai-key">
+              <KeyRound size={13} strokeWidth={2} aria-hidden="true" />
+              API key (write-only)
+            </label>
             <input
               id="fxa-openai-key"
               type="password"
@@ -218,6 +255,7 @@ export function ForexAdminAiConfigurationPage() {
                     .finally(() => setOpenAiBusy(false));
                 }}
               >
+                <Save size={14} strokeWidth={2} aria-hidden="true" />
                 {openAiBusy ? "Saving…" : "Save encrypted key"}
               </button>
               <button
@@ -248,6 +286,7 @@ export function ForexAdminAiConfigurationPage() {
                     .finally(() => setOpenAiBusy(false));
                 }}
               >
+                <ShieldCheck size={14} strokeWidth={2} aria-hidden="true" />
                 Verify connection
               </button>
               <button
@@ -268,6 +307,7 @@ export function ForexAdminAiConfigurationPage() {
                     .finally(() => setOpenAiBusy(false));
                 }}
               >
+                <Trash2 size={14} strokeWidth={2} aria-hidden="true" />
                 Clear key
               </button>
             </div>
@@ -275,7 +315,10 @@ export function ForexAdminAiConfigurationPage() {
 
           <div className="fxa-openai-field">
             <div className="fxa-openai-model-head">
-              <label htmlFor="fxa-openai-model-search">Model</label>
+              <label htmlFor="fxa-openai-model-search">
+                <Cpu size={13} strokeWidth={2} aria-hidden="true" />
+                Model
+              </label>
               <button
                 type="button"
                 className="fxa-btn-secondary fxa-openai-refresh"
@@ -314,6 +357,7 @@ export function ForexAdminAiConfigurationPage() {
                     .finally(() => setOpenAiBusy(false));
                 }}
               >
+                <RefreshCw size={13} strokeWidth={2} aria-hidden="true" />
                 Refresh models
               </button>
             </div>
@@ -403,6 +447,7 @@ export function ForexAdminAiConfigurationPage() {
                     .finally(() => setOpenAiBusy(false));
                 }}
               >
+                <Save size={14} strokeWidth={2} aria-hidden="true" />
                 Save model
               </button>
             </div>
@@ -412,80 +457,101 @@ export function ForexAdminAiConfigurationPage() {
       </section>
 
       <section className="fxa-card" data-forex-admin-market-providers>
-        <h3>Market Data Providers</h3>
+        <h3>
+          <Database size={15} strokeWidth={2} aria-hidden="true" />
+          Market Data Providers
+        </h3>
         <p className="fxa-muted">
           Phase 31 unified registry — BINANCE + FXCM. Trading disabled. No cross-provider fallback.
           {unifiedNote ? ` ${unifiedNote}` : ""}
         </p>
         {providers.length === 0 ? (
           <p className="fxa-muted">Loading provider status…</p>
-        ) : providers.map((p) => {
-          const info = p.info;
-          const health = p.health;
-          const caps = (info.capabilities as Record<string, boolean>) ?? {};
-          const isFxcm = String(info.provider) === "FXCM";
-          return (
-            <article key={String(info.provider)} style={{ marginBottom: 12 }} data-provider={String(info.provider)}>
-              <strong>{String(info.displayName ?? info.provider)}</strong>
-              {" · "}
-              <Badge
-                value={String(health.status)}
-                tone={health.status === "CONNECTED" ? "ok" : health.status === "NOT_CONFIGURED" || health.status === "DISABLED" ? "warn" : "danger"}
-              />
-              {" · "}{String(health.environmentLabel ?? "")}
-              <ul>
-                <li>instruments: {String(caps.instruments)}</li>
-                <li>liveQuotes: {String(caps.liveQuotes)}</li>
-                <li>streamingQuotes: {String(caps.streamingQuotes)}</li>
-                <li>historicalPrices: {String(caps.historicalPrices)}</li>
-                <li>candles: {String(caps.candles)}</li>
-                <li>liveCandles: {String(caps.liveCandles)}</li>
-                <li>trading: {String(caps.trading)}</li>
-                {isFxcm ? (
-                  <>
-                    <li>authenticated: {String(health.authenticated)}</li>
-                    <li>liveStreamEnabled: {String(health.liveStreamEnabled)}</li>
-                    <li>CONNECTED ≠ LIVE</li>
-                  </>
-                ) : null}
-              </ul>
-            </article>
-          );
-        })}
+        ) : (
+          <div className="fxa-provider-grid">
+            {providers.map((p) => {
+              const info = p.info;
+              const health = p.health;
+              const caps = (info.capabilities as Record<string, boolean>) ?? {};
+              const isFxcm = String(info.provider) === "FXCM";
+              return (
+                <article
+                  key={String(info.provider)}
+                  className="fxa-provider-card"
+                  data-provider={String(info.provider)}
+                >
+                  <header className="fxa-provider-head">
+                    <strong>
+                      <Activity size={14} strokeWidth={2} aria-hidden="true" />
+                      {String(info.displayName ?? info.provider)}
+                    </strong>
+                    <div className="fxa-provider-meta">
+                      <Badge
+                        value={String(health.status)}
+                        tone={health.status === "CONNECTED" ? "ok" : health.status === "NOT_CONFIGURED" || health.status === "DISABLED" ? "warn" : "danger"}
+                      />
+                      <span className="fxa-provider-env">{String(health.environmentLabel ?? "")}</span>
+                    </div>
+                  </header>
+                  <div className="fxa-cap-grid">
+                    <Cap label="instruments" on={Boolean(caps.instruments)} />
+                    <Cap label="liveQuotes" on={Boolean(caps.liveQuotes)} />
+                    <Cap label="streamingQuotes" on={Boolean(caps.streamingQuotes)} />
+                    <Cap label="historicalPrices" on={Boolean(caps.historicalPrices)} />
+                    <Cap label="candles" on={Boolean(caps.candles)} />
+                    <Cap label="liveCandles" on={Boolean(caps.liveCandles)} />
+                    <Cap label="trading" on={Boolean(caps.trading)} />
+                    {isFxcm ? (
+                      <>
+                        <Cap label="authenticated" on={Boolean(health.authenticated)} />
+                        <Cap label="liveStreamEnabled" on={Boolean(health.liveStreamEnabled)} />
+                        <span className="fxa-cap fxa-cap-note">CONNECTED ≠ LIVE</span>
+                      </>
+                    ) : null}
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        )}
       </section>
 
-      <section className="fxa-card">
-        <h3>Configurable settings</h3>
-        <div className="fxa-row" style={{ gap: 12, flexWrap: "wrap", alignItems: "center" }}>
-          <label>
+      <section className="fxa-card fxa-ai-settings">
+        <h3>
+          <Settings2 size={15} strokeWidth={2} aria-hidden="true" />
+          Configurable settings
+        </h3>
+        <div className="fxa-settings-grid">
+          <label className="fxa-check">
             <input
               type="checkbox"
               checked={settings.knowledgeRagEnabled}
               onChange={(e) => setSettings({ ...settings, knowledgeRagEnabled: e.target.checked })}
             />
-            {" "}Knowledge RAG enabled
+            <BookOpen size={13} strokeWidth={2} aria-hidden="true" />
+            Knowledge RAG enabled
           </label>
-          <label>
+          <label className="fxa-check">
             <input
               type="checkbox"
               checked={settings.memoryRetrievalEnabled}
               onChange={(e) => setSettings({ ...settings, memoryRetrievalEnabled: e.target.checked })}
             />
-            {" "}Memory retrieval enabled
+            <Brain size={13} strokeWidth={2} aria-hidden="true" />
+            Memory retrieval enabled
           </label>
-          <label>
+          <label className="fxa-check">
             <input
               type="checkbox"
               checked={settings.compactPromptMode}
               onChange={(e) => setSettings({ ...settings, compactPromptMode: e.target.checked })}
             />
-            {" "}Compact prompt mode
+            Compact prompt mode
           </label>
-          <label>
-            Max memory examples{" "}
+          <label className="fxa-num">
+            Max memory examples
             <input
               className="fxa-input"
-              style={{ width: 64 }}
               type="number"
               min={0}
               max={3}
@@ -496,11 +562,10 @@ export function ForexAdminAiConfigurationPage() {
               })}
             />
           </label>
-          <label>
-            Prompt budget{" "}
+          <label className="fxa-num">
+            Prompt budget
             <input
               className="fxa-input"
-              style={{ width: 96 }}
               type="number"
               min={1600}
               max={2800}
@@ -512,22 +577,46 @@ export function ForexAdminAiConfigurationPage() {
             />
           </label>
           <button type="button" className="fxa-btn" disabled={saving} onClick={() => void save()}>
+            <Save size={14} strokeWidth={2} aria-hidden="true" />
             {saving ? "Saving…" : "Save safe settings"}
           </button>
         </div>
         {message ? <p className="fxa-muted">{message}</p> : null}
       </section>
 
-      <section className="fxa-card">
-        <h3>Configuration audit</h3>
+      <section className="fxa-card fxa-ai-audit">
+        <h3>
+          <History size={15} strokeWidth={2} aria-hidden="true" />
+          Configuration audit
+        </h3>
         {audit.length === 0 ? <p className="fxa-muted">No configuration changes yet.</p> : (
-          <ul>
-            {audit.slice(0, 20).map((a) => (
-              <li key={String(a.id)}>
-                {String(a.timestamp)} · {String(a.setting)}: {String(a.oldValue)} → {String(a.newValue)}
-              </li>
-            ))}
-          </ul>
+          <div className="fxa-audit-wrap">
+            <table className="fxa-audit-table">
+              <thead>
+                <tr>
+                  <th>
+                    <ClipboardList size={12} strokeWidth={2} aria-hidden="true" />
+                    Timestamp
+                  </th>
+                  <th>Setting</th>
+                  <th>Change</th>
+                </tr>
+              </thead>
+              <tbody>
+                {audit.slice(0, 20).map((a) => (
+                  <tr key={String(a.id)}>
+                    <td>{String(a.timestamp)}</td>
+                    <td>{String(a.setting)}</td>
+                    <td>
+                      <span className="fxa-audit-old">{String(a.oldValue)}</span>
+                      <span className="fxa-audit-arrow" aria-hidden="true">→</span>
+                      <span className="fxa-audit-new">{String(a.newValue)}</span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         )}
       </section>
     </div>
