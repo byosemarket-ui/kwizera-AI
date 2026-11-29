@@ -1,5 +1,13 @@
 import { useCallback, useEffect, useState } from "react";
 import {
+  Activity,
+  Cable,
+  KeyRound,
+  LogIn,
+  RefreshCw,
+  Trash2,
+} from "lucide-react";
+import {
   clearForexAdminSessionToken,
   forexProvidersApi,
   getForexAdminSessionToken,
@@ -335,7 +343,7 @@ export function ForexAdminMt5HfmPage() {
             Saving Live credentials does <strong>not</strong> authorize Live login, connection tests, or trading.
           </p>
         ) : null}
-        <div className="fxa-row" style={{ gap: 12, flexWrap: "wrap", alignItems: "end" }}>
+        <div className="fxa-row fxa-cred-fields">
           <label>
             {tab === "demo" ? "Demo" : "Live"} account number
             <input
@@ -369,7 +377,7 @@ export function ForexAdminMt5HfmPage() {
           </label>
           <label>
             Password
-            <span className="fxa-row" style={{ gap: 6, alignItems: "center" }}>
+            <span className="fxa-row fxa-cred-password">
               <input
                 type={showPassword ? "text" : "password"}
                 value={draft.password}
@@ -381,7 +389,7 @@ export function ForexAdminMt5HfmPage() {
               />
               <button
                 type="button"
-                className="fxa-btn"
+                className="fxa-btn fxa-cred-show"
                 onClick={() => setShowPassword((v) => !v)}
                 disabled={busy !== null}
               >
@@ -391,13 +399,15 @@ export function ForexAdminMt5HfmPage() {
           </label>
         </div>
 
-        <div className="fxa-row" style={{ gap: 8, flexWrap: "wrap", marginTop: 12 }}>
+        <div className="fxa-row fxa-cred-actions">
           <button
             type="button"
             className="fxa-btn"
+            data-cred-action="replace"
             disabled={busy !== null || !adminAuthorized}
             onClick={() => void saveCredentials()}
           >
+            <KeyRound size={14} strokeWidth={2} aria-hidden="true" />
             {busy === "save"
               ? "Saving…"
               : envStatus?.passwordConfigured
@@ -407,47 +417,62 @@ export function ForexAdminMt5HfmPage() {
           <button
             type="button"
             className="fxa-btn"
+            data-cred-action="clear"
             disabled={busy !== null || !adminAuthorized}
             onClick={() => void clearCredentials()}
           >
+            <Trash2 size={14} strokeWidth={2} aria-hidden="true" />
             {busy === "clear" ? "…" : "Clear credentials"}
           </button>
           <button
             type="button"
             className="fxa-btn"
+            data-cred-action="test"
             disabled={busy !== null || !adminAuthorized || tab === "live"}
             title={tab === "live" ? "Live connection testing is locked" : undefined}
             onClick={() => void testConnection()}
           >
+            <Cable size={14} strokeWidth={2} aria-hidden="true" />
             {busy === "test" ? "Testing…" : tab === "live" ? "Test locked" : "Test connection (TCP)"}
           </button>
           <button
             type="button"
             className="fxa-btn"
+            data-cred-action="login"
             disabled={busy !== null || !adminAuthorized || tab === "live"}
             title={tab === "live" ? "Live login locked" : "Requires local MT5 agent"}
             onClick={() => void demoLogin()}
           >
+            <LogIn size={14} strokeWidth={2} aria-hidden="true" />
             {busy === "login" ? "Logging in…" : "Demo login"}
           </button>
           <button
             type="button"
             className="fxa-btn"
+            data-cred-action="sync"
             disabled={busy !== null || !adminAuthorized || tab === "live"}
             onClick={() => void syncAccount()}
           >
+            <RefreshCw size={14} strokeWidth={2} aria-hidden="true" />
             {busy === "sync" ? "Syncing…" : "Sync account"}
           </button>
-          <button type="button" className="fxa-btn" disabled={busy !== null} onClick={() => void refresh()}>
+          <button
+            type="button"
+            className="fxa-btn"
+            data-cred-action="refresh"
+            disabled={busy !== null}
+            onClick={() => void refresh()}
+          >
+            <Activity size={14} strokeWidth={2} aria-hidden="true" />
             {busy === "refresh" ? "…" : "Refresh status"}
           </button>
         </div>
-        <p className="fxa-muted" style={{ marginTop: 8 }}>
+        <p className="fxa-muted fxa-cred-status">
           Password: {envStatus?.passwordConfigured ? "saved (masked)" : "not saved"}
           {envStatus?.loginHint ? ` · Login: ${envStatus.loginHint}` : ""}
           {envStatus?.server ? ` · Server: ${envStatus.server}` : ""}
         </p>
-        {note ? <p className="fxa-muted" style={{ marginTop: 10 }}>{note}</p> : null}
+        {note ? <p className="fxa-muted fxa-cred-note">{note}</p> : null}
       </section>
 
       <section className="fxa-card" data-mt5-status>
