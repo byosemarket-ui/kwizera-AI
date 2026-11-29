@@ -28,6 +28,13 @@ credentials.json
 # Dependencies (restore with npm ci / npm install from package-lock.json)
 # ---------------------------------------------------------------------------
 node_modules/
+.npm/
+
+# Python sidecar / agent runtime caches (reproducible; never source)
+**/__pycache__/
+**/*.py[cod]
+**/.venv/
+**/.venv/**
 
 # ---------------------------------------------------------------------------
 # TypeScript compiler output (`npm run build` → tsconfig outDir)
