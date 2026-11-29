@@ -103,6 +103,24 @@ node_modules/
 /tmp-*.mjs
 /tmp-*.js
 
+# Local Cursor/agent deploy-verify scratch (never production source)
+# Keep on disk for ops history; do not version. Includes one-off SSH/deploy helpers.
+/.local/
+
+# ---------------------------------------------------------------------------
+# Local HFM MT5 / MIF runtime persistence (rebuilt by services; not source)
+# ---------------------------------------------------------------------------
+/data/mt5-hfm/mif/
+/data/mt5-hfm/catalog/
+/data/mt5-hfm/subscriptions/*.tmp.*
+/data/mt5-hfm/offset-archive/*.tmp.*
+
+# Disposable root installer/terminal capture screenshots
+/installer-screen.png
+/installer-screen-now.png
+/terminal-final.png
+/terminal-screen-poll*.png
+
 # ---------------------------------------------------------------------------
 # OS, editor scratch, caches
 # ---------------------------------------------------------------------------
