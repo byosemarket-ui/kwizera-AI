@@ -1,5 +1,22 @@
 import { useEffect, useMemo, useState } from "react";
 import {
+  Activity,
+  Brain,
+  Calendar,
+  Check,
+  ChevronRight,
+  Cpu,
+  Database,
+  FileText,
+  History,
+  KeyRound,
+  Plus,
+  Radio,
+  Settings2,
+  ShieldOff,
+  X,
+} from "lucide-react";
+import {
   DEFAULT_PATTERN_DETECTION_DISCLAIMER,
   emptyPatternFields,
   patternFieldsFromUnknown,
@@ -54,15 +71,34 @@ const KNOWLEDGE_TYPES = [
 ];
 
 function toneForStatus(status: string): "ok" | "warn" | "danger" | "neutral" {
-  if (status === "PUBLISHED" || status === "INDEXED") return "ok";
-  if (status === "DRAFT" || status === "STALE" || status === "INDEXING" || status === "NOT_INDEXED") return "warn";
-  if (status === "FAILED" || status === "ARCHIVED") return "danger";
+  const s = status.toUpperCase();
+  if (
+    s === "PUBLISHED" || s === "INDEXED" || s === "CONNECTED" || s === "AUTHENTICATED"
+    || s === "ENABLED" || s === "CONFIGURED" || s === "CAPABLE"
+  ) return "ok";
+  if (
+    s === "DRAFT" || s === "STALE" || s === "INDEXING" || s === "NOT_INDEXED"
+    || s === "NOT CONFIGURED" || s === "NOT_CONFIGURED" || s.includes("CAPABLE")
+  ) return "warn";
+  if (
+    s === "FAILED" || s === "ARCHIVED" || s === "DISABLED" || s === "DISCONNECTED"
+    || s === "UNAVAILABLE" || s === "NOT AVAILABLE" || s.includes("DISABLED")
+  ) return "danger";
   return "neutral";
 }
 
-function Badge({ value }: { value: string }) {
-  const tone = toneForStatus(value);
-  return <span className="fxa-badge" data-tone={tone === "neutral" ? undefined : tone}>{value}</span>;
+function Badge({ value, tone }: { value: string; tone?: "ok" | "warn" | "danger" }) {
+  const resolved = tone ?? (toneForStatus(value) === "neutral" ? undefined : toneForStatus(value));
+  return <span className="fxa-badge" data-tone={resolved}>{value}</span>;
+}
+
+function DashBool({ on, label }: { on: boolean; label: string }) {
+  return (
+    <span className="fxa-dash-bool" data-on={on ? "true" : "false"} title={label}>
+      {on ? <Check size={12} strokeWidth={2.5} aria-hidden="true" /> : <X size={12} strokeWidth={2.5} aria-hidden="true" />}
+      <span className="fxa-dash-bool-label">{label}</span>
+    </span>
+  );
 }
 
 export function ForexAdminDashboardPage({ onOpen }: { onOpen: (path: string) => void }) {
@@ -122,112 +158,199 @@ export function ForexAdminDashboardPage({ onOpen }: { onOpen: (path: string) => 
       ? "CAPABLE (not LIVE until fresh quote)"
       : "DISABLED / NOT CONFIGURED";
 
+  const binanceCaps = (unifiedBinance?.capabilities as Record<string, boolean> | undefined) ?? {};
+  const binanceConn = String(unifiedBinance?.connection ?? unifiedBinance?.authentication ?? "—");
+  const fxcmConn = String(unifiedFxcm?.connection ?? fxcmHealth?.connectionState ?? "—");
+  const fxcmConfigured = Boolean(fxcmAuth?.configured ?? fxcmHealth?.configured);
+  const apiStatus = fxcmHealth?.status === "CONNECTED" ? "CONNECTED" : String(fxcmHealth?.status ?? "DISCONNECTED");
+  const marketHealthy = String(unifiedBinance?.connection ?? "").toUpperCase() === "CONNECTED"
+    || String(fxcmHealth?.status ?? "").toUpperCase() === "CONNECTED";
+  const marketSummary = marketHealthy ? "Healthy" : "Degraded";
+  const configLabel = fxcmConfigured ? "CONFIGURED" : "NOT CONFIGURED";
+
   return (
     <div data-forex-admin-dashboard>
-      <section className="fxa-card">
-        <h2>FOREX AI ADMIN</h2>
-        <p className="fxa-muted">
-          Operational control for Forex intelligence + unified market data (BINANCE + FXCM).
-          Trading execution is disabled. LIVE requires a genuine fresh provider event.
-        </p>
+      <section className="fxa-card fxa-dash-hero">
+        <div className="fxa-dash-hero-main">
+          <div className="fxa-dash-hero-icon" aria-hidden="true">
+            <Brain size={22} strokeWidth={1.75} />
+          </div>
+          <div className="fxa-dash-hero-copy">
+            <h2>FOREX AI ADMIN</h2>
+            <p className="fxa-muted">
+              Operational control for Forex intelligence + unified market data (BINANCE + FXCM).
+              Trading execution is disabled. LIVE requires a genuine fresh provider event.
+            </p>
+          </div>
+        </div>
+        <div className="fxa-dash-summary">
+          <article className="fxa-dash-summary-card" data-tone={marketHealthy ? "ok" : "warn"}>
+            <Activity size={15} strokeWidth={2} aria-hidden="true" />
+            <div>
+              <span>Market Data</span>
+              <strong>{marketSummary}</strong>
+            </div>
+          </article>
+          <article className="fxa-dash-summary-card" data-tone={overview.failed > 0 ? "warn" : "ok"}>
+            <Cpu size={15} strokeWidth={2} aria-hidden="true" />
+            <div>
+              <span>AI Knowledge</span>
+              <strong>{overview.indexed} indexed</strong>
+            </div>
+          </article>
+          <article className="fxa-dash-summary-card" data-tone="danger">
+            <ShieldOff size={15} strokeWidth={2} aria-hidden="true" />
+            <div>
+              <span>Trading</span>
+              <strong>Disabled</strong>
+            </div>
+          </article>
+        </div>
       </section>
-      <section className="fxa-card" data-forex-admin-unified-providers>
-        <h3>UNIFIED MARKET DATA</h3>
-        <p className="fxa-muted">Phase 31/32 provider registry health. No cross-provider fallback.</p>
-        <ul>
-          <li>
-            BINANCE · {String(unifiedBinance?.authentication ?? "—")} · connection {String(unifiedBinance?.connection ?? "—")}
-            · liveCandles={String((unifiedBinance?.capabilities as Record<string, boolean> | undefined)?.liveCandles ?? false)}
-            · trading=false
-          </li>
-          <li>
-            FXCM · {String(unifiedFxcm?.authentication ?? authState)} · connection {String(unifiedFxcm?.connection ?? fxcmHealth?.connectionState ?? "—")}
-            · liveCandles={String(fxcmCaps.liveCandles ?? false)}
-            · trading=false
-          </li>
-        </ul>
-      </section>
-      <section className="fxa-card" data-forex-admin-forexconnect-summary>
-        <h3>FOREXCONNECT</h3>
-        <p className="fxa-muted">
-          DEMO / LIVE account profiles · SDK sidecar · trading disabled.
-        </p>
-        <button type="button" className="fxa-btn" onClick={() => onOpen("/admin/forex/forexconnect")}>
-          Manage ForexConnect Accounts
-        </button>
-      </section>
+
+      <div className="fxa-dash-grid">
+        <section className="fxa-card" data-forex-admin-unified-providers>
+          <h3>
+            <Database size={15} strokeWidth={2} aria-hidden="true" />
+            Unified Market Data
+          </h3>
+          <p className="fxa-muted">Phase 31/32 provider registry health. No cross-provider fallback. CONNECTED ≠ LIVE.</p>
+          <div className="fxa-dash-provider-table-wrap">
+            <table className="fxa-dash-provider-table">
+              <thead>
+                <tr>
+                  <th>Provider</th>
+                  <th>Status</th>
+                  <th>Live candles</th>
+                  <th>Trading</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><strong>BINANCE</strong></td>
+                  <td><Badge value={binanceConn} /></td>
+                  <td><DashBool on={Boolean(binanceCaps.liveCandles)} label={String(Boolean(binanceCaps.liveCandles))} /></td>
+                  <td><DashBool on={false} label="false" /></td>
+                </tr>
+                <tr>
+                  <td><strong>FXCM</strong></td>
+                  <td><Badge value={String(unifiedFxcm?.authentication ?? authState)} /></td>
+                  <td><DashBool on={Boolean(fxcmCaps.liveCandles)} label={String(Boolean(fxcmCaps.liveCandles))} /></td>
+                  <td><DashBool on={false} label="false" /></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p className="fxa-muted fxa-dash-provider-meta">
+            BINANCE connection {binanceConn}
+            {" · "}
+            FXCM connection {fxcmConn}
+          </p>
+        </section>
+
+        <section className="fxa-card" data-forex-admin-forexconnect-summary>
+          <h3>
+            <Settings2 size={15} strokeWidth={2} aria-hidden="true" />
+            ForexConnect
+          </h3>
+          <p className="fxa-muted">
+            DEMO / LIVE account profiles · SDK sidecar · trading disabled.
+          </p>
+          <button
+            type="button"
+            className="fxa-btn fxa-dash-fc-btn"
+            onClick={() => onOpen("/admin/forex/forexconnect")}
+          >
+            <Settings2 size={14} strokeWidth={2} aria-hidden="true" />
+            Manage ForexConnect Accounts
+            <ChevronRight size={14} strokeWidth={2} aria-hidden="true" />
+          </button>
+        </section>
+      </div>
+
       <section className="fxa-card" data-forex-admin-fxcm-status>
-        <h3>FXCM SOCKET REST (legacy path)</h3>
+        <div className="fxa-dash-section-head">
+          <h3>
+            <Radio size={15} strokeWidth={2} aria-hidden="true" />
+            FXCM Socket REST (legacy path)
+          </h3>
+          <Badge value={apiStatus === "CONNECTED" ? "CONNECTED" : "DISABLED"} tone={apiStatus === "CONNECTED" ? "ok" : "danger"} />
+        </div>
         <p className="fxa-muted">
-          Phases 26–30: authentication, discovery, historical, streaming, live candles via Socket REST.
-          Trading disabled. CONNECTED ≠ LIVE. Prefer ForexConnect for live-account username/password auth.
-          Socket REST still uses Trading Station Web access token (KWIZERA_FXCM_*).
+          Phases 26–30 Socket REST. Trading disabled. CONNECTED ≠ LIVE. Prefer ForexConnect for account auth.
         </p>
-        <ul>
-          <li>Provider: FXCM</li>
-          <li>Environment: {String(fxcmAuth?.environmentLabel ?? fxcmHealth?.environmentLabel ?? "—")}</li>
-          <li>Configuration: {(fxcmAuth?.configured ?? fxcmHealth?.configured) ? "CONFIGURED" : "NOT CONFIGURED"}</li>
-          <li>Authentication: {authState}</li>
-          <li>Last authentication: {String(authBlock?.authenticatedAt ?? "—")}</li>
-          <li>Session: {String(authBlock?.session ?? "NONE")}</li>
-          <li>API: {fxcmHealth?.status === "CONNECTED" ? "CONNECTED" : String(fxcmHealth?.status ?? "DISCONNECTED")}</li>
-          <li>Instrument Discovery: {String(fxcmHealth?.instrumentDiscovery ?? "—")}</li>
-          <li>Historical: {fxcmCaps.historical ? "ENABLED" : "NOT AVAILABLE"}</li>
-          <li>Live Stream: {liveStreamLabel}</li>
-          <li>Live Candles: {fxcmCaps.liveCandles ? "ENABLED" : "NOT AVAILABLE"}</li>
-          <li>Trading: DISABLED</li>
-          {authBlock?.lastErrorMessage
-            ? <li>Safe error: {String(authBlock.lastErrorMessage)}</li>
-            : null}
-        </ul>
+        <div className="fxa-dash-fxcm-grid">
+          <div className="fxa-dash-kv"><span>Provider</span><strong>FXCM</strong></div>
+          <div className="fxa-dash-kv"><span>Instruments</span><Badge value={String(fxcmHealth?.instrumentDiscovery ?? "—")} /></div>
+          <div className="fxa-dash-kv"><span>Environment</span><strong>{String(fxcmAuth?.environmentLabel ?? fxcmHealth?.environmentLabel ?? "—")}</strong></div>
+          <div className="fxa-dash-kv"><span>Historical</span><Badge value={fxcmCaps.historical ? "ENABLED" : "NOT AVAILABLE"} /></div>
+          <div className="fxa-dash-kv"><span>Configuration</span><Badge value={configLabel} /></div>
+          <div className="fxa-dash-kv"><span>Live Stream</span><Badge value={liveStreamLabel} /></div>
+          <div className="fxa-dash-kv"><span>Authentication</span><Badge value={authState} /></div>
+          <div className="fxa-dash-kv"><span>Live Candles</span><Badge value={fxcmCaps.liveCandles ? "ENABLED" : "NOT AVAILABLE"} /></div>
+          <div className="fxa-dash-kv"><span>Session</span><strong>{String(authBlock?.session ?? "NONE")}</strong></div>
+          <div className="fxa-dash-kv"><span>Trading</span><Badge value="DISABLED" tone="danger" /></div>
+          <div className="fxa-dash-kv"><span>API</span><Badge value={apiStatus} /></div>
+          <div className="fxa-dash-kv"><span>Last authentication</span><strong>{String(authBlock?.authenticatedAt ?? "—")}</strong></div>
+        </div>
+        {authBlock?.lastErrorMessage ? (
+          <p className="fxa-muted fxa-dash-error-note">Safe error: {String(authBlock.lastErrorMessage)}</p>
+        ) : null}
         {authNote ? <p className="fxa-muted">{authNote}</p> : null}
-        <div className="fxa-row" style={{ gap: 8, flexWrap: "wrap" }}>
-          <button type="button" className="fxa-btn" disabled={authBusy} onClick={() => void testAuth()}>
+      </section>
+
+      <section className="fxa-card fxa-dash-actions">
+        <h3>
+          <KeyRound size={15} strokeWidth={2} aria-hidden="true" />
+          Quick Actions
+        </h3>
+        <div className="fxa-dash-action-grid">
+          <button type="button" className="fxa-btn fxa-dash-action-primary" disabled={authBusy} onClick={() => void testAuth()}>
+            <KeyRound size={14} strokeWidth={2} aria-hidden="true" />
             {authBusy ? "Authenticating…" : "Test FXCM Authentication"}
           </button>
           <button type="button" className="fxa-btn-secondary" onClick={() => onOpen("/admin/forex/instruments")}>
+            <Database size={14} strokeWidth={2} aria-hidden="true" />
             FXCM Instruments
           </button>
           <button type="button" className="fxa-btn-secondary" onClick={() => onOpen("/admin/forex/historical-data")}>
+            <History size={14} strokeWidth={2} aria-hidden="true" />
             FXCM Historical
           </button>
           <button type="button" className="fxa-btn-secondary" onClick={() => onOpen("/admin/forex/stream")}>
+            <Radio size={14} strokeWidth={2} aria-hidden="true" />
             FXCM Stream
           </button>
           <button type="button" className="fxa-btn-secondary" onClick={() => onOpen("/admin/forex/ai-configuration")}>
+            <Brain size={14} strokeWidth={2} aria-hidden="true" />
             Open AI Configuration
           </button>
         </div>
       </section>
-      <section className="fxa-grid">
-        {[
-          ["Documents", overview.documents],
-          ["Published", overview.published],
-          ["Drafts", overview.drafts],
-          ["Indexed", overview.indexed],
-          ["Stale", overview.stale],
-          ["Failed", overview.failed],
-          ["Categories", overview.categories],
-          ["Topics", overview.topics],
-        ].map(([label, value]) => (
-          <article className="fxa-card fxa-stat" key={String(label)}>
-            <strong>{value}</strong>
-            <span>{label}</span>
-          </article>
-        ))}
-      </section>
-      <section className="fxa-card">
-        <div className="fxa-row" style={{ justifyContent: "space-between" }}>
-          <h3>Recent knowledge updates</h3>
+
+      <section className="fxa-card fxa-dash-knowledge">
+        <div className="fxa-dash-section-head">
+          <h3>
+            <FileText size={15} strokeWidth={2} aria-hidden="true" />
+            Recent Knowledge Updates
+          </h3>
           <button type="button" className="fxa-btn" onClick={() => onOpen("/admin/forex/knowledge/new")}>
+            <Plus size={14} strokeWidth={2} aria-hidden="true" />
             New document
           </button>
+        </div>
+        <div className="fxa-dash-knowledge-strip" aria-label="Knowledge counters">
+          <span><strong>{overview.published}</strong> Published</span>
+          <span><strong>{overview.indexed}</strong> Indexed</span>
+          <span><strong>{overview.stale}</strong> Stale</span>
+          <span><strong>{overview.failed}</strong> Failed</span>
+          <span><strong>{overview.documents}</strong> Documents</span>
         </div>
         {overview.recentUpdates.length === 0 ? (
           <p className="fxa-muted">No knowledge documents yet. Production may legitimately show zeros.</p>
         ) : (
           <div className="fxa-table-wrap">
-            <table className="fxa-table">
+            <table className="fxa-table fxa-dash-knowledge-table">
               <thead>
                 <tr>
                   <th>Title</th>
@@ -240,13 +363,21 @@ export function ForexAdminDashboardPage({ onOpen }: { onOpen: (path: string) => 
                 {overview.recentUpdates.map((item) => (
                   <tr key={item.id}>
                     <td>
-                      <button type="button" className="fxa-btn-secondary" onClick={() => onOpen(`/admin/forex/knowledge/${item.id}`)}>
-                        {item.title}
+                      <button
+                        type="button"
+                        className="fxa-dash-doc-link"
+                        onClick={() => onOpen(`/admin/forex/knowledge/${item.id}`)}
+                      >
+                        <FileText size={13} strokeWidth={2} aria-hidden="true" />
+                        <span>{item.title}</span>
                       </button>
                     </td>
                     <td><Badge value={item.status} /></td>
                     <td><Badge value={item.indexingStatus} /></td>
-                    <td className="fxa-muted">{new Date(item.updatedAt).toLocaleString()}</td>
+                    <td className="fxa-muted fxa-dash-updated">
+                      <Calendar size={12} strokeWidth={2} aria-hidden="true" />
+                      {new Date(item.updatedAt).toLocaleString()}
+                    </td>
                   </tr>
                 ))}
               </tbody>
