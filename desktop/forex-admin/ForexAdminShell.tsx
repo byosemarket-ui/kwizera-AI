@@ -1,4 +1,34 @@
 import { useEffect, useMemo, useState } from "react";
+import type { LucideIcon } from "lucide-react";
+import {
+  Activity,
+  AlertTriangle,
+  BookMarked,
+  BookOpen,
+  BrainCircuit,
+  Cable,
+  CalendarClock,
+  ChartCandlestick,
+  ChartNoAxesCombined,
+  ChartPie,
+  Cpu,
+  Database,
+  Files,
+  FlaskConical,
+  Folders,
+  GraduationCap,
+  HardDrive,
+  History,
+  LayoutDashboard,
+  Lightbulb,
+  NotebookPen,
+  RadioTower,
+  Search,
+  Server,
+  Settings,
+  ShieldCheck,
+  Tags,
+} from "lucide-react";
 import { ForexAdminPageRouter, titleForView } from "./ForexAdminPages";
 import {
   FOREX_ADMIN_GROUP_ORDER,
@@ -10,8 +40,41 @@ import {
   syncForexAdminUrl,
   type ForexAdminLocation,
   type ForexAdminNavGroupId,
+  type ForexAdminNavItem,
 } from "./forex-admin-routes";
 import "./forex-admin.css";
+
+const FOREX_ADMIN_NAV_ICONS: Record<ForexAdminNavItem["id"], LucideIcon> = {
+  dashboard: LayoutDashboard,
+  forexconnect: Cable,
+  "mt5-hfm": ChartCandlestick,
+  "mt5-hfm-mif": BrainCircuit,
+  "mt5-hfm-analogue": History,
+  "mt5-hfm-backtesting": FlaskConical,
+  "mt5-hfm-historical-research": Database,
+  "mt5-hfm-research-reliability": ShieldCheck,
+  "mt5-hfm-research-results": ChartNoAxesCombined,
+  "mt5-hfm-performance-analytics": ChartPie,
+  instruments: ChartCandlestick,
+  "historical-data": CalendarClock,
+  stream: RadioTower,
+  knowledge: BrainCircuit,
+  "knowledge-documents": Files,
+  "knowledge-topics": Tags,
+  "knowledge-categories": Folders,
+  "knowledge-concepts": Lightbulb,
+  memory: HardDrive,
+  journal: NotebookPen,
+  outcomes: Activity,
+  mistakes: AlertTriangle,
+  learning: GraduationCap,
+  "knowledge-status": BookOpen,
+  indexing: Server,
+  "ai-configuration": Cpu,
+  "retrieval-diagnostics": Search,
+  "system-health": ShieldCheck,
+  settings: Settings,
+};
 
 export function ForexAdminShell() {
   const [location, setLocation] = useState<ForexAdminLocation>(() => parseForexAdminRouteFromLocation());
@@ -83,15 +146,19 @@ export function ForexAdminShell() {
                 || (item.id === "knowledge" && (location.view === "knowledge-detail" || location.view === "knowledge-edit" || location.view === "knowledge-new"))
                 || (item.id === "knowledge-documents" && location.view === "knowledge-documents")
                 || (item.id === "journal" && location.view === "journal-detail");
+              const Icon = FOREX_ADMIN_NAV_ICONS[item.id] ?? BookMarked;
               return (
                 <button
                   key={item.id}
                   type="button"
                   className="fxa-nav-item"
                   data-active={active ? "true" : "false"}
+                  data-nav-id={item.id}
+                  title={item.label}
                   onClick={() => open(item.path)}
                 >
-                  {item.label}
+                  <Icon className="fxa-nav-ico" size={15} strokeWidth={2} aria-hidden="true" />
+                  <span className="fxa-nav-text">{item.label}</span>
                 </button>
               );
             })}
