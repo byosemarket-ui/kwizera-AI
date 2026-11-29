@@ -119,8 +119,10 @@ node_modules/
 # ---------------------------------------------------------------------------
 /data/mt5-hfm/mif/
 /data/mt5-hfm/catalog/
-/data/mt5-hfm/subscriptions/*.tmp.*
+/data/mt5-hfm/subscriptions/
 /data/mt5-hfm/offset-archive/*.tmp.*
+/data/forexconnect/intended-subscriptions.json
+/services/forexconnect-sidecar/History/
 
 # Disposable root installer/terminal capture screenshots
 /installer-screen.png
