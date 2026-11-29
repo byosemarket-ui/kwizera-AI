@@ -112,6 +112,7 @@ export function ForexAdminMt5HfmAnaloguePage() {
 
   const [coverageSummary, setCoverageSummary] = useState<Record<string, unknown> | null>(null);
   const [datasets, setDatasets] = useState<Array<Record<string, unknown>>>([]);
+  const [datasetsTotal, setDatasetsTotal] = useState<number | null>(null);
   const [history, setHistory] = useState<
     Array<{ searchId: string; searchHash: string; createdAt: string; status: string }>
   >([]);
@@ -175,6 +176,9 @@ export function ForexAdminMt5HfmAnaloguePage() {
       ]);
       setCoverageSummary(asRecord(covRes.summary));
       setDatasets(dsRes.datasets ?? []);
+      setDatasetsTotal(
+        typeof dsRes.total === "number" && Number.isFinite(dsRes.total) ? dsRes.total : (dsRes.datasets?.length ?? null),
+      );
       setHistory(hist.searches ?? []);
       setHistoryTotal(hist.total ?? 0);
       if (!datasetId && (dsRes.datasets?.length ?? 0) > 0) {
@@ -463,7 +467,9 @@ export function ForexAdminMt5HfmAnaloguePage() {
           <article className="fxa-har-metric"><History size={14} aria-hidden="true" /><div><span>History</span><strong>{historyTotal}</strong></div></article>
         </div>
         <p className="fxa-muted fxa-har-stats-line">
-          Registry datasets {cov.registry}. Last search:{" "}
+          Registry datasets{" "}
+          {cov.registry > 0 ? cov.registry : datasetsTotal != null ? datasetsTotal : "—"}.
+          {" "}Last search:{" "}
           {search ? `${String(search.status)} · ${shortId(search.searchId, 22)}` : "none loaded"}.
           Scanned={String(stats.candidatesScanned ?? "—")} · returned=
           {String(stats.resultsReturned ?? analogues.length)} · suppressed=
