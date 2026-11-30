@@ -14,6 +14,9 @@ export const E4_POLICY_SCHEMA_VERSION = "1.0.0" as const;
 /** Bumps when consumer policy matrices change. */
 export const E4_POLICY_VERSION = "1.0.0" as const;
 
+/** Backward-compatible source adapters (Phase 4B.5). */
+export const E4_ADAPTER_VERSION = "1.0.0" as const;
+
 export const E4_PROVIDER_ID = "HFM_MT5" as const;
 export type E4ProviderId = typeof E4_PROVIDER_ID;
 

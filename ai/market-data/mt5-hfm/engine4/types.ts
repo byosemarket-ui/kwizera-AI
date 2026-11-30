@@ -413,3 +413,23 @@ export interface E4ConsumerPolicyFailure {
 export type E4EvaluateConsumerPolicyResult =
   | E4ConsumerPolicySuccess
   | E4ConsumerPolicyFailure;
+
+/** Shared adapter outcome (Phase 4B.5) — never mutates source inputs. */
+export interface E4AdapterSuccess<TLegacy extends Record<string, unknown> = Record<string, unknown>> {
+  ok: true;
+  adapterId: string;
+  adapterVersion: string;
+  result: E4QualityResult;
+  /** Preserved legacy fields for callers; not a quality rewrite. */
+  legacy: TLegacy;
+}
+
+export interface E4AdapterFailure {
+  ok: false;
+  adapterId: string;
+  errors: Array<{ path: string; message: string }>;
+}
+
+export type E4AdapterResult<TLegacy extends Record<string, unknown> = Record<string, unknown>> =
+  | E4AdapterSuccess<TLegacy>
+  | E4AdapterFailure;
