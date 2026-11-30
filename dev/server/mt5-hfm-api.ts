@@ -91,6 +91,11 @@ import { getHfmLiveCandleEngine } from "../../ai/market-data/mt5-hfm/live-candle
 import { buildHfmOhlcReconcileReport } from "../../ai/market-data/mt5-hfm/ohlc-reconcile-report.js";
 import { buildHfmChartsAnalysisSnapshot } from "../../ai/market-data/mt5-hfm/charts-analysis-contract.js";
 import { getHfmChartsWorkspaceStore } from "../../ai/market-data/mt5-hfm/charts-workspace-store.js";
+import {
+  attachE4CandleQualityRest,
+  attachE4QuoteQualityRest,
+  mergeE4QualityAttachment,
+} from "../../ai/market-data/mt5-hfm/engine4/propagation/index.js";
 
 type SendJson = (res: ServerResponse, status: number, data: unknown) => void;
 
@@ -907,7 +912,7 @@ export async function handleMt5HfmApi(
       const canonicalRows = syms.map((symbol) => {
         const q = svc.getQuote(symbol);
         if (!q || q.status === "NO_QUOTE" || q.status === "INVALID") {
-          return {
+          const row = {
             symbol,
             bid: null,
             ask: null,
@@ -934,8 +939,16 @@ export async function handleMt5HfmApi(
             provider: "HFM_MT5",
             environment: "demo",
           };
+          return mergeE4QualityAttachment(
+            row,
+            attachE4QuoteQualityRest({
+              symbol,
+              quote: q ?? { symbol, status: "NO_QUOTE", quoteProvenance: "NO_QUOTE" },
+              usableObservation: false,
+            }),
+          );
         }
-        return {
+        const row = {
           symbol: q.symbol,
           bid: q.bid,
           ask: q.ask,
@@ -971,6 +984,14 @@ export async function handleMt5HfmApi(
           provider: "HFM_MT5",
           environment: "demo",
         };
+        return mergeE4QualityAttachment(
+          row,
+          attachE4QuoteQualityRest({
+            symbol: q.symbol,
+            quote: q,
+            usableObservation: true,
+          }),
+        );
       });
       const anyOk = canonicalRows.some((r) => r.bid != null && r.ask != null);
       let rawDiagnostic: unknown = null;
@@ -1047,52 +1068,75 @@ export async function handleMt5HfmApi(
         const forming = hist.bars.length
           ? engine.reconcileWithHistory(hist.symbol, hist.timeframe, hist.bars)
           : engine.getForming(hist.symbol, hist.timeframe);
-        const payload = {
-          ok: hist.available,
-          provider: "HFM_MT5" as const,
-          environment: "demo" as const,
+        const e4Candle = attachE4CandleQualityRest({
           symbol: hist.symbol,
           timeframe: hist.timeframe,
-          available: hist.available,
-          count: hist.count,
-          requestedCount: hist.requestedCount,
-          hasMore: hist.hasMore,
-          source: hist.source,
-          freshness: hist.freshness,
-          oldestTimestamp: hist.oldestTimestamp,
-          newestTimestamp: hist.newestTimestamp,
-          completeness: hist.completeness,
-          errors: hist.errors,
-          bars: hist.bars,
-          // E3-R3: dump/snapshot clock provenance for the series.
-          brokerTime: hist.brokerTime,
-          gmtTime: hist.gmtTime,
-          retrievedAt: hist.retrievedAt,
-          clockSource: hist.clockSource,
-          clockSeq: hist.clockSeq,
-          candles: {
+          sourceId: `hfm-candles:${hist.source || "unknown"}`,
+          candleCount: hist.count,
+          missingBarRatio: null,
+          candleState: forming ? "forming" : hist.available ? "closed" : "unknown",
+          tipAgeSec: null,
+          brokerOpenTimeSec: hist.brokerTime ?? hist.newestTimestamp ?? null,
+          openTimeUtcSec: hist.gmtTime ?? null,
+          timestampNormalizationStatus: hist.clockSource ? "OK" : null,
+          timestampSource: hist.clockSource ?? null,
+          claimedTimeDomain: "broker",
+          partialSnapshot: !hist.available,
+          completenessIssues: (hist.errors ?? []).map((code) => ({
+            code,
+            message: code,
+            severity: "warning",
+          })),
+        });
+        const payload = mergeE4QualityAttachment(
+          {
+            ok: hist.available,
+            provider: "HFM_MT5" as const,
+            environment: "demo" as const,
             symbol: hist.symbol,
             timeframe: hist.timeframe,
-            candles: hist.bars,
-            count: hist.count,
             available: hist.available,
+            count: hist.count,
+            requestedCount: hist.requestedCount,
+            hasMore: hist.hasMore,
             source: hist.source,
-            provider: "HFM_MT5",
-            environment: "demo",
+            freshness: hist.freshness,
+            oldestTimestamp: hist.oldestTimestamp,
+            newestTimestamp: hist.newestTimestamp,
+            completeness: hist.completeness,
+            errors: hist.errors,
+            bars: hist.bars,
+            // E3-R3: dump/snapshot clock provenance for the series.
             brokerTime: hist.brokerTime,
             gmtTime: hist.gmtTime,
             retrievedAt: hist.retrievedAt,
             clockSource: hist.clockSource,
             clockSeq: hist.clockSeq,
+            candles: {
+              symbol: hist.symbol,
+              timeframe: hist.timeframe,
+              candles: hist.bars,
+              count: hist.count,
+              available: hist.available,
+              source: hist.source,
+              provider: "HFM_MT5",
+              environment: "demo",
+              brokerTime: hist.brokerTime,
+              gmtTime: hist.gmtTime,
+              retrievedAt: hist.retrievedAt,
+              clockSource: hist.clockSource,
+              clockSeq: hist.clockSeq,
+            },
+            currentCandle: forming,
+            note: hist.available
+              ? "HFM MT5 CopyRates (dump and/or on-demand). No synthetic bars."
+              : "Historical candles unavailable — empty/unavailable is explicit (no synthetic bars).",
+            placesOrders: false,
+            mutatesBroker: false,
+            acceptsForExecution: false,
           },
-          currentCandle: forming,
-          note: hist.available
-            ? "HFM MT5 CopyRates (dump and/or on-demand). No synthetic bars."
-            : "Historical candles unavailable — empty/unavailable is explicit (no synthetic bars).",
-          placesOrders: false,
-          mutatesBroker: false,
-          acceptsForExecution: false,
-        };
+          e4Candle,
+        );
         assertNoSecretsInMt5HfmPayload(payload);
         const badReq = hist.errors.some((e) =>
           e === "UNSUPPORTED_TIMEFRAME" || e === "INVALID_SYMBOL" || e === "INVALID_START_POS",
@@ -1188,18 +1232,32 @@ export async function handleMt5HfmApi(
       const symbol = String(url.searchParams.get("symbol") || "").toUpperCase();
       const timeframe = String(url.searchParams.get("timeframe") || "M1");
       const forming = symbol ? getHfmLiveCandleEngine().getForming(symbol, timeframe) : null;
-      const payload = {
-        ok: Boolean(forming),
-        provider: "HFM_MT5" as const,
-        environment: "demo" as const,
-        symbol,
-        timeframe,
-        available: Boolean(forming),
-        currentCandle: forming,
-        placesOrders: false,
-        mutatesBroker: false,
-        acceptsForExecution: false,
-      };
+      const e4Live = symbol
+        ? attachE4CandleQualityRest({
+            symbol,
+            timeframe,
+            sourceId: "hfm-live-candle",
+            candleCount: forming ? 1 : 0,
+            candleState: forming ? "forming" : "unknown",
+            brokerOpenTimeSec: forming?.time ?? null,
+            partialSnapshot: !forming,
+          })
+        : null;
+      const payload = mergeE4QualityAttachment(
+        {
+          ok: Boolean(forming),
+          provider: "HFM_MT5" as const,
+          environment: "demo" as const,
+          symbol,
+          timeframe,
+          available: Boolean(forming),
+          currentCandle: forming,
+          placesOrders: false,
+          mutatesBroker: false,
+          acceptsForExecution: false,
+        },
+        e4Live,
+      );
       assertNoSecretsInMt5HfmPayload(payload);
       sendJson(res, forming ? 200 : 404, payload);
       return true;
@@ -1219,15 +1277,44 @@ export async function handleMt5HfmApi(
           timeframes,
           limit: Number(body.limit ?? 6),
         });
-        const payload = {
-          ok: report.ok,
-          provider: "HFM_MT5" as const,
-          environment: "demo" as const,
-          ...report,
-          placesOrders: false,
-          mutatesBroker: false,
-          acceptsForExecution: false,
-        };
+        const primarySymbol = symbols[0] || "XAUUSD";
+        const primaryTf = timeframes[0] || "M1";
+        const worstClosed = report.results.find(
+          (r) =>
+            r.mode === "closed" &&
+            (r.verdict === "GENUINE_OHLC_MISMATCH" || r.verdict === "INVALID_OHLC"),
+        );
+        const anyExact = report.results.find(
+          (r) => r.mode === "closed" && r.verdict === "EXACT_MATCH",
+        );
+        const e4Reconcile = attachE4CandleQualityRest({
+          symbol: primarySymbol,
+          timeframe: primaryTf,
+          sourceId: "hfm-ohlc-reconcile",
+          candleState: "closed",
+          c7Verdict: worstClosed?.verdict ?? anyExact?.verdict ?? null,
+          reconciliationIssues: worstClosed
+            ? [
+                {
+                  code: String(worstClosed.verdict),
+                  message: "C7 closed-bar reconcile mismatch",
+                  severity: "blocking",
+                },
+              ]
+            : [],
+        });
+        const payload = mergeE4QualityAttachment(
+          {
+            ok: report.ok,
+            provider: "HFM_MT5" as const,
+            environment: "demo" as const,
+            ...report,
+            placesOrders: false,
+            mutatesBroker: false,
+            acceptsForExecution: false,
+          },
+          e4Reconcile,
+        );
         assertNoSecretsInMt5HfmPayload(payload);
         sendJson(res, 200, payload);
       } catch (e) {
@@ -1505,7 +1592,44 @@ export async function handleMt5HfmApi(
           sourceProvenance: hist.source ?? "HFM_MT5",
         });
         assertNoSecretsInMt5HfmPayload(snap);
-        sendJson(res, hist.available ? 200 : 503, { ok: hist.available, snapshot: snap });
+        const e4Snap = attachE4CandleQualityRest({
+          symbol: hist.symbol,
+          timeframe: hist.timeframe,
+          sourceId: `hfm-analysis-snapshot:${hist.source || "unknown"}`,
+          candleCount: hist.count,
+          candleState: forming ? "forming" : hist.available ? "closed" : "unknown",
+          brokerOpenTimeSec: hist.brokerTime ?? hist.newestTimestamp ?? null,
+          openTimeUtcSec: hist.gmtTime ?? null,
+          timestampSource: hist.clockSource ?? null,
+          quoteVersionId: quote?.quoteVersionId ?? null,
+          claimedTimeDomain: "broker",
+          partialSnapshot: !hist.available,
+        });
+        // Quote quality attached only when quoteVersionId present (identity-safe; no foreign attach).
+        const e4Quote =
+          quote?.quoteVersionId != null
+            ? attachE4QuoteQualityRest({
+                symbol: hist.symbol,
+                quote,
+                usableObservation: quote.status !== "NO_QUOTE" && quote.status !== "INVALID",
+              })
+            : null;
+        sendJson(res, hist.available ? 200 : 503, {
+          ok: hist.available,
+          snapshot: snap,
+          ...(e4Snap
+            ? { e4Quality: e4Snap.e4Quality, e4QualityError: e4Snap.e4QualityError }
+            : {}),
+          ...(e4Quote
+            ? {
+                e4QuoteQuality: e4Quote.e4Quality,
+                e4QuoteQualityError: e4Quote.e4QualityError,
+              }
+            : {}),
+          placesOrders: false,
+          mutatesBroker: false,
+          acceptsForExecution: false,
+        });
       } catch {
         sendJson(res, 503, {
           ok: false,
@@ -1542,11 +1666,24 @@ export async function handleMt5HfmApi(
     if (url.pathname === "/api/forex/providers/mt5-hfm/quotes" && (req.method === "GET" || req.method === "HEAD")) {
       ensureMt5HfmRealtimeHubStarted();
       const snap = getHfmQuoteService().snapshot();
+      const quotesWithE4 = (snap.quotes ?? []).map((q) =>
+        mergeE4QualityAttachment(
+          { ...q },
+          attachE4QuoteQualityRest({
+            symbol: q.symbol,
+            quote: q,
+            usableObservation: q.status !== "NO_QUOTE" && q.status !== "INVALID",
+          }),
+        ),
+      );
       const payload = {
         ok: true,
         provider: "HFM_MT5" as const,
         environment: "demo" as const,
-        snapshot: snap,
+        snapshot: {
+          ...snap,
+          quotes: quotesWithE4,
+        },
       };
       assertNoSecretsInMt5HfmPayload(payload);
       sendJson(res, 200, payload);
@@ -1574,14 +1711,25 @@ export async function handleMt5HfmApi(
         });
         return true;
       }
+      const quoteWithE4 = q
+        ? mergeE4QualityAttachment(
+            { ...q },
+            attachE4QuoteQualityRest({
+              symbol: q.symbol,
+              quote: q,
+              usableObservation: q.status !== "NO_QUOTE" && q.status !== "INVALID",
+            }),
+          )
+        : q;
       const payload = {
         ok: true,
         provider: "HFM_MT5" as const,
         environment: "demo" as const,
-        quote: q,
+        quote: quoteWithE4,
         lastRejected: rejected,
         placesOrders: false,
         mutatesBroker: false,
+        acceptsForExecution: false,
       };
       assertNoSecretsInMt5HfmPayload(payload);
       sendJson(res, 200, payload);

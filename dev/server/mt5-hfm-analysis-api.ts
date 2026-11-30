@@ -37,6 +37,10 @@ import {
   getForexOpenAiConfigStore,
   isOpenAiChatEligibleModel,
 } from "../../ai/forex-ai/snapshot-openai/index.js";
+import {
+  attachE4AnalysisQualityRest,
+  mergeE4QualityAttachment,
+} from "../../ai/market-data/mt5-hfm/engine4/propagation/index.js";
 
 type SendJson = (res: ServerResponse, status: number, data: unknown) => void;
 
@@ -104,7 +108,28 @@ function publicContextPayload(result: Awaited<ReturnType<typeof prepareHfmAnalys
       ...storage.protectedImageRef(meta.imageId),
     };
   }
-  return {
+  const dq = result.snapshot?.dataQuality;
+  const quote = result.snapshot?.quote as
+    | { quoteVersionId?: string | null }
+    | null
+    | undefined;
+  const e4Attach = result.snapshot
+    ? attachE4AnalysisQualityRest({
+        symbol: result.snapshot.symbol,
+        sourceId: `hfm-analysis:${result.snapshot.snapshotId}`,
+        timeframe: result.snapshot.chartTimeframeAtStart ?? null,
+        status: dq?.status ?? null,
+        errors: dq?.errors ?? [],
+        warnings: dq?.warnings ?? [],
+        approvedForAiReasoning: dq?.approvedForAiReasoning ?? null,
+        approvedForAiReason: dq?.policyNote ?? null,
+        policyNote: dq?.policyNote ?? null,
+        quoteVersionId: quote?.quoteVersionId ?? null,
+        snapshotHash: result.snapshot.snapshotHash,
+        snapshotId: result.snapshot.snapshotId,
+      })
+    : null;
+  const base = {
     ok: result.ok,
     provider: HFM_ANALYSIS_PROVIDER,
     state: result.state,
@@ -150,6 +175,7 @@ function publicContextPayload(result: Awaited<ReturnType<typeof prepareHfmAnalys
     mutatesBroker: false,
     acceptsForExecution: false,
   };
+  return mergeE4QualityAttachment(base, e4Attach);
 }
 
 export async function handleMt5HfmAnalysisApi(

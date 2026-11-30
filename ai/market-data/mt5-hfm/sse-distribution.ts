@@ -20,6 +20,10 @@ import { getHfmSubscriptionManager } from "./subscription-manager.js";
 import { getHfmSymbolFreshnessEngine } from "./symbol-freshness.js";
 import { getHfmRecoveryEngine } from "./recovery-engine.js";
 import type { HfmCanonicalQuote } from "./quote-types.js";
+import {
+  attachE4QuoteQualitySse,
+  mergeE4QualityAttachment,
+} from "./engine4/propagation/index.js";
 
 export const HFM_SSE_REPLAY_RETENTION = 200;
 export const HFM_SSE_MAX_EVENT_BYTES = 48_000;
@@ -146,7 +150,7 @@ export function freshnessFromQuoteStatus(
  * `tickTime` remains broker-domain (not UTC) for backward compatibility.
  */
 export function quotePayloadForSse(q: HfmCanonicalQuote): Record<string, unknown> {
-  return {
+  const base: Record<string, unknown> = {
     symbol: q.symbol,
     bid: q.bid,
     ask: q.ask,
@@ -194,6 +198,15 @@ export function quotePayloadForSse(q: HfmCanonicalQuote): Record<string, unknown
     mutatesBroker: false,
     acceptsForExecution: false,
   };
+  // STEP 4D — shared quote quality mapper (compact SSE projection; same computation as REST).
+  return mergeE4QualityAttachment(
+    base,
+    attachE4QuoteQualitySse({
+      symbol: q.symbol,
+      quote: q,
+      usableObservation: q.status !== "NO_QUOTE" && q.status !== "INVALID",
+    }),
+  );
 }
 
 /**

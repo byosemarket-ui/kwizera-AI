@@ -91,6 +91,10 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { assertAdminAccess, rolesFromHeaders, adminTokenFromHeaders } from "../../ai/admin-control-plane/admin-auth-boundary.js";
 import { assertNoSecretsInMt5HfmPayload } from "../../ai/market-data/mt5-hfm/secrets-guard.js";
+import {
+  attachE4MifQualityRest,
+  mergeE4QualityAttachment,
+} from "../../ai/market-data/mt5-hfm/engine4/propagation/index.js";
 import { fetchHfmHistoricalCandles } from "../../ai/market-data/mt5-hfm/historical-engine.js";
 import {
   buildFundamentalsStatusPublic,
@@ -337,7 +341,37 @@ function publicResultPayload(result: Awaited<ReturnType<typeof runMifHfmOpportun
   // Strip debug context if present; never expose internal secrets.
   const { _debugContext: _drop, ...safe } = result as typeof result & { _debugContext?: unknown };
   void _drop;
-  return {
+  const diag = result.dataQualityDiagnostics;
+  const findingCodes = [
+    ...(diag?.primaryFindingCodes ?? []),
+    ...((diag?.perTimeframe ?? []).flatMap((t) => [...(t.findingCodes ?? [])])),
+  ];
+  const e4Attach = attachE4MifQualityRest({
+    symbol: result.providerSymbol,
+    sourceId: `hfm-mif:${result.requestId}`,
+    timeframe: result.primaryTimeframe,
+    assessment: {
+      status: result.dataQualityStatus,
+      assessmentId: result.requestId,
+      inputIdentity: result.marketDataTimestamp ?? result.requestId,
+      providerSymbol: result.providerSymbol,
+      warningCodes: findingCodes.filter(Boolean),
+      blockingCodes:
+        result.dataQualityStatus === "BLOCKED" || result.dataQualityStatus === "MISSING"
+          ? findingCodes.filter(Boolean)
+          : [],
+      findings: findingCodes.map((code) => ({
+        code,
+        severity:
+          result.dataQualityStatus === "BLOCKED" || result.dataQualityStatus === "MISSING"
+            ? "blocking"
+            : "warning",
+        message: `mif dataQuality ${code}`,
+      })),
+    },
+    snapshotId: result.requestId,
+  });
+  const base = {
     ok:
       result.analysisStatus === "OK"
       || result.analysisStatus === "OK_EMPTY_CANDIDATES"
@@ -351,6 +385,7 @@ function publicResultPayload(result: Awaited<ReturnType<typeof runMifHfmOpportun
     analyticalOnly: true,
     notExecutable: true,
   };
+  return mergeE4QualityAttachment(base, e4Attach);
 }
 
 export async function handleMt5HfmMifApi(

@@ -1,6 +1,6 @@
 /**
  * Engine 4 — Phase 4B public exports.
- * 4B.1–4B.5 library · 4B.6 shadow integration (observational only).
+ * 4B.1–4B.5 library · 4B.6 shadow · 4D REST/SSE propagation (additive).
  */
 export * from "./contracts.js";
 export * from "./types.js";
@@ -14,3 +14,4 @@ export * from "./aggregate.js";
 export * from "./consumer-policy.js";
 export * from "./adapters/index.js";
 export * from "./shadow/index.js";
+export * from "./propagation/index.js";
