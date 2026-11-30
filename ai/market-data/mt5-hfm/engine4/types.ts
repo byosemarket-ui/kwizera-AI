@@ -299,3 +299,117 @@ export interface E4AggregateQualityFailure {
 }
 
 export type E4AggregateQualityResult = E4AggregateQualitySuccess | E4AggregateQualityFailure;
+
+/** Policy decision modes (separate from qualityStatus). */
+export type E4PolicyDecision = E4ConsumerMode;
+
+/** Explicit display/historical actions — not quality statuses. */
+export const E4_DISPLAY_ACTIONS = [
+  "DISPLAY",
+  "DISPLAY_WITH_QUALITY_WARNING",
+  "DISPLAY_WITH_STALE_WARNING",
+  "DISPLAY_WITH_GAP_LABELS",
+  "EXCLUDE_INVALID_BARS",
+  "REPORT_UNAVAILABLE",
+  "NONE",
+] as const;
+export type E4DisplayAction = (typeof E4_DISPLAY_ACTIONS)[number];
+
+/** Analytical / display capabilities granted or denied by policy. */
+export const E4_CAPABILITIES = [
+  "openai_analysis",
+  "charts_intelligence_normal",
+  "charts_intelligence_diagnostic",
+  "charts_intelligence_display_existing",
+  "new_orchestration",
+  "new_confirmed_analysis",
+  "new_scenario_generation",
+  "new_order_decision",
+  "mif_normal",
+  "mif_restricted",
+  "mif_display_existing",
+  "scenario_normal",
+  "scenario_restricted",
+  "scenario_display_existing",
+  "od_analytical_candidate",
+  "market_watch_display",
+  "historical_chart_display",
+  "broker_order_submission",
+  "execution_authorization",
+] as const;
+export type E4Capability = (typeof E4_CAPABILITIES)[number];
+
+export type E4CandleFormationState = "forming" | "closed" | "unknown";
+
+/** Additive Phase 2 OpenAI gate inputs — never bypassed by Engine 4. */
+export interface E4Phase2ApprovalContext {
+  approvedForAiReasoning: boolean;
+  /** Optional reason / note string preserved for provenance. */
+  approvedForAiReason?: string | null;
+  phase2Status?: string | null;
+  policyNote?: string | null;
+}
+
+export interface E4EvaluateConsumerPolicyInput {
+  quality: E4QualityResult;
+  consumer: E4ConsumerId | string;
+  /** Required for openai consumer — fail-closed if omitted. */
+  phase2Approval?: E4Phase2ApprovalContext | null;
+  /** Scenario / OD candle formation — forming candles never confirm. */
+  candleFormation?: E4CandleFormationState | null;
+  evaluatedAtMs?: number;
+}
+
+export interface E4PolicyProvenance {
+  qualityId: string;
+  qualityContractId: string;
+  qualitySchemaVersion: string;
+  qualityRuleVersion: string;
+  sourceId: string;
+  symbol: string;
+  timeframe: string | null;
+  dataKind: E4DataKind;
+  quoteVersionId: string | null;
+  snapshotHash: string | null;
+  findingCodes: string[];
+  phase2ApprovedForAiReasoning: boolean | null;
+  phase2ApprovedForAiReason: string | null;
+}
+
+export interface E4ConsumerPolicyResult {
+  contractId: "kwizera.hfm.engine4.policy.v1";
+  schemaVersion: string;
+  policyVersion: string;
+  consumer: E4ConsumerId;
+  qualityId: string;
+  evaluatedAt: string;
+  evaluatedAtMs: number;
+  /** Original quality status — never rewritten. */
+  inputQualityStatus: E4QualityStatus;
+  decision: E4PolicyDecision;
+  /** Consumer-specific display/historical action when applicable. */
+  displayAction: E4DisplayAction;
+  permittedCapabilities: readonly E4Capability[];
+  deniedCapabilities: readonly E4Capability[];
+  restrictions: readonly string[];
+  reasonCodes: readonly string[];
+  userExplanation: string;
+  provenance: E4PolicyProvenance;
+  placesOrders: false;
+  acceptsForExecution: false;
+  analyticalConfidenceIsNotWinProbability: true;
+}
+
+export interface E4ConsumerPolicySuccess {
+  ok: true;
+  result: E4ConsumerPolicyResult;
+}
+
+export interface E4ConsumerPolicyFailure {
+  ok: false;
+  errors: Array<{ path: string; message: string }>;
+}
+
+export type E4EvaluateConsumerPolicyResult =
+  | E4ConsumerPolicySuccess
+  | E4ConsumerPolicyFailure;

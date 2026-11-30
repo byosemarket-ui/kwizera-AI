@@ -8,6 +8,12 @@ export const E4_QUALITY_SCHEMA_VERSION = "1.0.0" as const;
 /** Bumps when registry / rollup rules change (Phase 4B.2+). */
 export const E4_QUALITY_RULE_VERSION = "1.0.0" as const;
 
+/** Consumer policy evaluation contract (Phase 4B.4). */
+export const E4_POLICY_CONTRACT_ID = "kwizera.hfm.engine4.policy.v1" as const;
+export const E4_POLICY_SCHEMA_VERSION = "1.0.0" as const;
+/** Bumps when consumer policy matrices change. */
+export const E4_POLICY_VERSION = "1.0.0" as const;
+
 export const E4_PROVIDER_ID = "HFM_MT5" as const;
 export type E4ProviderId = typeof E4_PROVIDER_ID;
 
