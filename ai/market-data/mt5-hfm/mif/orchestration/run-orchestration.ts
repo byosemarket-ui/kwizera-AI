@@ -2,9 +2,17 @@
  * Phase 3 — bounded intelligence orchestration from a verified Charts snapshot.
  * Fail-open: callers may continue Charts OHLC+images path when this fails.
  * Ranking only — probability batch skipped. OD worker not used.
+ *
+ * Engine 4E — MIF consumer policy gate (default OFF) before new analytical work.
+ * Ranking and probability-related paths share the same evidence gate.
  */
 import { randomUUID } from "node:crypto";
 import type { HfmAnalysisMultiTfSnapshot } from "../../analysis/types.js";
+import {
+  gateMifOrchestration,
+  requireE4Capability,
+  type E4PolicyWire,
+} from "../../engine4/enforce/index.js";
 import { MIF_PROVIDER_ID } from "../canonical/types.js";
 import { assembleEvidenceFromProduction } from "../market-evidence/assemble-from-production.js";
 import { validateMarketEvidencePackage } from "../market-evidence/validate.js";
@@ -213,6 +221,9 @@ export async function runHfmIntelligenceOrchestration(
     });
   }
 
+  let e4PolicyWire: E4PolicyWire | null = null;
+  let e4ShadowCompare: MifOrchestrationResult["e4ShadowCompare"] = null;
+
   try {
     const t0 = Date.now();
     const converted = buildMifSeriesFromChartsSnapshot({
@@ -223,26 +234,94 @@ export async function runHfmIntelligenceOrchestration(
     timings.validateMs = timings.seriesAdaptMs;
     warnings.push(...converted.warnings);
 
+    // Engine 4E — MIF policy gate (default OFF). More-restrictive with MIF-native status.
+    const mifGate = gateMifOrchestration({
+      snapshot: snap,
+      requiredTimeframes: pack,
+      primaryTimeframe: MIF_ORCHESTRATION_PRIMARY_TIMEFRAME,
+      tipStates: converted.tipStates,
+      mifNativeStatus: snap.dataQuality?.status ?? null,
+    });
+    e4PolicyWire = mifGate.wire;
+    e4ShadowCompare = mifGate.shadowCompare;
+    if (mifGate.shadowDiagnostic) warnings.push(mifGate.shadowDiagnostic);
+    if (mifGate.shadowCompare) warnings.push(`e4enforceCompare:${mifGate.shadowCompare}`);
+    warnings.push(
+      `e4enforce:${mifGate.wire.enforcementMode}:decision=${mifGate.decision}:allowed=${mifGate.allowed}:active=${mifGate.wire.enforcementActive}`,
+    );
+
+    if (!mifGate.allowed) {
+      return {
+        ...baseResult({
+          correlationId,
+          snapshotId: snap.snapshotId,
+          snapshotHash: snap.snapshotHash,
+          hashVersion: snap.hashVersion,
+          providerSymbol: symbol,
+          timeframePack: pack,
+          candleTipStates: converted.tipStates,
+          orchestrationStatus: "SKIPPED",
+          completeness: {
+            ...emptyCompleteness(["E4_POLICY_ENFORCEMENT_DENIED"]),
+            missingTimeframes: converted.missingTimeframes,
+            presentTimeframes: converted.presentTimeframes,
+            enginesSkipped: [
+              "pipeline",
+              "ranking",
+              "probability",
+              "evidence_assembly",
+              "scenario_intelligence",
+            ],
+            notes: ["E4_POLICY_ENFORCEMENT_DENIED", ...mifGate.wire.reasonCodes],
+          },
+          warnings: [
+            ...warnings,
+            `E4_POLICY_BLOCK:${mifGate.decision}:${mifGate.wire.reasonCodes.join(",")}`,
+          ],
+          failureReason: mifGate.wire.userExplanation,
+          timingsMs: { ...timings, totalMs: Date.now() - started },
+          capturedAt: snap.capturedAt,
+        }),
+        e4Policy: e4PolicyWire,
+        e4ShadowCompare,
+      };
+    }
+
+    // Ranking / probability-related paths consume the same market evidence as mif_normal.
+    const rankingAllowed = mifGate.allowed;
+    const probabilityAllowed = false; // Analyze Now never runs probability batch.
+    if (!rankingAllowed) {
+      warnings.push(`E4_RANKING_DENIED:${mifGate.decision}`);
+    }
+    warnings.push("E4_PROBABILITY_PATH_NOT_AUTHORIZED:analyze_now_skip");
+    // Probability batch remains skipped by design; enforcement must not invent win probability.
+    warnings.push("probabilityBatchSkipped=true:analyticalConfidenceIsNotWinProbability=true");
+    void probabilityAllowed;
+
     if (!converted.series.length) {
-      return baseResult({
-        correlationId,
-        snapshotId: snap.snapshotId,
-        snapshotHash: snap.snapshotHash,
-        hashVersion: snap.hashVersion,
-        providerSymbol: symbol,
-        timeframePack: pack,
-        candleTipStates: converted.tipStates,
-        orchestrationStatus: "FAILED",
-        completeness: {
-          ...emptyCompleteness(["NO_USABLE_SERIES"]),
-          missingTimeframes: converted.missingTimeframes,
-          presentTimeframes: converted.presentTimeframes,
-        },
-        warnings,
-        failureReason: "No usable synchronized series from Charts snapshot",
-        timingsMs: { ...timings, totalMs: Date.now() - started },
-        capturedAt: snap.capturedAt,
-      });
+      return {
+        ...baseResult({
+          correlationId,
+          snapshotId: snap.snapshotId,
+          snapshotHash: snap.snapshotHash,
+          hashVersion: snap.hashVersion,
+          providerSymbol: symbol,
+          timeframePack: pack,
+          candleTipStates: converted.tipStates,
+          orchestrationStatus: "FAILED",
+          completeness: {
+            ...emptyCompleteness(["NO_USABLE_SERIES"]),
+            missingTimeframes: converted.missingTimeframes,
+            presentTimeframes: converted.presentTimeframes,
+          },
+          warnings,
+          failureReason: "No usable synchronized series from Charts snapshot",
+          timingsMs: { ...timings, totalMs: Date.now() - started },
+          capturedAt: snap.capturedAt,
+        }),
+        e4Policy: e4PolicyWire,
+        e4ShadowCompare,
+      };
     }
 
     if (Date.now() >= deadlineAtMs) {
@@ -290,42 +369,54 @@ export async function runHfmIntelligenceOrchestration(
         },
         {
           persist: false,
+          // Probability batch always skipped on Analyze Now; enforcement cannot invent win probability.
           skipProbability: true,
           deadlineAtMs,
         },
       );
     } catch (err) {
       warnings.push(`pipeline_threw:${err instanceof Error ? err.message : String(err)}`);
-      return baseResult({
-        correlationId,
-        snapshotId: snap.snapshotId,
-        snapshotHash: snap.snapshotHash,
-        hashVersion: snap.hashVersion,
-        providerSymbol: symbol,
-        timeframePack: pack,
-        candleTipStates: converted.tipStates,
-        orchestrationStatus: "FAILED",
-        completeness: {
-          expectedTimeframes: [...pack],
-          presentTimeframes: converted.presentTimeframes,
-          missingTimeframes: converted.missingTimeframes,
-          enginesCompleted: [],
-          enginesSkipped: ["pipeline", "scenario_intelligence"],
-          rankingIncluded: false,
-          probabilityIncluded: false,
-          scenarioIncluded: false,
-          evidenceItemCount: 0,
-          evidenceTrustedComplete: false,
-          notes: ["PIPELINE_EXCEPTION"],
-        },
-        warnings,
-        failureReason: err instanceof Error ? err.message : String(err),
-        timingsMs: { ...timings, pipelineMs: Date.now() - t1, totalMs: Date.now() - started },
-        capturedAt: snap.capturedAt,
-      });
+      return {
+        ...baseResult({
+          correlationId,
+          snapshotId: snap.snapshotId,
+          snapshotHash: snap.snapshotHash,
+          hashVersion: snap.hashVersion,
+          providerSymbol: symbol,
+          timeframePack: pack,
+          candleTipStates: converted.tipStates,
+          orchestrationStatus: "FAILED",
+          completeness: {
+            expectedTimeframes: [...pack],
+            presentTimeframes: converted.presentTimeframes,
+            missingTimeframes: converted.missingTimeframes,
+            enginesCompleted: [],
+            enginesSkipped: ["pipeline", "scenario_intelligence"],
+            rankingIncluded: false,
+            probabilityIncluded: false,
+            scenarioIncluded: false,
+            evidenceItemCount: 0,
+            evidenceTrustedComplete: false,
+            notes: ["PIPELINE_EXCEPTION"],
+          },
+          warnings,
+          failureReason: err instanceof Error ? err.message : String(err),
+          timingsMs: { ...timings, pipelineMs: Date.now() - t1, totalMs: Date.now() - started },
+          capturedAt: snap.capturedAt,
+        }),
+        e4Policy: e4PolicyWire,
+        e4ShadowCompare,
+      };
     }
     timings.pipelineMs = Date.now() - t1;
     warnings.push(...(pipeline.warnings ?? []));
+
+    // When ranking capability denied under enforcement, strip ranking outputs (do not use for new claims).
+    if (!rankingAllowed && pipeline.ranking != null) {
+      warnings.push("E4_RANKING_STRIPPED_BY_POLICY");
+      (pipeline as { ranking?: unknown }).ranking = null;
+      (pipeline as { _rankingRun?: unknown })._rankingRun = null;
+    }
 
     // STEP 4B.6 — Engine 4 MIF shadow (observational; does not gate orchestration).
     try {
@@ -504,10 +595,32 @@ export async function runHfmIntelligenceOrchestration(
     timings.assembleMs = Date.now() - t2;
 
     // Phase 4 — deterministic scenario synthesis on already-available pipeline outputs.
+    // Forming candle must not authorize closed-candle confirmation via new_scenario_generation.
     let scenarioPackage: MifScenarioPackage | null = null;
     let scenarioPackageId: string | null = null;
     let directionalFusion: HfmDirectionalFusionPackage | null = null;
-    if (Date.now() >= deadlineAtMs) {
+    const scenarioQuality =
+      mifGate.outcome.ok === true ? mifGate.outcome.quality : null;
+    const scenarioCap = requireE4Capability({
+      quality: scenarioQuality,
+      consumer: "scenarios",
+      capability: "new_scenario_generation",
+      expectedSymbol: symbol,
+      expectedSnapshotHash: snap.snapshotHash,
+      candleFormation:
+        mifGate.candleFormation === "forming" ||
+        mifGate.candleFormation === "closed" ||
+        mifGate.candleFormation === "unknown"
+          ? mifGate.candleFormation
+          : "unknown",
+      mifNativeStatus: pipeline.dataQualityStatus ?? snap.dataQuality?.status ?? null,
+    });
+    if (!scenarioCap.allowed) {
+      warnings.push(
+        `E4_SCENARIO_DENIED:${scenarioCap.decision}:${scenarioCap.reasonCodes.join(",")}`,
+      );
+      enginesSkipped.push("scenario_intelligence");
+    } else if (Date.now() >= deadlineAtMs) {
       warnings.push("TIMEOUT:skipped_scenario_intelligence");
       enginesSkipped.push("scenario_intelligence");
     } else {
@@ -587,46 +700,50 @@ export async function runHfmIntelligenceOrchestration(
     }
 
     timings.totalMs = Date.now() - started;
-    return baseResult({
-      correlationId,
-      snapshotId: snap.snapshotId,
-      snapshotHash: snap.snapshotHash,
-      hashVersion: snap.hashVersion,
-      providerSymbol: symbol,
-      timeframePack: pack,
-      candleTipStates: converted.tipStates,
-      mifRequestId: pipeline.requestId,
-      mifRunId: odPersistence?.runId
-        ?? pipeline.persistence?.runId
-        ?? pipeline.requestId,
-      evidencePackageId: evidencePackage?.packageId ?? evidencePackageId,
-      evidencePackage,
-      scenarioPackage,
-      scenarioPackageId,
-      directionalFusion,
-      odPersistence,
-      orchestrationStatus,
-      completeness: {
-        expectedTimeframes: [...pack],
-        presentTimeframes: converted.presentTimeframes,
-        missingTimeframes: converted.missingTimeframes,
-        enginesCompleted,
-        enginesSkipped,
-        rankingIncluded,
-        probabilityIncluded: false,
-        scenarioIncluded: scenarioPackage != null,
-        evidenceItemCount: evidencePackage?.items.length ?? 0,
-        evidenceTrustedComplete,
-        notes: timedOut ? ["TIMEOUT"] : [],
-      },
-      warnings: [...new Set(warnings)],
-      failureReason:
-        orchestrationStatus === "FAILED"
-          ? (pipeline.errors?.[0] ?? "MIF pipeline failed")
-          : null,
-      timingsMs: timings,
-      capturedAt: snap.capturedAt,
-    });
+    return {
+      ...baseResult({
+        correlationId,
+        snapshotId: snap.snapshotId,
+        snapshotHash: snap.snapshotHash,
+        hashVersion: snap.hashVersion,
+        providerSymbol: symbol,
+        timeframePack: pack,
+        candleTipStates: converted.tipStates,
+        mifRequestId: pipeline.requestId,
+        mifRunId: odPersistence?.runId
+          ?? pipeline.persistence?.runId
+          ?? pipeline.requestId,
+        evidencePackageId: evidencePackage?.packageId ?? evidencePackageId,
+        evidencePackage,
+        scenarioPackage,
+        scenarioPackageId,
+        directionalFusion,
+        odPersistence,
+        orchestrationStatus,
+        completeness: {
+          expectedTimeframes: [...pack],
+          presentTimeframes: converted.presentTimeframes,
+          missingTimeframes: converted.missingTimeframes,
+          enginesCompleted,
+          enginesSkipped,
+          rankingIncluded: rankingAllowed && rankingIncluded,
+          probabilityIncluded: false,
+          scenarioIncluded: scenarioPackage != null,
+          evidenceItemCount: evidencePackage?.items.length ?? 0,
+          evidenceTrustedComplete,
+          notes: timedOut ? ["TIMEOUT"] : [],
+        },
+        warnings: [...new Set(warnings)],
+        failureReason:
+          orchestrationStatus === "FAILED"
+            ? (pipeline.errors?.[0] ?? "MIF pipeline failed")
+            : null,
+        timingsMs: timings,
+        capturedAt: snap.capturedAt,
+      }),
+      e4Policy: e4PolicyWire,
+      e4ShadowCompare,
+    };
   } finally {
     if (input.alreadyLocked !== true) {
       releaseOrchestrationLock(correlationId);

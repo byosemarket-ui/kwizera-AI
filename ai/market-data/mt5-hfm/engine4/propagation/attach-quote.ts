@@ -173,9 +173,13 @@ export function mergeE4QualityAttachment<T extends Record<string, unknown>>(
   attachment: E4QualityAttachmentRest | E4QualityAttachmentSse | null,
 ): T & Partial<E4QualityAttachmentRest> {
   if (!attachment) return row;
-  return {
+  const merged: T & Partial<E4QualityAttachmentRest> = {
     ...row,
     e4Quality: attachment.e4Quality,
     e4QualityError: attachment.e4QualityError,
   };
+  if ("e4Policy" in attachment) {
+    merged.e4Policy = attachment.e4Policy ?? null;
+  }
+  return merged;
 }

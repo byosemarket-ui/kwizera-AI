@@ -1,10 +1,12 @@
 /**
  * Engine 4D — MIF assessment quality attachment.
+ * Engine 4E — additive e4Policy (MIF consumer; observational when flag OFF).
  * Does not change MIF decision authority (VALID/WARNING/DEGRADED/BLOCKED/MISSING).
  */
 import { adaptMifAssessmentQuality } from "../adapters/mif-assessment.js";
 import { checkE4QualityIdentity } from "../quality-reuse.js";
 import type { E4MifAssessmentLike } from "../map-legacy.js";
+import { attachE4PolicyWire } from "./attach-policy.js";
 import { isE4QualityWireEnabled } from "./flag.js";
 import { attachmentFailureRest, attachmentSuccessRest } from "./serialize.js";
 import type { E4QualityAttachmentRest } from "./types.js";
@@ -78,7 +80,24 @@ export function attachE4MifQualityRest(
       );
     }
 
-    return attachmentSuccessRest(adapted.result);
+    const rest = attachmentSuccessRest(adapted.result);
+    if (!rest.e4Quality) return rest;
+    const e4Policy = attachE4PolicyWire({
+      quality: adapted.result,
+      consumer: "mif_orchestration",
+      capability: "mif_display_existing",
+      expectedSymbol: symbol,
+      expectedSourceId: sourceId,
+      expectedTimeframe: input.timeframe ?? null,
+      expectedQuoteVersionId: input.quoteVersionId ?? null,
+      expectedSnapshotHash: input.snapshotHash ?? null,
+      mifNativeStatus:
+        input.assessment && typeof input.assessment === "object"
+          ? (input.assessment as { status?: string | null }).status ?? null
+          : null,
+      wireEnabled: input.wireEnabled,
+    });
+    return { ...rest, e4Policy };
   } catch (err) {
     return attachmentFailureRest(
       "E4_QUALITY_ATTACH_FAILED",

@@ -1,10 +1,12 @@
 /**
  * Engine 4D — analysis context quality attachment (Phase 2 adapter).
+ * Engine 4E — additive e4Policy (Charts Intelligence consumer; observational when flag OFF).
  * Does not authorize OpenAI; Phase 2 approvedForAiReasoning remains authoritative.
  */
 import { adaptPhase2AnalysisQuality } from "../adapters/phase2-analysis.js";
 import { checkE4QualityIdentity } from "../quality-reuse.js";
 import type { E4LegacyIssueLike } from "../map-legacy.js";
+import { attachE4PolicyWire } from "./attach-policy.js";
 import { isE4QualityWireEnabled } from "./flag.js";
 import { attachmentFailureRest, attachmentSuccessRest } from "./serialize.js";
 import type { E4QualityAttachmentRest } from "./types.js";
@@ -98,7 +100,21 @@ export function attachE4AnalysisQualityRest(
       );
     }
 
-    return attachmentSuccessRest(adapted.result);
+    const rest = attachmentSuccessRest(adapted.result);
+    if (!rest.e4Quality) return rest;
+    const e4Policy = attachE4PolicyWire({
+      quality: adapted.result,
+      consumer: "charts_intelligence",
+      capability: "charts_intelligence_display_existing",
+      expectedSymbol: symbol,
+      expectedSourceId: sourceId,
+      expectedTimeframe: input.timeframe ?? null,
+      expectedQuoteVersionId: input.quoteVersionId ?? null,
+      expectedSnapshotHash: input.snapshotHash ?? null,
+      mifNativeStatus: input.status ?? null,
+      wireEnabled: input.wireEnabled,
+    });
+    return { ...rest, e4Policy };
   } catch (err) {
     return attachmentFailureRest(
       "E4_QUALITY_ATTACH_FAILED",

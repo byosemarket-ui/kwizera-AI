@@ -2,6 +2,7 @@ import type { MifSafetyFlags } from "../canonical/types.js";
 import type { MifMarketEvidencePackage } from "../market-evidence/types.js";
 import type { MifScenarioPackage } from "../scenario-intelligence/types.js";
 import type { HfmDirectionalFusionPackage } from "../directional-fusion/types.js";
+import type { E4PolicyWire, E4ShadowEnforceCompare } from "../../engine4/enforce/types.js";
 import type {
   MIF_ORCHESTRATION_CONTRACT_ID,
   MIF_ORCHESTRATION_CONTRACT_VERSION,
@@ -85,4 +86,8 @@ export interface MifOrchestrationResult extends MifSafetyFlags {
   doesNotApproveAiReasoning: true;
   analyticalOrchestrationOnly: true;
   notExecutable: true;
+  /** Engine 4E additive policy projection (never claims enforcement when flag OFF). */
+  e4Policy?: E4PolicyWire | null;
+  /** Shadow-versus-enforcement comparison when both available. */
+  e4ShadowCompare?: E4ShadowEnforceCompare | null;
 }

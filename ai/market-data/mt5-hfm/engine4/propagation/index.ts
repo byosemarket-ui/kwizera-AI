@@ -53,3 +53,4 @@ export {
   attachE4MifQualityRest,
   type AttachE4MifQualityInput,
 } from "./attach-mif.js";
+export { attachE4PolicyWire } from "./attach-policy.js";
