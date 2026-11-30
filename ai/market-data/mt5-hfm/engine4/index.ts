@@ -1,7 +1,6 @@
 /**
  * Engine 4 — Phase 4B public exports.
- * 4B.1 contract · 4B.2 registry/mappers · 4B.3 aggregation · 4B.4 policies · 4B.5 adapters.
- * Shadow integration arrives in a later step.
+ * 4B.1–4B.5 library · 4B.6 shadow integration (observational only).
  */
 export * from "./contracts.js";
 export * from "./types.js";
@@ -14,3 +13,4 @@ export * from "./map-legacy.js";
 export * from "./aggregate.js";
 export * from "./consumer-policy.js";
 export * from "./adapters/index.js";
+export * from "./shadow/index.js";

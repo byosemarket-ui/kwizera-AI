@@ -32,6 +32,7 @@ import type {
   HfmAnalysisPrepState,
 } from "./types.js";
 import { HFM_REASONING_REQUIRED_TFS } from "./reasoning/constants.js";
+import { runChartsIntelligenceE4Shadow } from "../engine4/shadow/charts-intelligence.js";
 import { runChartsIntelligenceOrchestration } from "../mif/orchestration/charts-bridge.js";
 
 export interface PrepareHfmAnalysisContextInput {
@@ -209,6 +210,37 @@ export async function prepareHfmAnalysisContext(
     state = failedHard ? "FAILED" : aiReady ? "COMPLETED" : "DEGRADED";
     job = finalizeJob(job, failedHard ? "FAILED" : aiReady ? "COMPLETED" : "DEGRADED");
     setActiveAnalysisJob(job);
+
+    // STEP 4B.6 — Engine 4 Charts Intelligence shadow (observational; never gates OpenAI/Phase2).
+    try {
+      const shadow = runChartsIntelligenceE4Shadow({
+        symbol: job.symbolAtStart,
+        sourceId: snapshot ? `charts-prep:${snapshot.snapshotId}` : `charts-prep:${job.symbolAtStart}`,
+        timeframe: job.chartTimeframeAtStart,
+        snapshotId: snapshot?.snapshotId ?? null,
+        snapshotHash: snapshot?.snapshotHash ?? null,
+        phase2: {
+          status: dataQuality.status,
+          errors: dataQuality.errors,
+          warnings: dataQuality.warnings,
+          approvedForAiReasoning: dataQuality.approvedForAiReasoning,
+          policyNote: dataQuality.policyNote,
+        },
+        legacyStatus: dataQuality.status,
+        legacyNotes: [
+          `prepState=${state}`,
+          `aiReady=${aiReady}`,
+          `phase2Approved=${dataQuality.approvedForAiReasoning}`,
+          "shadowDoesNotAuthorizeOrBlock=true",
+          "openaiPhase2GateUnchanged=true",
+        ],
+      });
+      diagnostics.push(shadow.diagnostic);
+    } catch (err) {
+      diagnostics.push(
+        `e4shadow:ERROR:${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
 
     // Phase 3 — fail-open intelligence orchestration on the same snapshot series.
     let intelligenceOrchestration: unknown | null = null;

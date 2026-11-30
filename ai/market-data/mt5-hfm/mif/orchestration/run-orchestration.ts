@@ -26,6 +26,7 @@ import {
   releaseOrchestrationLock,
   tryAcquireOrchestrationLock,
 } from "./lock.js";
+import { runMifOrchestrationE4Shadow } from "../../engine4/shadow/mif-orchestration.js";
 import { buildMifSeriesFromChartsSnapshot } from "./series-from-snapshot.js";
 import type {
   MifOrchestrationCompleteness,
@@ -325,6 +326,42 @@ export async function runHfmIntelligenceOrchestration(
     }
     timings.pipelineMs = Date.now() - t1;
     warnings.push(...(pipeline.warnings ?? []));
+
+    // STEP 4B.6 — Engine 4 MIF shadow (observational; does not gate orchestration).
+    try {
+      const primarySnap = pipeline.timeframeSnapshots?.[0] ?? null;
+      const integrityCodes = primarySnap?.integrityFindingCodes ?? [];
+      const shadow = runMifOrchestrationE4Shadow({
+        symbol,
+        sourceId: `mif-orch:${snap.snapshotId}`,
+        timeframe: MIF_ORCHESTRATION_PRIMARY_TIMEFRAME,
+        snapshotId: snap.snapshotId,
+        snapshotHash: snap.snapshotHash,
+        assessment: {
+          status: pipeline.dataQualityStatus,
+          findings: integrityCodes.map((code) => ({
+            code,
+            severity: "warning",
+            message: `pipeline integrity code ${code}`,
+          })),
+          warningCodes: integrityCodes,
+          blockingCodes:
+            pipeline.dataQualityStatus === "BLOCKED" ? integrityCodes : [],
+          assessmentId: pipeline.requestId,
+          inputIdentity: snap.snapshotHash,
+          providerSymbol: symbol,
+        },
+        legacyStatus: pipeline.dataQualityStatus,
+        legacyNotes: [
+          `analysisStatus=${pipeline.analysisStatus}`,
+          "shadowDoesNotAuthorizeOrBlock=true",
+          "notCompetingAiApprovalGate=true",
+        ],
+      });
+      warnings.push(shadow.diagnostic);
+    } catch (err) {
+      warnings.push(`e4shadow:ERROR:${err instanceof Error ? err.message : String(err)}`);
+    }
 
     // Charts Analyze Now OD persistence parity — durable run + candidates linked to snapshot.
     // Keep skipProbability semantics; do not enable OD worker. Failures are visible.

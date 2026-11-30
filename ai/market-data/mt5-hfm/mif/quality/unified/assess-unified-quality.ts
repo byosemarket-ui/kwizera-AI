@@ -28,6 +28,7 @@ import {
 } from "../shadow/phase2-shadow-bridge.js";
 import { deriveScopedQualityStatus, uniqueFindingCodes } from "../status.js";
 import type { MifQualityFinding, MifQualityMetric } from "../types.js";
+import { runMifOrchestrationE4Shadow } from "../../../engine4/shadow/mif-orchestration.js";
 import { buildUnifiedDiagnostics } from "./diagnostics.js";
 import { unifiedIdentityFromAssessInput } from "./stable-identity.js";
 import type { AssessMifUnifiedQualityInput, MifUnifiedQualityAssessment } from "./types.js";
@@ -230,7 +231,7 @@ export function assessMifUnifiedQuality(
     },
   ];
 
-  return {
+  const assessment: MifUnifiedQualityAssessment = {
     contractId: MIF_UNIFIED_QUALITY_CONTRACT_ID,
     contractVersion: MIF_UNIFIED_QUALITY_CONTRACT_VERSION,
     scope: "step3-unified-quality",
@@ -274,4 +275,33 @@ export function assessMifUnifiedQuality(
     mutatesBroker: false,
     acceptsForExecution: false,
   };
+
+  // STEP 4B.6 — Engine 4 observational shadow (does not mutate assessment / Phase 2).
+  try {
+    runMifOrchestrationE4Shadow({
+      symbol,
+      sourceId: `mif-unified:${assessment.assessmentId}`,
+      snapshotId: assessment.assessmentId,
+      snapshotHash: assessment.inputIdentity,
+      assessment: {
+        status: assessment.status,
+        findings: assessment.findings,
+        warningCodes: assessment.warningCodes,
+        blockingCodes: assessment.blockingCodes,
+        assessmentId: assessment.assessmentId,
+        inputIdentity: assessment.inputIdentity,
+        providerSymbol: assessment.providerSymbol,
+      },
+      legacyStatus: assessment.status,
+      legacyNotes: [
+        "mifUnifiedShadow=true",
+        "notCompetingAiApprovalGate=true",
+        "shadowDoesNotAuthorizeOrBlock=true",
+      ],
+    });
+  } catch {
+    // Swallow — shadow isolation.
+  }
+
+  return assessment;
 }

@@ -17,6 +17,12 @@ export const E4_POLICY_VERSION = "1.0.0" as const;
 /** Backward-compatible source adapters (Phase 4B.5). */
 export const E4_ADAPTER_VERSION = "1.0.0" as const;
 
+/** Shadow evaluation contract (Phase 4B.6) — observational only. */
+export const E4_SHADOW_CONTRACT_ID = "kwizera.hfm.engine4.shadow.v1" as const;
+export const E4_SHADOW_SCHEMA_VERSION = "1.0.0" as const;
+/** Max retained shadow records in the process-local ring buffer. */
+export const E4_SHADOW_STORE_CAPACITY = 200 as const;
+
 export const E4_PROVIDER_ID = "HFM_MT5" as const;
 export type E4ProviderId = typeof E4_PROVIDER_ID;
 
