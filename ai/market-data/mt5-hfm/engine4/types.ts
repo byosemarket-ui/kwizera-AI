@@ -19,15 +19,22 @@ export type E4QualityStatus = (typeof E4_QUALITY_STATUSES)[number];
  * Feed/process / session states — NOT canonical quality statuses.
  * Kept separate so MARKET_CLOSED is never confused with INVALID/UNAVAILABLE alone.
  */
+/**
+ * Operational / session / feed-process states — NOT canonical quality statuses.
+ * Includes Phase 4B.2 required labels plus Engine 1 process markers.
+ */
 export const E4_FEED_PROCESS_STATES = [
   "LIVE",
   "DISCONNECTED",
-  "FEED_AVAILABLE",
-  "FEED_UNAVAILABLE",
-  "MT5_PROCESS_UP",
-  "MT5_PROCESS_DOWN",
+  "MARKET_OPEN",
   "MARKET_CLOSED",
   "TRADING_BREAK",
+  "MARKET_HOLIDAY",
+  "FEED_AVAILABLE",
+  "FEED_UNAVAILABLE",
+  "MT5_DISCONNECTED",
+  "MT5_PROCESS_UP",
+  "MT5_PROCESS_DOWN",
   "SESSION_UNKNOWN",
 ] as const;
 export type E4FeedProcessState = (typeof E4_FEED_PROCESS_STATES)[number];
