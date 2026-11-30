@@ -79,10 +79,11 @@ export function mapQuoteDataQualityStatusToE4(
 }
 
 /**
- * Map MIF scoped status → canonical.
+ * Map MIF scoped status → canonical (status-only fallback).
  * WARNING is not DEGRADED/INVALID — contribution stays VALID unless findings say otherwise.
- * BLOCKED is not silently INVALID; maps to UNAVAILABLE as conservative non-invariant default
- * when no finding classification is available (callers should prefer finding-level mapping).
+ * BLOCKED is not INVALID and does NOT claim physical feed unavailability by itself.
+ * Status-only BLOCKED → UNAVAILABLE is the documented conservative fallback when no
+ * detailed findings exist; callers must prefer mapMifAssessmentToE4Findings.
  */
 export function mapMifScopedStatusToE4(
   status: string | null | undefined,
@@ -96,7 +97,7 @@ export function mapMifScopedStatusToE4(
     case "DEGRADED":
       return "DEGRADED";
     case "BLOCKED":
-      // Not equated to INVALID; unavailable/blocked supply without proving invariant break.
+      // Conservative status-only fallback — not a physical-feed claim.
       return "UNAVAILABLE";
     case "":
     case "UNKNOWN":
@@ -104,6 +105,117 @@ export function mapMifScopedStatusToE4(
     default:
       return "DEGRADED";
   }
+}
+
+export interface E4MifAssessmentLike {
+  status?: string | null;
+  findings?: readonly E4LegacyIssueLike[] | null;
+  warningCodes?: readonly string[] | null;
+  blockingCodes?: readonly string[] | null;
+  providerSymbol?: string | null;
+  assessmentId?: string | null;
+  inputIdentity?: string | null;
+}
+
+/**
+ * Prefer detailed MIF findings over status-only mapping.
+ * Preserves original MIF status/codes in evidenceRefs.
+ * Never invents FEED_UNAVAILABLE solely from BLOCKED.
+ */
+export function mapMifAssessmentToE4Findings(assessment: E4MifAssessmentLike | null | undefined): {
+  findings: E4QualityFinding[];
+  derivedStatus: E4QualityStatus;
+  mifStatusPreserved: string | null;
+  usedStatusOnlyFallback: boolean;
+} {
+  const mifStatus = assessment?.status != null ? String(assessment.status) : null;
+  const legacyIssues: E4LegacyIssueLike[] = [];
+  for (const f of assessment?.findings ?? []) {
+    legacyIssues.push(f);
+  }
+  for (const code of assessment?.blockingCodes ?? []) {
+    legacyIssues.push({ code, severity: "blocking", message: `MIF blocking ${code}` });
+  }
+  for (const code of assessment?.warningCodes ?? []) {
+    legacyIssues.push({ code, severity: "warning", message: `MIF warning ${code}` });
+  }
+
+  if (legacyIssues.length > 0) {
+    const findings = mapLegacyIssuesToE4Findings(legacyIssues).map((f) => ({
+      ...f,
+      evidenceRefs: {
+        ...f.evidenceRefs,
+        mifScopedStatus: mifStatus,
+        mifAssessmentId: assessment?.assessmentId ?? null,
+        mifInputIdentity: assessment?.inputIdentity ?? null,
+        mifProviderSymbol: assessment?.providerSymbol ?? null,
+        notPhysicalFeedUnavailableClaim: true,
+      },
+    }));
+    return {
+      findings,
+      derivedStatus: rollupMappedFindings(findings),
+      mifStatusPreserved: mifStatus,
+      usedStatusOnlyFallback: false,
+    };
+  }
+
+  // Status-only path
+  const mapped = mapMifScopedStatusToE4(mifStatus);
+  if (!mifStatus || mapped === "VALID") {
+    return {
+      findings: [],
+      derivedStatus: mapped,
+      mifStatusPreserved: mifStatus,
+      usedStatusOnlyFallback: true,
+    };
+  }
+
+  const findings: E4QualityFinding[] = [
+    {
+      code: "E4_UNKNOWN_LEGACY",
+      severity: mapped === "UNAVAILABLE" ? "blocking" : "degraded",
+      statusContribution: mapped,
+      message: `MIF status-only fallback from ${mifStatus} → ${mapped} (not a physical feed claim)`,
+      affectedFields: [],
+      evidenceRefs: {
+        mifScopedStatus: mifStatus,
+        statusOnlyFallback: true,
+        notPhysicalFeedUnavailableClaim: true,
+        mifAssessmentId: assessment?.assessmentId ?? null,
+        mifInputIdentity: assessment?.inputIdentity ?? null,
+      },
+      blockingDefault: mapped === "UNAVAILABLE" || mapped === "INVALID",
+    },
+  ];
+
+  // For BLOCKED status-only, use dedicated feed code only as conservative quality
+  // contribution WITHOUT claiming physical unavailability in the message evidence flag.
+  if (String(mifStatus).toUpperCase() === "BLOCKED") {
+    findings[0] = {
+      ...mapLegacyIssueToE4Finding({
+        code: "FEED_UNAVAILABLE",
+        severity: "blocking",
+        message:
+          "MIF BLOCKED status-only fallback → UNAVAILABLE (conservative; not proof of physical feed outage)",
+      }),
+      evidenceRefs: {
+        mifScopedStatus: "BLOCKED",
+        statusOnlyFallback: true,
+        notPhysicalFeedUnavailableClaim: true,
+        mifAssessmentId: assessment?.assessmentId ?? null,
+        mifInputIdentity: assessment?.inputIdentity ?? null,
+        physicalFeedUnavailable: false,
+      },
+    };
+  }
+
+  return {
+    findings,
+    derivedStatus: rollupMappedFindings(findings),
+    mifStatusPreserved: mifStatus,
+    usedStatusOnlyFallback: true,
+  };
 }
 
 /**

@@ -242,9 +242,60 @@ export interface E4QualityReuseCheckInput {
   expectedSnapshotHash?: string | null;
   expectedSourceId?: string | null;
   expectedSymbol?: string | null;
+  expectedTimeframe?: string | null;
+  expectedDataKind?: E4DataKind | null;
+  /** When true, missing expected identity fields that the quality also lacks still fail closed. */
+  requireLineageIdentities?: boolean;
 }
 
 export interface E4QualityReuseCheckResult {
   reusable: boolean;
   reasons: string[];
 }
+
+/** Aggregation input fragment — findings and/or prior quality results. */
+export interface E4AggregationSource {
+  /** Stable label for provenance (e.g. phase2, mif, engine1). */
+  sourceLabel: string;
+  findings?: readonly E4QualityFinding[];
+  /** Optional prior result; findings are extracted; identity must match scope. */
+  quality?: E4QualityResult;
+}
+
+export interface E4AggregateQualityInput {
+  dataKind: E4DataKind;
+  symbol: string;
+  timeframe?: string | null;
+  sourceId: string;
+  evaluatedAt?: string;
+  evaluatedAtMs?: number;
+  sources: readonly E4AggregationSource[];
+  freshness: E4FreshnessFacet;
+  completeness?: E4CompletenessFacet | null;
+  integrity: E4IntegrityFacet;
+  lineage: Omit<E4Lineage, "evaluatedAgainstVersions"> & {
+    evaluatedAgainstVersions?: Partial<E4Lineage["evaluatedAgainstVersions"]>;
+  };
+  recoveryState?: E4RecoveryState;
+  /** Optional prior quality to validate against this scope before aggregating. */
+  priorQuality?: E4QualityResult | null;
+  priorReuse?: {
+    nowMs: number;
+    maxQualityAgeMs: number;
+  };
+}
+
+export interface E4AggregateQualitySuccess {
+  ok: true;
+  result: E4QualityResult;
+  findingCount: number;
+  deduplicatedCount: number;
+  sourceLabels: string[];
+}
+
+export interface E4AggregateQualityFailure {
+  ok: false;
+  errors: Array<{ path: string; message: string }>;
+}
+
+export type E4AggregateQualityResult = E4AggregateQualitySuccess | E4AggregateQualityFailure;

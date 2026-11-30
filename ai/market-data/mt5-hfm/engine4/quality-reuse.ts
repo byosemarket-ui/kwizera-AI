@@ -1,20 +1,38 @@
 /**
- * Engine 4 — Phase 4B.1 quality reuse gate.
+ * Engine 4 — Phase 4B.1/4B.3 quality reuse and identity gates.
  * A stale or identity-mismatched quality result must not be treated as current.
  */
 import type {
+  E4DataKind,
   E4QualityReuseCheckInput,
   E4QualityReuseCheckResult,
+  E4QualityResult,
 } from "./types.js";
 import { validateE4QualityResult } from "./validate-contract.js";
 
+function normSymbol(s: string): string {
+  return String(s || "").trim().toUpperCase();
+}
+
+function normTf(tf: string | null | undefined): string | null {
+  if (tf == null || tf === "") return null;
+  return String(tf).trim();
+}
+
 /**
- * Validate whether a prior E4QualityResult may be reused against current market-data identity.
- * Fail-closed: any mismatch or age breach ⇒ not reusable.
+ * Identity-only comparison (no age). Fail-closed on mismatches.
+ * Missing expected fields that are also missing on quality do not fail unless
+ * requireLineageIdentities is set for quoteVersionId/snapshotHash when expected is provided.
  */
-export function checkE4QualityReusable(
-  input: E4QualityReuseCheckInput,
-): E4QualityReuseCheckResult {
+export function checkE4QualityIdentity(input: {
+  quality: E4QualityResult;
+  expectedSymbol?: string | null;
+  expectedSourceId?: string | null;
+  expectedTimeframe?: string | null;
+  expectedDataKind?: E4DataKind | null;
+  expectedQuoteVersionId?: string | null;
+  expectedSnapshotHash?: string | null;
+}): E4QualityReuseCheckResult {
   const reasons: string[] = [];
   const shape = validateE4QualityResult(input.quality);
   if (!shape.ok) {
@@ -23,18 +41,7 @@ export function checkE4QualityReusable(
       reasons: shape.issues.map((i) => `malformed:${i.path}:${i.message}`),
     };
   }
-
   const q = input.quality;
-  if (!Number.isFinite(input.nowMs) || !Number.isFinite(input.maxQualityAgeMs) || input.maxQualityAgeMs < 0) {
-    return { reusable: false, reasons: ["invalid_reuse_window"] };
-  }
-
-  const age = input.nowMs - q.evaluatedAtMs;
-  if (!Number.isFinite(age) || age < 0) {
-    reasons.push("evaluatedAtMs_in_future_or_invalid");
-  } else if (age > input.maxQualityAgeMs) {
-    reasons.push(`quality_age_exceeded:${age}>${input.maxQualityAgeMs}`);
-  }
 
   if (input.expectedSourceId != null && input.expectedSourceId !== "") {
     if (q.sourceId !== input.expectedSourceId || q.lineage.sourceId !== input.expectedSourceId) {
@@ -43,8 +50,20 @@ export function checkE4QualityReusable(
   }
 
   if (input.expectedSymbol != null && input.expectedSymbol !== "") {
-    if (q.symbol !== String(input.expectedSymbol).trim().toUpperCase()) {
+    if (normSymbol(q.symbol) !== normSymbol(input.expectedSymbol)) {
       reasons.push("symbol_mismatch");
+    }
+  }
+
+  if (input.expectedDataKind != null) {
+    if (q.dataKind !== input.expectedDataKind) {
+      reasons.push("dataKind_mismatch");
+    }
+  }
+
+  if (input.expectedTimeframe !== undefined) {
+    if (normTf(q.timeframe) !== normTf(input.expectedTimeframe)) {
+      reasons.push("timeframe_mismatch");
     }
   }
 
@@ -57,6 +76,49 @@ export function checkE4QualityReusable(
   if (input.expectedSnapshotHash != null && input.expectedSnapshotHash !== "") {
     if ((q.lineage.snapshotHash ?? null) !== input.expectedSnapshotHash) {
       reasons.push("snapshotHash_mismatch");
+    }
+  }
+
+  return { reusable: reasons.length === 0, reasons };
+}
+
+/**
+ * Validate whether a prior E4QualityResult may be reused against current market-data identity.
+ * Fail-closed: any mismatch or age breach ⇒ not reusable.
+ */
+export function checkE4QualityReusable(
+  input: E4QualityReuseCheckInput,
+): E4QualityReuseCheckResult {
+  const id = checkE4QualityIdentity({
+    quality: input.quality,
+    expectedSymbol: input.expectedSymbol,
+    expectedSourceId: input.expectedSourceId,
+    expectedTimeframe: input.expectedTimeframe,
+    expectedDataKind: input.expectedDataKind,
+    expectedQuoteVersionId: input.expectedQuoteVersionId,
+    expectedSnapshotHash: input.expectedSnapshotHash,
+  });
+  const reasons = [...id.reasons];
+
+  if (!Number.isFinite(input.nowMs) || !Number.isFinite(input.maxQualityAgeMs) || input.maxQualityAgeMs < 0) {
+    return { reusable: false, reasons: [...reasons, "invalid_reuse_window"] };
+  }
+
+  const q = input.quality;
+  const age = input.nowMs - q.evaluatedAtMs;
+  if (!Number.isFinite(age) || age < 0) {
+    reasons.push("evaluatedAtMs_in_future_or_invalid");
+  } else if (age > input.maxQualityAgeMs) {
+    reasons.push(`quality_age_exceeded:${age}>${input.maxQualityAgeMs}`);
+  }
+
+  if (input.requireLineageIdentities) {
+    if (!q.lineage.sourceId) reasons.push("missing_lineage_sourceId");
+    if (input.expectedQuoteVersionId != null && input.expectedQuoteVersionId !== "" && !q.lineage.quoteVersionId) {
+      reasons.push("missing_quoteVersionId");
+    }
+    if (input.expectedSnapshotHash != null && input.expectedSnapshotHash !== "" && !q.lineage.snapshotHash) {
+      reasons.push("missing_snapshotHash");
     }
   }
 
