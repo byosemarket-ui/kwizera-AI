@@ -387,11 +387,34 @@ describe("OpenAI AND gate", () => {
     expect(denied.allowed).toBe(false);
   });
 
-  it("denies when Phase 2 allows and Engine 4E denies", () => {
-    const forming = evaluateOpenAiReasoningGate(context({ forming: true }), ON);
-    expect(forming.phase2Approved).toBe(true);
-    expect(forming.allowed).toBe(false);
-    expect(forming.outcome.reasonCodes.join(" ")).toMatch(/FORMING|UNKNOWN|BLOCKED|E4_/);
+  it("allows OpenAI when a forming tip sits on top of closed bars", () => {
+    const withClosed = evaluateOpenAiReasoningGate(context({ forming: true }), ON);
+    expect(withClosed.phase2Approved).toBe(true);
+    expect(withClosed.allowed).toBe(true);
+    expect(withClosed.outcome.allowed).toBe(true);
+  });
+
+  it("denies OpenAI when Phase 2 allows but only a forming tip exists", () => {
+    const base = context({ forming: true });
+    const snap = base.snapshot!;
+    for (const tf of HFM_REASONING_REQUIRED_TFS) {
+      const row = (snap.timeframes as Record<string, {
+        historical: unknown[];
+        current: unknown;
+        candleCount: number;
+        freshness: string;
+        validationStatus: string;
+      }>)[tf];
+      row.historical = [];
+      row.current = { isCurrent: true };
+      row.candleCount = 0;
+      row.freshness = "fresh";
+      row.validationStatus = "ok";
+    }
+    const denied = evaluateOpenAiReasoningGate({ ...base, snapshot: snap }, ON);
+    expect(denied.phase2Approved).toBe(true);
+    expect(denied.allowed).toBe(false);
+    expect(denied.outcome.reasonCodes.join(" ")).toMatch(/FORMING|UNKNOWN|INCOMPLETE|UNAVAILABLE|E4_/);
   });
 
   it("denies when both deny", () => {

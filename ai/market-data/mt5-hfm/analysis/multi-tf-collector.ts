@@ -90,7 +90,15 @@ export async function collectHfmAnalysisMultiTf(input: {
     }
   }
 
-  const q = getHfmQuoteService().getQuote(symbol);
+  // Ensure the realtime hub is polling before reading LKG. After Core restart the
+  // subscription registry may already list symbols while the first ticks are still in flight.
+  const { ensureMt5HfmRealtimeHubStarted } = await import("../realtime-hub.js");
+  ensureMt5HfmRealtimeHubStarted();
+  let q = getHfmQuoteService().getQuote(symbol);
+  if (!q || q.bid == null || q.ask == null || !(Number.isFinite(q.bid) && Number.isFinite(q.ask) && q.bid > 0 && q.ask > 0)) {
+    await new Promise((resolve) => setTimeout(resolve, 3500));
+    q = getHfmQuoteService().getQuote(symbol);
+  }
   // B2: use quote-service reassessment (trusted UTC tick age). Never Date.now()-brokerTs.
   const freshness = q?.status ?? "NO_QUOTE";
 
