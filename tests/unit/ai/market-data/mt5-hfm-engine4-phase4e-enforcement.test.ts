@@ -5,16 +5,24 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   E4_POLICY_ENFORCEMENT_ENV_KEY,
   E4_QUALITY_STATUSES,
+  E4_QUALITY_WIRE_ENV_KEY,
   E4_SAFETY,
+  __resetE4QuoteQualityCacheForTests,
   attachE4AnalysisQualityRest,
   attachE4MifQualityRest,
+  attachE4QuoteQualityRest,
+  attachE4QuoteQualitySse,
+  buildEnforcementQualityFromAnalysisSnapshot,
   createE4QualityResult,
   evaluateE4ConsumerPolicy,
   getE4PolicyEnforcementMode,
+  getReusableE4QuoteQuality,
   isE4PolicyEnforcementEnabled,
+  isE4QualityWireEnabled,
   mapLegacyIssueToE4Finding,
   mergeE4QualityAttachment,
   pickMoreRestrictiveDecision,
+  putE4QuoteQualityCache,
   requireE4Capability,
   resolveE4AndMifNativeDecision,
   rollupRequiredTimeframeQuality,
@@ -23,8 +31,15 @@ import {
   type E4QualityResult,
   type E4QualityStatus,
 } from "../../../../ai/market-data/mt5-hfm/engine4/index.js";
-import { gateChartsIntelligenceOrchestration } from "../../../../ai/market-data/mt5-hfm/engine4/enforce/gate.js";
+import {
+  gateChartsIntelligenceOrchestration,
+  gateMifProbabilityPath,
+  gateMifRankingPath,
+} from "../../../../ai/market-data/mt5-hfm/engine4/enforce/gate.js";
 import type { HfmAnalysisMultiTfSnapshot } from "../../../../ai/market-data/mt5-hfm/analysis/types.js";
+import type { HfmCanonicalQuote } from "../../../../ai/market-data/mt5-hfm/quote-types.js";
+import { runChartsIntelligenceOrchestration } from "../../../../ai/market-data/mt5-hfm/mif/orchestration/charts-bridge.js";
+import { runHfmIntelligenceOrchestration } from "../../../../ai/market-data/mt5-hfm/mif/orchestration/run-orchestration.js";
 
 function freshness() {
   return {
@@ -122,6 +137,26 @@ describe("Engine 4E feature flag", () => {
   it("wire flag remains independent env key", () => {
     expect(E4_POLICY_ENFORCEMENT_ENV_KEY).toBe("KWIZERA_E4_POLICY_ENFORCEMENT");
     expect(E4_POLICY_ENFORCEMENT_ENV_KEY).not.toBe("KWIZERA_E4_QUALITY_WIRE_ENABLED");
+    expect(E4_QUALITY_WIRE_ENV_KEY).toBe("KWIZERA_E4_QUALITY_WIRE_ENABLED");
+  });
+
+  it("wire kill-switch does not change enforcement mode", () => {
+    expect(
+      getE4PolicyEnforcementMode({ [E4_QUALITY_WIRE_ENV_KEY]: "0" }),
+    ).toBe("ENFORCEMENT_DISABLED");
+    expect(isE4QualityWireEnabled({ [E4_QUALITY_WIRE_ENV_KEY]: "0" })).toBe(false);
+    expect(
+      getE4PolicyEnforcementMode({
+        [E4_QUALITY_WIRE_ENV_KEY]: "0",
+        [E4_POLICY_ENFORCEMENT_ENV_KEY]: "1",
+      }),
+    ).toBe("ENFORCEMENT_ENABLED");
+    expect(
+      isE4PolicyEnforcementEnabled({
+        [E4_QUALITY_WIRE_ENV_KEY]: "1",
+        [E4_POLICY_ENFORCEMENT_ENV_KEY]: "0",
+      }),
+    ).toBe(false);
   });
 });
 
@@ -250,6 +285,93 @@ describe("Engine 4E requireE4Capability — policy matrix", () => {
     });
     expect(on.allowed).toBe(false);
     expect(on.reasonCodes.some((r) => r.includes("STALE") || r.includes("REUSE"))).toBe(true);
+  });
+
+  it("unknown consumer is a computation failure and fails closed when ON", () => {
+    const q = quality("VALID");
+    const err = requireE4Capability({
+      quality: q,
+      consumer: "not_a_consumer",
+      capability: "new_orchestration",
+      expectedSymbol: "XAUUSD",
+      expectedSourceId: "e4e-test-src",
+      env: { [E4_POLICY_ENFORCEMENT_ENV_KEY]: "1" },
+    });
+    expect(err.allowed).toBe(false);
+    expect(err.reasonCodes).toContain("E4_POLICY_EVAL_FAILED");
+    expect(err.enforcementActive).toBe(false);
+  });
+
+  it("quote version mismatch fails closed when ON", () => {
+    const q = quality("VALID");
+    const on = requireE4Capability({
+      quality: q,
+      consumer: "charts_intelligence",
+      capability: "new_orchestration",
+      expectedSymbol: "XAUUSD",
+      expectedSourceId: "e4e-test-src",
+      expectedQuoteVersionId: "other-quote-version",
+      env: { [E4_POLICY_ENFORCEMENT_ENV_KEY]: "1" },
+    });
+    expect(on.allowed).toBe(false);
+    expect(on.reasonCodes.some((r) => r.includes("quoteVersionId"))).toBe(true);
+  });
+
+  it("candle revision mismatch fails closed when ON", () => {
+    const q = quality("VALID", {
+      lineage: {
+        providerId: "HFM_MT5",
+        sourceId: "e4e-test-src",
+        quoteVersionId: "qv-e4e",
+        snapshotHash: "snap".padEnd(64, "e"),
+        candleIdentity: {
+          symbol: "XAUUSD",
+          timeframe: "H1",
+          brokerOpenTimeSec: 1_700_000_000,
+          revisionId: "rev-a",
+        },
+        evaluatedAgainstVersions: { engine4RuleVersion: "test" },
+      },
+    });
+    const on = requireE4Capability({
+      quality: q,
+      consumer: "charts_intelligence",
+      capability: "new_confirmed_analysis",
+      expectedSymbol: "XAUUSD",
+      expectedSourceId: "e4e-test-src",
+      expectedCandleRevisionId: "rev-b",
+      candleFormation: "closed",
+      env: { [E4_POLICY_ENFORCEMENT_ENV_KEY]: "1" },
+    });
+    expect(on.allowed).toBe(false);
+    expect(on.reasonCodes.some((r) => r.includes("candleRevision"))).toBe(true);
+  });
+
+  it("closed candle may confirm; forming candle may not", () => {
+    const q = quality("VALID");
+    const closed = requireE4Capability({
+      quality: q,
+      consumer: "charts_intelligence",
+      capability: "new_confirmed_analysis",
+      expectedSymbol: "XAUUSD",
+      expectedSourceId: "e4e-test-src",
+      candleFormation: "closed",
+      env: { [E4_POLICY_ENFORCEMENT_ENV_KEY]: "1" },
+    });
+    expect(closed.allowed).toBe(true);
+    expect(closed.reasonCodes).not.toContain("E4_FORMING_CANDLE_NOT_CLOSED_CONFIRMATION");
+
+    const forming = requireE4Capability({
+      quality: q,
+      consumer: "charts_intelligence",
+      capability: "new_confirmed_analysis",
+      expectedSymbol: "XAUUSD",
+      expectedSourceId: "e4e-test-src",
+      candleFormation: "forming",
+      env: { [E4_POLICY_ENFORCEMENT_ENV_KEY]: "1" },
+    });
+    expect(forming.allowed).toBe(false);
+    expect(forming.reasonCodes).toContain("E4_FORMING_CANDLE_NOT_CLOSED_CONFIRMATION");
   });
 });
 
@@ -623,6 +745,343 @@ describe("Engine 4E Charts gate integration", () => {
     });
     expect(gate.allowed).toBe(true);
     expect(gate.wire.enforcementActive).toBe(false);
+  });
+
+  it("partial historical timeframe rolls up INCOMPLETE and blocks new work when ON", () => {
+    process.env[E4_POLICY_ENFORCEMENT_ENV_KEY] = "1";
+    const snap = mockSnapshot("VALID");
+    snap.timeframes.M5.validationStatus = "partial";
+    const built = buildEnforcementQualityFromAnalysisSnapshot({
+      snapshot: snap,
+      requiredTimeframes: ["H4", "H1", "M30", "M15", "M5"],
+      primaryTimeframe: "H1",
+    });
+    expect(built.ok).toBe(true);
+    if (built.ok) expect(built.rolledStatus).toBe("INCOMPLETE");
+    const gate = gateChartsIntelligenceOrchestration({
+      snapshot: snap,
+      requiredTimeframes: ["H4", "H1", "M30", "M15", "M5"],
+      primaryTimeframe: "H1",
+    });
+    expect(gate.decision).toBe("BLOCKED");
+    expect(gate.allowed).toBe(false);
+  });
+
+  it("Charts orchestration is skipped under BLOCKED, RESTRICTED, and DISPLAY_ONLY when ON", async () => {
+    process.env[E4_POLICY_ENFORCEMENT_ENV_KEY] = "1";
+    const blocked = await runChartsIntelligenceOrchestration({
+      snapshot: mockSnapshot("INVALID"),
+    });
+    expect(blocked.orchestrationStatus).toBe("SKIPPED");
+    expect(blocked.evidencePackage).toBeNull();
+    expect(blocked.e4Policy?.decision).toBe("BLOCKED");
+    expect(blocked.e4Policy?.enforcementActive).toBe(true);
+    expect(blocked.completeness.rankingIncluded).toBe(false);
+    expect(blocked.completeness.probabilityIncluded).toBe(false);
+    expect(blocked.placesOrders).toBe(false);
+    expect(blocked.acceptsForExecution).toBe(false);
+
+    const restricted = await runChartsIntelligenceOrchestration({
+      snapshot: mockSnapshot("DEGRADED"),
+    });
+    expect(restricted.orchestrationStatus).toBe("SKIPPED");
+    expect(restricted.e4Policy?.decision).toBe("RESTRICTED");
+    expect(restricted.evidencePackage).toBeNull();
+
+    const displayOnly = await runChartsIntelligenceOrchestration({
+      snapshot: mockSnapshot("STALE"),
+    });
+    expect(displayOnly.orchestrationStatus).toBe("SKIPPED");
+    expect(displayOnly.e4Policy?.decision).toBe("DISPLAY_ONLY");
+    expect(displayOnly.evidencePackage).toBeNull();
+  });
+
+  it("forming tip is preserved and does not become a closed confirmation", async () => {
+    process.env[E4_POLICY_ENFORCEMENT_ENV_KEY] = "1";
+    const snap = mockSnapshot("INVALID");
+    const h1 = snap.timeframes.H1;
+    h1.current = { ...h1.historical[0], isCurrent: true };
+    const result = await runChartsIntelligenceOrchestration({ snapshot: snap });
+    expect(result.orchestrationStatus).toBe("SKIPPED");
+    expect(result.warnings.some((w) => w === "e4formation:forming")).toBe(true);
+    expect(result.e4Policy?.decision).toBe("BLOCKED");
+  });
+
+  it("OFF does not report enforcement and does not policy-skip a legacy failure", async () => {
+    process.env[E4_POLICY_ENFORCEMENT_ENV_KEY] = "0";
+    const snap = mockSnapshot("INVALID");
+    snap.snapshotId = "";
+    snap.snapshotHash = "";
+    const result = await runChartsIntelligenceOrchestration({ snapshot: snap });
+    expect(result.orchestrationStatus).not.toBe("SKIPPED");
+    expect(result.e4Policy?.enforcementActive).toBe(false);
+    expect(result.e4Policy?.enforcementMode).toBe("ENFORCEMENT_DISABLED");
+    expect(result.failureReason ?? "").toMatch(/snapshotId|snapshotHash/i);
+    expect(result.placesOrders).toBe(false);
+    expect(result.acceptsForExecution).toBe(false);
+  });
+});
+
+describe("Engine 4E MIF orchestration enforcement", () => {
+  function mockSnapshot(status: string): HfmAnalysisMultiTfSnapshot {
+    const tfs = ["H4", "H1", "M30", "M15", "M5"];
+    const nowIso = new Date().toISOString();
+    const candle = {
+      symbol: "XAUUSD",
+      provider: "HFM_MT5",
+      timeframe: "H1",
+      timestamp: 1_700_000_000,
+      open: 1,
+      high: 2,
+      low: 0.5,
+      close: 1.5,
+      tickVolume: 1,
+      realVolume: null,
+      volumeType: "tick",
+      isCurrent: false,
+      provenance: "test",
+      sourceTimestamp: 1_700_000_000,
+      normalizedAt: nowIso,
+    };
+    const timeframes = Object.fromEntries(
+      tfs.map((tf) => [
+        tf,
+        {
+          timeframe: tf,
+          symbol: "XAUUSD",
+          historical: [{ ...candle, timeframe: tf }],
+          current: null,
+          candleCount: 1,
+          oldestTimestamp: 1_700_000_000,
+          newestTimestamp: 1_700_000_000,
+          freshness: "fresh",
+          connectionStatus: "LIVE",
+          validationStatus: "ok",
+          sourceProvenance: "test",
+          errors: [],
+        },
+      ]),
+    );
+    return {
+      snapshotId: "snap-e4e-mif",
+      snapshotHash: "hash".padEnd(64, "c"),
+      hashVersion: "1",
+      provider: "HFM_MT5",
+      symbol: "XAUUSD",
+      capturedAt: nowIso,
+      chartTimeframeAtStart: "H1",
+      timeframes,
+      quote: {
+        symbol: "XAUUSD",
+        bid: 1,
+        ask: 1.1,
+        spread: 0.1,
+        brokerTimestamp: 1_700_000_000,
+        quoteTimestampUtc: 1_700_000_000,
+        receiveTimestamp: nowIso,
+        freshness: "LIVE",
+        acquisition: "test",
+        quoteVersionId: "qv1",
+      },
+      dataQuality: {
+        status,
+        errors:
+          status === "INVALID" || status === "INCOMPLETE"
+            ? [{ code: "TEST", message: "fixture", severity: "error", timestamp: nowIso }]
+            : [],
+        warnings:
+          status === "DEGRADED" || status === "STALE"
+            ? [{ code: "TEST", message: "fixture", severity: "warning", timestamp: nowIso }]
+            : [],
+        approvedForAiReasoning: status === "VALID",
+        policyNote: `fixture ${status}`,
+      },
+      synchronization: {
+        status,
+        symbol: "XAUUSD",
+        timeframesPresent: tfs,
+        timeframesMissing: [],
+        latestQuoteTimestamp: 1_700_000_000,
+        latestCandleByTf: Object.fromEntries(tfs.map((tf) => [tf, 1_700_000_000])),
+        warnings: [],
+        errors: [],
+      },
+      placesOrders: false,
+      mutatesBroker: false,
+      acceptsForExecution: false,
+    } as unknown as HfmAnalysisMultiTfSnapshot;
+  }
+
+  const pack = ["H4", "H1", "M30", "M15", "M5"] as const;
+
+  it("MIF orchestration blocks ranking and probability under BLOCKED when ON", async () => {
+    process.env[E4_POLICY_ENFORCEMENT_ENV_KEY] = "1";
+    const result = await runHfmIntelligenceOrchestration({
+      snapshot: mockSnapshot("INVALID"),
+    });
+    expect(result.orchestrationStatus).toBe("SKIPPED");
+    expect(result.e4Policy?.decision).toBe("BLOCKED");
+    expect(result.e4Policy?.enforcementActive).toBe(true);
+    expect(result.completeness.enginesSkipped).toEqual(
+      expect.arrayContaining(["ranking", "probability", "pipeline"]),
+    );
+    expect(result.completeness.rankingIncluded).toBe(false);
+    expect(result.completeness.probabilityIncluded).toBe(false);
+    expect(result.warnings.some((w) => w.startsWith("E4_RANKING_DENIED:"))).toBe(true);
+    expect(result.warnings.some((w) => w.startsWith("E4_PROBABILITY_DENIED:"))).toBe(true);
+    expect(result.warnings.some((w) => w.includes("executed=false"))).toBe(true);
+    expect(result.placesOrders).toBe(false);
+    expect(result.acceptsForExecution).toBe(false);
+    expect(result.evidencePackage).toBeNull();
+  });
+
+  it("MIF orchestration is restricted under DEGRADED and display-only under STALE", async () => {
+    process.env[E4_POLICY_ENFORCEMENT_ENV_KEY] = "1";
+    const restricted = await runHfmIntelligenceOrchestration({
+      snapshot: mockSnapshot("DEGRADED"),
+    });
+    expect(restricted.orchestrationStatus).toBe("SKIPPED");
+    expect(restricted.e4Policy?.decision).toBe("RESTRICTED");
+    expect(restricted.completeness.rankingIncluded).toBe(false);
+    expect(restricted.completeness.probabilityIncluded).toBe(false);
+
+    const stale = await runHfmIntelligenceOrchestration({
+      snapshot: mockSnapshot("STALE"),
+    });
+    expect(stale.orchestrationStatus).toBe("SKIPPED");
+    expect(stale.e4Policy?.decision).toBe("DISPLAY_ONLY");
+    expect(stale.evidencePackage).toBeNull();
+  });
+
+  it("ranking and probability gates deny the same blocked evidence", () => {
+    process.env[E4_POLICY_ENFORCEMENT_ENV_KEY] = "1";
+    const snap = mockSnapshot("INVALID");
+    const ranking = gateMifRankingPath({
+      snapshot: snap,
+      requiredTimeframes: pack,
+      primaryTimeframe: "H1",
+    });
+    const probability = gateMifProbabilityPath({
+      snapshot: snap,
+      requiredTimeframes: pack,
+      primaryTimeframe: "H1",
+    });
+    expect(ranking.allowed).toBe(false);
+    expect(ranking.decision).toBe("BLOCKED");
+    expect(probability.allowed).toBe(false);
+    expect(probability.decision).toBe("BLOCKED");
+    expect(probability.placesOrders).toBe(false);
+    expect(probability.analyticalConfidenceIsNotWinProbability).toBe(true);
+  });
+});
+
+describe("Engine 4E quote REST/SSE policy parity", () => {
+  function quote(): HfmCanonicalQuote {
+    return {
+      provider: "HFM_MT5",
+      environment: "demo",
+      server: "demo",
+      symbol: "XAUUSD",
+      bid: 2000,
+      ask: 2000.5,
+      last: null,
+      spread: 0.5,
+      spreadPoints: 50,
+      brokerSpreadPoints: null,
+      digits: 2,
+      point: 0.01,
+      tickSize: 0.01,
+      quoteTimestamp: 1_700_000_000,
+      quoteTimestampMs: 1_700_000_000_000,
+      quoteTimestampUtc: "2023-11-14T22:13:20.000Z",
+      quoteTimestampUtcMs: 1_700_000_000_000,
+      brokerUtcOffsetSec: 0,
+      measuredDeltaSec: null,
+      receivedAtUtc: "2023-11-14T22:13:21.000Z",
+      clockSkewSec: null,
+      timestampSource: "TimeCurrent",
+      timestampNormalizationStatus: "OK",
+      timestampNormalizationReason: null,
+      marketSessionState: "MARKET_OPEN",
+      marketSessionReason: null,
+      brokerClockFrozen: false,
+      snapshotAgeSec: 1,
+      tickAgeSec: 1,
+      receiptAgeSec: 1,
+      quoteFreshnessStatus: "FRESH_TICK",
+      dataQualityStatus: "OK",
+      freshnessReason: null,
+      quoteVersionId: "qvid-e4e-parity",
+      quoteProvenance: "LIVE_ACCEPTED",
+      receivedAt: "2023-11-14T22:13:21.000Z",
+      sequence: 1,
+      status: "LIVE",
+      validation: { verdict: "ACCEPT", errors: [], warnings: [] },
+      source: "HFM_MT5",
+      acquisitionMethod: "SymbolInfoTick",
+      previousStatus: null,
+      statusReason: null,
+      statusChangedAt: null,
+      mutatesBroker: false,
+      placesOrders: false,
+      acceptsForExecution: false,
+      tickVolume: null,
+      realVolume: null,
+    } as HfmCanonicalQuote;
+  }
+
+  it("REST and SSE expose the same e4Policy decision for the same quote", () => {
+    __resetE4QuoteQualityCacheForTests();
+    delete process.env[E4_POLICY_ENFORCEMENT_ENV_KEY];
+    const q = quote();
+    const rest = attachE4QuoteQualityRest({ symbol: q.symbol, quote: q });
+    const sse = attachE4QuoteQualitySse({ symbol: q.symbol, quote: q });
+    expect(rest?.e4Quality?.qualityId).toBe(sse?.e4Quality?.qualityId);
+    expect(rest?.e4Policy?.decision).toBe(sse?.e4Policy?.decision);
+    expect(rest?.e4Policy?.qualityId).toBe(sse?.e4Policy?.qualityId);
+    expect(rest?.e4Policy?.enforcementActive).toBe(false);
+    expect(sse?.e4Policy?.enforcementMode).toBe("ENFORCEMENT_DISABLED");
+    expect((rest?.e4Quality as { consumerDecisions?: unknown })?.consumerDecisions).toBeUndefined();
+    expect(rest?.e4Policy?.placesOrders).toBe(false);
+    expect(rest?.e4Policy?.acceptsForExecution).toBe(false);
+    expect(rest?.e4Policy?.analyticalConfidenceIsNotWinProbability).toBe(true);
+  });
+
+  it("missing quote quality stays distinguishable from VALID", () => {
+    const absent = attachE4QuoteQualityRest({ symbol: "XAUUSD", quote: null });
+    expect(absent?.e4Quality?.qualityStatus).toBe("UNAVAILABLE");
+    expect(absent?.e4Quality?.qualityStatus).not.toBe("VALID");
+    expect(absent?.e4Policy?.inputQualityStatus).toBe("UNAVAILABLE");
+    expect(absent?.e4Policy?.enforcementActive).toBe(false);
+    expect(absent?.e4Policy?.permittedCapabilities).toEqual(["market_watch_display"]);
+
+    const missing = attachE4QuoteQualityRest({ symbol: "", quote: null });
+    expect(missing?.e4Quality).toBeNull();
+    expect(missing?.e4QualityError?.code).toBe("E4_QUALITY_IDENTITY");
+    expect(missing?.e4Policy?.decision).toBe("BLOCKED");
+    expect(missing?.e4Policy?.inputQualityStatus ?? null).not.toBe("VALID");
+    expect(missing?.e4Policy?.enforcementActive).toBe(false);
+  });
+
+  it("expired quote cache is not reusable", () => {
+    __resetE4QuoteQualityCacheForTests();
+    const q = quote();
+    const att = attachE4QuoteQualityRest({ symbol: "XAUUSD", quote: q });
+    expect(att?.e4Quality).toBeTruthy();
+    const aged = {
+      ...att!.e4Quality!,
+      evaluatedAtMs: Date.now() - 60_000,
+      evaluatedAt: new Date(Date.now() - 60_000).toISOString(),
+    };
+    putE4QuoteQualityCache(aged as never, Date.now());
+    const hit = getReusableE4QuoteQuality({
+      quoteVersionId: "qvid-e4e-parity",
+      symbol: "XAUUSD",
+      sourceId: "hfm-quote-service",
+      nowMs: Date.now(),
+      maxQualityAgeMs: 5_000,
+    });
+    expect(hit).toBeNull();
   });
 });
 

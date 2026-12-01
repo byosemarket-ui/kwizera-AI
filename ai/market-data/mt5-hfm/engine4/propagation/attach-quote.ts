@@ -5,7 +5,9 @@ import { adaptEngine1QuoteQuality } from "../adapters/engine1-quote.js";
 import { checkE4QualityIdentity } from "../quality-reuse.js";
 import type { E4Engine1QuoteLike } from "../adapters/engine1-quote.js";
 import type { E4QualityResult } from "../types.js";
+import type { E4PolicyWire } from "../enforce/types.js";
 import { getReusableE4QuoteQuality, putE4QuoteQualityCache } from "./cache.js";
+import { attachE4PolicyWire } from "./attach-policy.js";
 import { isE4QualityWireEnabled } from "./flag.js";
 import {
   attachmentFailureRest,
@@ -110,6 +112,24 @@ function computeQuoteQuality(input: {
   return { ok: true, quality };
 }
 
+function quotePolicyWire(input: {
+  quality: E4QualityResult | null;
+  symbol: string;
+  sourceId: string;
+  quoteVersionId: string | null;
+  snapshotHash: string | null;
+}): E4PolicyWire | null {
+  return attachE4PolicyWire({
+    quality: input.quality,
+    consumer: "market_watch",
+    capability: "market_watch_display",
+    expectedSymbol: input.symbol,
+    expectedSourceId: input.sourceId,
+    expectedQuoteVersionId: input.quoteVersionId,
+    expectedSnapshotHash: input.snapshotHash,
+  });
+}
+
 /**
  * Attach Engine 4 quote quality for REST (full findings).
  * When wire kill-switch is off, returns null fields omitted via caller merge helper.
@@ -126,17 +146,49 @@ export function attachE4QuoteQualityRest(input: {
   wireEnabled?: boolean;
 }): E4QualityAttachmentRest | null {
   if (!(input.wireEnabled ?? isE4QualityWireEnabled())) return null;
+  const symbol = String(input.symbol || input.quote?.symbol || "").trim().toUpperCase();
+  const sourceId = String(input.sourceId || E4_QUOTE_PROP_SOURCE_ID).trim();
+  const quoteVersionId = input.quote?.quoteVersionId ?? null;
+  const snapshotHash = input.snapshotHash ?? null;
   try {
     const computed = computeQuoteQuality(input);
     if (!computed.ok) {
-      return attachmentFailureRest(computed.code, computed.message, computed.paths);
+      return {
+        ...attachmentFailureRest(computed.code, computed.message, computed.paths),
+        e4Policy: quotePolicyWire({
+          quality: null,
+          symbol,
+          sourceId,
+          quoteVersionId,
+          snapshotHash,
+        }),
+      };
     }
-    return attachmentSuccessRest(computed.quality);
+    const rest = attachmentSuccessRest(computed.quality);
+    return {
+      ...rest,
+      e4Policy: quotePolicyWire({
+        quality: rest.e4Quality ? computed.quality : null,
+        symbol,
+        sourceId,
+        quoteVersionId,
+        snapshotHash,
+      }),
+    };
   } catch (err) {
-    return attachmentFailureRest(
-      "E4_QUALITY_ATTACH_FAILED",
-      err instanceof Error ? err.message : "quote quality attach failed",
-    );
+    return {
+      ...attachmentFailureRest(
+        "E4_QUALITY_ATTACH_FAILED",
+        err instanceof Error ? err.message : "quote quality attach failed",
+      ),
+      e4Policy: quotePolicyWire({
+        quality: null,
+        symbol,
+        sourceId,
+        quoteVersionId,
+        snapshotHash,
+      }),
+    };
   }
 }
 
@@ -153,17 +205,49 @@ export function attachE4QuoteQualitySse(input: {
   wireEnabled?: boolean;
 }): E4QualityAttachmentSse | null {
   if (!(input.wireEnabled ?? isE4QualityWireEnabled())) return null;
+  const symbol = String(input.symbol || input.quote?.symbol || "").trim().toUpperCase();
+  const sourceId = String(input.sourceId || E4_QUOTE_PROP_SOURCE_ID).trim();
+  const quoteVersionId = input.quote?.quoteVersionId ?? null;
+  const snapshotHash = input.snapshotHash ?? null;
   try {
     const computed = computeQuoteQuality(input);
     if (!computed.ok) {
-      return attachmentFailureSse(computed.code, computed.message, computed.paths);
+      return {
+        ...attachmentFailureSse(computed.code, computed.message, computed.paths),
+        e4Policy: quotePolicyWire({
+          quality: null,
+          symbol,
+          sourceId,
+          quoteVersionId,
+          snapshotHash,
+        }),
+      };
     }
-    return attachmentSuccessSse(computed.quality);
+    const sse = attachmentSuccessSse(computed.quality);
+    return {
+      ...sse,
+      e4Policy: quotePolicyWire({
+        quality: sse.e4Quality ? computed.quality : null,
+        symbol,
+        sourceId,
+        quoteVersionId,
+        snapshotHash,
+      }),
+    };
   } catch (err) {
-    return attachmentFailureSse(
-      "E4_QUALITY_ATTACH_FAILED",
-      err instanceof Error ? err.message : "quote quality attach failed",
-    );
+    return {
+      ...attachmentFailureSse(
+        "E4_QUALITY_ATTACH_FAILED",
+        err instanceof Error ? err.message : "quote quality attach failed",
+      ),
+      e4Policy: quotePolicyWire({
+        quality: null,
+        symbol,
+        sourceId,
+        quoteVersionId,
+        snapshotHash,
+      }),
+    };
   }
 }
 

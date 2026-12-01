@@ -27,6 +27,35 @@ export interface HfmChartsIntelligenceRequest {
   deadlineMs?: number;
 }
 
+/**
+ * Tip labels for the enforcement gate. Reads candles already on the snapshot.
+ * Does not invent bars or promote a forming tip to CLOSED.
+ */
+function tipStatesForEnforcement(
+  snap: HfmAnalysisMultiTfSnapshot,
+  pack: readonly string[],
+): Record<string, string> {
+  const tips: Record<string, string> = {};
+  for (const tfRaw of pack) {
+    const tf = String(tfRaw).trim().toUpperCase();
+    const ds = snap.timeframes?.[tf] ?? snap.timeframes?.[tfRaw];
+    if (!ds || ((ds.historical?.length ?? 0) === 0 && !ds.current)) {
+      tips[tf] = "MISSING";
+      continue;
+    }
+    if (ds.current || ds.historical?.some((c) => c.isCurrent)) {
+      tips[tf] = "FORMING";
+      continue;
+    }
+    if (ds.freshness && /stale/i.test(String(ds.freshness))) {
+      tips[tf] = "STALE";
+      continue;
+    }
+    tips[tf] = "CLOSED";
+  }
+  return tips;
+}
+
 function attachPolicyFields(
   result: MifOrchestrationResult,
   wire: E4PolicyWire,
@@ -60,6 +89,7 @@ export async function runChartsIntelligenceOrchestration(
     snapshot: snap,
     requiredTimeframes: MIF_ORCHESTRATION_TF_PACK,
     primaryTimeframe: snap.chartTimeframeAtStart ?? MIF_ORCHESTRATION_PRIMARY_TIMEFRAME,
+    tipStates: tipStatesForEnforcement(snap, MIF_ORCHESTRATION_TF_PACK),
   });
 
   const shadowWarnings: string[] = [];
@@ -70,6 +100,7 @@ export async function runChartsIntelligenceOrchestration(
   shadowWarnings.push(
     `e4enforce:${gate.wire.enforcementMode}:decision=${gate.decision}:allowed=${gate.allowed}:active=${gate.wire.enforcementActive}`,
   );
+  shadowWarnings.push(`e4formation:${gate.candleFormation ?? "unknown"}`);
 
   if (!gate.allowed) {
     return {

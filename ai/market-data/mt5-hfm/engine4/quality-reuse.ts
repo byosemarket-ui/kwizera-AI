@@ -32,6 +32,8 @@ export function checkE4QualityIdentity(input: {
   expectedDataKind?: E4DataKind | null;
   expectedQuoteVersionId?: string | null;
   expectedSnapshotHash?: string | null;
+  /** Closed-candle revision. Checked only when the caller supplies one. */
+  expectedCandleRevisionId?: string | null;
 }): E4QualityReuseCheckResult {
   const reasons: string[] = [];
   const shape = validateE4QualityResult(input.quality);
@@ -76,6 +78,13 @@ export function checkE4QualityIdentity(input: {
   if (input.expectedSnapshotHash != null && input.expectedSnapshotHash !== "") {
     if ((q.lineage.snapshotHash ?? null) !== input.expectedSnapshotHash) {
       reasons.push("snapshotHash_mismatch");
+    }
+  }
+
+  if (input.expectedCandleRevisionId != null && input.expectedCandleRevisionId !== "") {
+    const actual = q.lineage.candleIdentity?.revisionId ?? null;
+    if (actual !== input.expectedCandleRevisionId) {
+      reasons.push("candleRevisionId_mismatch");
     }
   }
 

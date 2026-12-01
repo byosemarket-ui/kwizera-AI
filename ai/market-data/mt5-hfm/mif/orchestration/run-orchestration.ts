@@ -10,6 +10,8 @@ import { randomUUID } from "node:crypto";
 import type { HfmAnalysisMultiTfSnapshot } from "../../analysis/types.js";
 import {
   gateMifOrchestration,
+  gateMifProbabilityPath,
+  gateMifRankingPath,
   requireE4Capability,
   type E4PolicyWire,
 } from "../../engine4/enforce/index.js";
@@ -250,6 +252,31 @@ export async function runHfmIntelligenceOrchestration(
       `e4enforce:${mifGate.wire.enforcementMode}:decision=${mifGate.decision}:allowed=${mifGate.allowed}:active=${mifGate.wire.enforcementActive}`,
     );
 
+    const evidenceGateInput = {
+      snapshot: snap,
+      requiredTimeframes: pack,
+      primaryTimeframe: MIF_ORCHESTRATION_PRIMARY_TIMEFRAME,
+      tipStates: converted.tipStates,
+      mifNativeStatus: snap.dataQuality?.status ?? null,
+    };
+    const rankingGate = gateMifRankingPath(evidenceGateInput);
+    const probabilityGate = gateMifProbabilityPath(evidenceGateInput);
+    warnings.push(
+      `e4ranking:${rankingGate.decision}:allowed=${rankingGate.allowed}:active=${rankingGate.wire.enforcementActive}`,
+    );
+    warnings.push(
+      `e4probability:${probabilityGate.decision}:allowed=${probabilityGate.allowed}:active=${probabilityGate.wire.enforcementActive}:executed=false`,
+    );
+    if (!rankingGate.allowed) {
+      warnings.push(`E4_RANKING_DENIED:${rankingGate.decision}`);
+    }
+    if (!probabilityGate.allowed) {
+      warnings.push(`E4_PROBABILITY_DENIED:${probabilityGate.decision}`);
+    } else {
+      warnings.push("E4_PROBABILITY_PATH_NOT_AUTHORIZED:analyze_now_skip");
+    }
+    warnings.push("probabilityBatchSkipped=true:analyticalConfidenceIsNotWinProbability=true");
+
     if (!mifGate.allowed) {
       return {
         ...baseResult({
@@ -287,16 +314,7 @@ export async function runHfmIntelligenceOrchestration(
       };
     }
 
-    // Ranking / probability-related paths consume the same market evidence as mif_normal.
-    const rankingAllowed = mifGate.allowed;
-    const probabilityAllowed = false; // Analyze Now never runs probability batch.
-    if (!rankingAllowed) {
-      warnings.push(`E4_RANKING_DENIED:${mifGate.decision}`);
-    }
-    warnings.push("E4_PROBABILITY_PATH_NOT_AUTHORIZED:analyze_now_skip");
-    // Probability batch remains skipped by design; enforcement must not invent win probability.
-    warnings.push("probabilityBatchSkipped=true:analyticalConfidenceIsNotWinProbability=true");
-    void probabilityAllowed;
+    const rankingAllowed = mifGate.allowed && rankingGate.allowed;
 
     if (!converted.series.length) {
       return {

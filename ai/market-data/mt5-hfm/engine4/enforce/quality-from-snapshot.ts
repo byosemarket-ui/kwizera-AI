@@ -45,8 +45,10 @@ function inferTfStatus(input: {
 }): E4QualityStatus {
   if (!input.present) return "UNAVAILABLE";
   const vs = String(input.validationStatus || "").toUpperCase();
-  if (vs === "INVALID" || vs === "FAILED") return "INVALID";
-  if (vs === "INCOMPLETE") return "INCOMPLETE";
+  if (vs === "INVALID" || vs === "FAILED" || vs === "REJECTED") return "INVALID";
+  if (vs === "UNAVAILABLE") return "UNAVAILABLE";
+  // Charts validation uses "partial" for historical gaps. Do not treat that as VALID.
+  if (vs === "INCOMPLETE" || vs === "PARTIAL") return "INCOMPLETE";
   const fresh = String(input.freshness || "");
   if (/stale/i.test(fresh)) return "STALE";
   if (/degrad/i.test(fresh) || /gap/i.test(fresh)) return "DEGRADED";

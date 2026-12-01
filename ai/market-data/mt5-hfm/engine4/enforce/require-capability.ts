@@ -59,6 +59,7 @@ export interface RequireE4CapabilityInput {
   expectedTimeframe?: string | null;
   expectedQuoteVersionId?: string | null;
   expectedSnapshotHash?: string | null;
+  expectedCandleRevisionId?: string | null;
   phase2Approval?: E4Phase2ApprovalContext | null;
   candleFormation?: E4CandleFormationState | null;
   /** Legacy MIF status for more-restrictive conflict resolution. */
@@ -196,6 +197,7 @@ export function requireE4Capability(
     expectedTimeframe: input.expectedTimeframe,
     expectedQuoteVersionId: input.expectedQuoteVersionId,
     expectedSnapshotHash: input.expectedSnapshotHash,
+    expectedCandleRevisionId: input.expectedCandleRevisionId,
   });
   if (!id.reusable) {
     const outcome = fail(
