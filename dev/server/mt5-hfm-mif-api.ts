@@ -997,9 +997,23 @@ export async function handleMt5HfmMifApi(
       symbol,
       timeframes: series.map((s) => String((s as { timeframe?: string }).timeframe || "")),
       series: series.map((s) => {
-        const row = s as { timeframe?: string; bars?: Array<{ time: number; open: number; high: number; low: number; close: number; isCurrent?: boolean }> };
+        const row = s as {
+          timeframe?: string;
+          freshness?: string;
+          bars?: Array<{
+            time: number;
+            open: number;
+            high: number;
+            low: number;
+            close: number;
+            isCurrent?: boolean;
+            closed?: boolean;
+            candleState?: string;
+          }>;
+        };
         return {
           timeframe: String(row.timeframe || ""),
+          freshness: typeof row.freshness === "string" ? row.freshness : null,
           bars: (row.bars ?? []).map((b) => ({
             time: b.time,
             open: b.open,
@@ -1007,6 +1021,8 @@ export async function handleMt5HfmMifApi(
             low: b.low,
             close: b.close,
             isCurrent: b.isCurrent === true,
+            closed: b.closed === false ? false : b.closed === true ? true : null,
+            candleState: typeof b.candleState === "string" ? b.candleState : null,
           })),
         };
       }),
@@ -1017,10 +1033,13 @@ export async function handleMt5HfmMifApi(
       sendMifPolicyRefusal(res, sendJson, replayGate);
       return true;
     }
+    const replaySeries = replayGate.outcome.enforcementActive
+      ? replayGate.closedSeries
+      : series;
     const run = runMifHistoricalReplay({
       providerSymbol: symbol,
       primaryTimeframe,
-      series: series as never,
+      series: replaySeries as never,
       fromTimeSec: typeof body.fromTimeSec === "number" ? body.fromTimeSec : null,
       toTimeSec: typeof body.toTimeSec === "number" ? body.toTimeSec : null,
       warmupBars: typeof body.warmupBars === "number" ? body.warmupBars : undefined,
@@ -1031,6 +1050,12 @@ export async function handleMt5HfmMifApi(
     const payload = {
       ok: true,
       replay: run,
+      e4Quality: replayGate.qualityWire,
+      e4Policy: replayGate.outcome.wire,
+      decision: replayGate.outcome.decision,
+      candleFormation: replayGate.candleFormation,
+      analyticalComputation: "executed",
+      persisted: true,
       placesOrders: false,
       mutatesBroker: false,
       acceptsForExecution: false,
@@ -2445,29 +2470,15 @@ export async function handleMt5HfmMifApi(
       body.mode === "SINGLE_WINDOW" || body.mode === "WALK_FORWARD"
         ? body.mode
         : "WALK_FORWARD";
-    const research = getMifHistoricalResearchStorage();
-    const manifest = await research.getDatasetManifest(
-      datasetId,
-      body.version != null ? Number(body.version) : undefined,
-    );
-    if (manifest) {
-      const loaded = await research.getDatasetBars(datasetId, manifest.version);
-      const backtestGate = evaluateMifHttpAnalyticalGate({
-        symbol: manifest.instrument,
-        timeframes: [manifest.timeframe],
-        series: [
-          {
-            timeframe: manifest.timeframe,
-            bars: historicalBarsAsEvidence(loaded?.bars ?? []),
-          },
-        ],
-        evidenceKind: "historical",
-        capability: "mif_normal",
-      });
-      if (!backtestGate.outcome.allowed) {
-        sendMifPolicyRefusal(res, sendJson, backtestGate);
-        return true;
-      }
+    if (
+      await refuseHistoricalDataset(
+        res,
+        sendJson,
+        datasetId,
+        body.version != null ? Number(body.version) : undefined,
+      )
+    ) {
+      return true;
     }
     const result = await runMifBacktest({
       researchStorage: getMifHistoricalResearchStorage(),
