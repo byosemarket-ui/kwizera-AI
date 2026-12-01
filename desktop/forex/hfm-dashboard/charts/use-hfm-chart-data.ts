@@ -9,7 +9,9 @@ import {
 } from "./api";
 import {
   applyBidToFormingCandle,
+  integrateFormingTick,
   isLiveFormingTimeframe,
+  reconcileFormingWithServer,
   seedFormingFromBar,
 } from "./live-forming";
 import type { HfmChartCandle, HfmChartDataStatus, HfmChartTimeframe } from "./types";
@@ -243,15 +245,21 @@ export function useHfmChartData(symbol: string, timeframe: HfmChartTimeframe): H
     const dedupe = `${symbol}|${timeframe}|${sq.tickTime}|${sq.bid}|${sq.ask}`;
     if (dedupe === lastTickKeyRef.current) return;
     lastTickKeyRef.current = dedupe;
-    setForming((prev) => {
-      const tip = barsRef.current[barsRef.current.length - 1] ?? null;
-      const next = applyBidToFormingCandle(prev, sq.bid!, sq.tickTime!, timeframe, {
-        anchorTime: prev?.time ?? tip?.time ?? null,
-        spread: sq.spread,
-      });
-      formingRef.current = next;
-      return next;
+    const prev = formingRef.current;
+    const tip = barsRef.current[barsRef.current.length - 1] ?? null;
+    const next = applyBidToFormingCandle(prev, sq.bid, sq.tickTime, timeframe, {
+      anchorTime: prev?.time ?? tip?.time ?? null,
+      spread: sq.spread,
     });
+    const rolled = integrateFormingTick(barsRef.current, prev, next);
+    if (rolled.bars !== barsRef.current) {
+      barsRef.current = rolled.bars;
+      setHistory((h) =>
+        h ? { ...h, bars: rolled.bars, count: rolled.bars.length, available: rolled.bars.length > 0 } : h,
+      );
+    }
+    formingRef.current = rolled.forming;
+    setForming(rolled.forming);
   }, [realtime.quotes, symbol, timeframe, liveCapable]);
 
   // Poll live-candle API for server-side reconciliation (all verified TFs).
@@ -262,25 +270,21 @@ export function useHfmChartData(symbol: string, timeframe: HfmChartTimeframe): H
       const live = await fetchHfmLiveCandle(symbol, timeframe);
       if (cancelled || !live) return;
       setForming((prev) => {
-        const next = unionForming(live, prev);
-        // Prefer live close/high/low when server is newer tip on same bucket.
-        if (prev && prev.time === live.time) {
-          const merged = {
-            ...live,
-            high: Math.max(live.high, prev.high),
-            low: Math.min(live.low, prev.low),
-            close: prev.close,
-            closed: false as const,
-          };
-          formingRef.current = merged;
-          return merged;
+        const chosen =
+          prev && prev.time === live.time
+            ? reconcileFormingWithServer(prev, live)
+            : prev && prev.time > live.time
+              ? { ...prev, closed: false as const }
+              : { ...live, closed: false as const };
+        const rolled = integrateFormingTick(barsRef.current, prev, chosen);
+        if (rolled.bars !== barsRef.current) {
+          barsRef.current = rolled.bars;
+          setHistory((h) =>
+            h ? { ...h, bars: rolled.bars, count: rolled.bars.length, available: rolled.bars.length > 0 } : h,
+          );
         }
-        if (prev && prev.time > live.time) {
-          formingRef.current = prev;
-          return prev;
-        }
-        formingRef.current = next;
-        return next;
+        formingRef.current = rolled.forming;
+        return rolled.forming;
       });
     };
     void tick();

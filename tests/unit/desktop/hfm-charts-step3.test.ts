@@ -67,11 +67,25 @@ describe("STEP 3 HFM Charts workspace", () => {
   });
 
   it("exposes verified and requested timeframes honestly", () => {
-    expect(HFM_CHART_VERIFIED_TFS).toEqual(["M1", "M5", "M15", "M30", "H1", "H4", "D1"]);
+    expect([...HFM_CHART_VERIFIED_TFS]).toEqual([
+      "M1",
+      "M3",
+      "M5",
+      "M15",
+      "M30",
+      "H1",
+      "H2",
+      "H4",
+      "H6",
+      "H12",
+      "D1",
+      "W1",
+    ]);
     expect(HFM_CHART_TIMEFRAMES).toContain("W1");
     expect(HFM_CHART_TIMEFRAMES).toContain("MN1");
     expect(isVerifiedHfmChartTf("H4")).toBe(true);
-    expect(isVerifiedHfmChartTf("H2")).toBe(false);
+    expect(isVerifiedHfmChartTf("H2")).toBe(true);
+    expect(isVerifiedHfmChartTf("MN1")).toBe(false);
   });
 
   it("calculates required indicators on fixture candles", () => {

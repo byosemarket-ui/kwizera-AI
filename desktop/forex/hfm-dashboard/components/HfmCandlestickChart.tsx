@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import {
   ColorType,
   CrosshairMode,
@@ -10,6 +10,8 @@ import {
 import type { HfmCandleBar, HfmCandleTf, HfmChartSymbol, HfmFreshness } from "../types";
 import { HFM_CANDLE_TFS, HFM_CHART_SYMBOLS } from "../types";
 import { freshnessLabel } from "../format";
+import { chartTimeDomainLabel, projectBarsToChartDomain } from "../charts/chart-time-domain";
+import type { HfmChartCandle } from "../charts/types";
 
 const BG = "#0a0f1a";
 const GRID = "#1f2937";
@@ -29,6 +31,29 @@ export function HfmCandlestickChart(props: {
   const hostRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
   const seriesRef = useRef<ISeriesApi<"Candlestick"> | null>(null);
+  const fittedKeyRef = useRef("");
+  const fingerprintRef = useRef("");
+  const lastBarRef = useRef<{ time: number; open: number; high: number; low: number; close: number } | null>(null);
+
+  const projection = useMemo(() => {
+    const source: HfmChartCandle[] = props.bars.map((b) => ({
+      time: b.brokerOpenTime ?? b.time,
+      open: b.open,
+      high: b.high,
+      low: b.low,
+      close: b.close,
+      tickVolume: b.tickVolume ?? null,
+      realVolume: b.realVolume ?? null,
+      spread: b.spread ?? null,
+      closed: b.closed,
+      brokerOpenTime: b.brokerOpenTime ?? b.time,
+      openTimeUtc: b.openTimeUtc ?? null,
+      timestampNormalizationStatus: b.timestampNormalizationStatus ?? null,
+    }));
+    return projectBarsToChartDomain(source);
+  }, [props.bars]);
+
+  const tipClosed = props.bars.length ? props.bars[props.bars.length - 1]?.closed : undefined;
 
   useEffect(() => {
     const host = hostRef.current;
@@ -89,27 +114,86 @@ export function HfmCandlestickChart(props: {
     const series = seriesRef.current;
     const chart = chartRef.current;
     if (!series || !chart) return;
-    if (!props.bars.length) {
+    const bars = projection.bars;
+    if (!bars.length) {
       series.setData([]);
+      fingerprintRef.current = "";
+      lastBarRef.current = null;
       return;
     }
-    const data = props.bars
-      .filter((b) => Number.isFinite(b.time) && b.time > 0)
-      .map((b) => ({
-        time: b.time as UTCTimestamp,
-        open: b.open,
-        high: b.high,
-        low: b.low,
-        close: b.close,
-      }));
-    series.setData(data);
-    chart.timeScale().fitContent();
-  }, [props.bars, props.timeframe, props.symbol]);
+    const tip = bars[bars.length - 1]!;
+    const histKey = `${props.symbol}|${props.timeframe}|${bars.length}|${bars[0]!.time}|${bars.length > 1 ? bars[bars.length - 2]!.time : 0}`;
+    const canIncremental =
+      fingerprintRef.current === histKey &&
+      lastBarRef.current != null &&
+      lastBarRef.current.time <= tip.time;
+    if (canIncremental) {
+      try {
+        series.update({
+          time: tip.time as UTCTimestamp,
+          open: tip.open,
+          high: tip.high,
+          low: tip.low,
+          close: tip.close,
+        });
+        lastBarRef.current = {
+          time: tip.time,
+          open: tip.open,
+          high: tip.high,
+          low: tip.low,
+          close: tip.close,
+        };
+      } catch {
+        series.setData(
+          bars.map((b) => ({
+            time: b.time as UTCTimestamp,
+            open: b.open,
+            high: b.high,
+            low: b.low,
+            close: b.close,
+          })),
+        );
+        fingerprintRef.current = histKey;
+        lastBarRef.current = {
+          time: tip.time,
+          open: tip.open,
+          high: tip.high,
+          low: tip.low,
+          close: tip.close,
+        };
+      }
+    } else {
+      series.setData(
+        bars.map((b) => ({
+          time: b.time as UTCTimestamp,
+          open: b.open,
+          high: b.high,
+          low: b.low,
+          close: b.close,
+        })),
+      );
+      fingerprintRef.current = histKey;
+      lastBarRef.current = {
+        time: tip.time,
+        open: tip.open,
+        high: tip.high,
+        low: tip.low,
+        close: tip.close,
+      };
+    }
+    const fitKey = `${props.symbol}|${props.timeframe}`;
+    if (fittedKeyRef.current !== fitKey) {
+      chart.timeScale().fitContent();
+      fittedKeyRef.current = fitKey;
+    }
+  }, [projection, props.timeframe, props.symbol]);
 
   return (
     <section className="hfm-card hfm-chart" aria-label="Candlestick chart">
       <h2>
-        {props.symbol} · {props.timeframe} · {freshnessLabel(props.freshness)}
+        {props.symbol} · {props.timeframe} · {freshnessLabel(props.freshness)} ·{" "}
+        {chartTimeDomainLabel(projection.domain)}
+        {tipClosed === false ? " · forming" : ""}
       </h2>
       <div className="hfm-chart-toolbar">
         <div className="hfm-seg" role="group" aria-label="Symbol">

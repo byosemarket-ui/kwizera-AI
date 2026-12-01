@@ -90,6 +90,7 @@ export function applyBidToFormingCandle(
       close: bid,
       tickVolume: (prev.tickVolume ?? 0) + 1,
       spread: options?.spread ?? prev.spread,
+      lastTickTime: tickTime,
       closed: false,
     };
   }
@@ -104,6 +105,58 @@ export function applyBidToFormingCandle(
     tickVolume: 1,
     realVolume: null,
     spread: options?.spread ?? null,
+    lastTickTime: tickTime,
+    closed: false,
+  };
+}
+
+/** Write a finished forming candle into history. Does not invent other bars. */
+export function commitClosedBar(bars: HfmChartCandle[], closed: HfmChartCandle): HfmChartCandle[] {
+  const bar = { ...closed, closed: true as const };
+  if (!bars.length) return [bar];
+  const last = bars[bars.length - 1]!;
+  if (last.time === bar.time) return [...bars.slice(0, -1), bar];
+  if (bar.time > last.time) return [...bars, bar];
+  return bars;
+}
+
+/**
+ * When the forming bucket advances, commit the previous forming candle as closed.
+ * The new bar stays closed:false. Same-bucket ticks do not touch history.
+ */
+export function integrateFormingTick(
+  bars: HfmChartCandle[],
+  prev: HfmChartCandle | null,
+  next: HfmChartCandle | null,
+): { bars: HfmChartCandle[]; forming: HfmChartCandle | null } {
+  if (!next) return { bars, forming: prev };
+  const forming = { ...next, closed: false as const };
+  if (prev && forming.time > prev.time) {
+    return { bars: commitClosedBar(bars, { ...prev, closed: true }), forming };
+  }
+  return { bars, forming };
+}
+
+/**
+ * Same-bucket reconciliation. The newer tick owns the close.
+ * High expands and low contracts. Open stays on the candle already forming.
+ * A forming result is never marked closed.
+ */
+export function reconcileFormingWithServer(
+  prev: HfmChartCandle | null,
+  live: HfmChartCandle,
+): HfmChartCandle {
+  if (!prev || prev.time !== live.time) return { ...live, closed: false };
+  const prevTick = prev.lastTickTime ?? 0;
+  const liveTick = live.lastTickTime ?? 0;
+  const liveIsNewer = liveTick >= prevTick;
+  return {
+    ...live,
+    open: prev.open,
+    high: Math.max(live.high, prev.high),
+    low: Math.min(live.low, prev.low),
+    close: liveIsNewer ? live.close : prev.close,
+    lastTickTime: Math.max(prevTick, liveTick) || live.lastTickTime || prev.lastTickTime,
     closed: false,
   };
 }

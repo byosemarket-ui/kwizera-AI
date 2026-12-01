@@ -19,6 +19,7 @@ import {
   type Mt5HfmFreshness,
   type Mt5HfmFreshnessPolicy,
 } from "./freshness.js";
+import { validateAndNormalizeBars } from "./historical-engine.js";
 import { getHfmQuoteService } from "./quote-service.js";
 import { getHfmQuoteSubscriptionRegistry } from "./quote-subscriptions.js";
 import { getHfmSubscriptionManager } from "./subscription-manager.js";
@@ -553,9 +554,8 @@ async function pollOnce(): Promise<void> {
           symbolKey,
         );
 
-        // STEP 3: incremental forming candles for all verified chart timeframes
-        // (M1/M5/M15/M30/H1/H4/D1) from validated Bid. Engine state is multi-TF;
-        // SSE publishes a bounded subset (finalized + latest update per TF) to avoid floods.
+        // STEP 3: incremental forming candles for all twelve verified chart timeframes
+        // from validated Bid. SSE publishes finalized bars plus the latest update per TF.
         if (typeof tickTime === "number" && tickTime > 0) {
           const candleEvents = getHfmLiveCandleEngine().applyTickVerifiedTimeframes({
             symbol: symbolKey,
@@ -571,7 +571,7 @@ async function pollOnce(): Promise<void> {
           });
           const finalized = candleEvents.filter((e) => e.type === "candle_finalized");
           const updates = candleEvents.filter((e) => e.type === "candle_update");
-          // Prefer publishing all finalizations + one update per timeframe (≤7).
+          // Publish every finalization and one update per timeframe.
           const latestByTf = new Map<string, (typeof updates)[number]>();
           for (const ev of updates) {
             const tf = "timeframe" in ev.candle ? String(ev.candle.timeframe) : "M1";
@@ -607,7 +607,23 @@ async function pollOnce(): Promise<void> {
           const outTfs: Record<string, unknown[]> = {};
           for (const [tf, bars] of Object.entries(tfs as Record<string, unknown>)) {
             if (!Array.isArray(bars)) continue;
-            outTfs[tf] = bars.filter((b) => b && typeof b === "object" && isValidOhlcCandle(b as never));
+            const ordered = [...bars].sort((a, b) => {
+              const at = a && typeof a === "object" ? Number((a as { time?: unknown }).time) : 0;
+              const bt = b && typeof b === "object" ? Number((b as { time?: unknown }).time) : 0;
+              return at - bt;
+            });
+            try {
+              const { bars: normalized } = validateAndNormalizeBars(ordered, {
+                provenance: "native",
+                timestampObservedAt: serverReceivedAt,
+                brokerTime,
+                gmtTime,
+              });
+              if (normalized.length) outTfs[tf] = normalized;
+            } catch {
+              const raw = ordered.filter((b) => b && typeof b === "object" && isValidOhlcCandle(b as never));
+              if (raw.length) outTfs[tf] = raw;
+            }
           }
           sanitized[sym.toUpperCase()] = outTfs;
         }

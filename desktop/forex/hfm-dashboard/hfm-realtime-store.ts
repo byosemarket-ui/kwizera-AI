@@ -6,15 +6,14 @@ import { connectHfmMt5Sse } from "./hfm-sse-client";
 import {
   emptyHfmRealtimeState,
   type HfmAccountState,
-  type HfmCandleBar,
-  type HfmCandleTf,
   type HfmEventEnvelope,
   type HfmFreshness,
   type HfmQuoteState,
   type HfmRealtimeState,
   type HfmSseEventType,
 } from "./types";
-import { isValidOhlcCandle, isValidQuoteTick } from "../../../ai/market-data/mt5-hfm/freshness";
+import { isValidQuoteTick } from "../../../ai/market-data/mt5-hfm/freshness";
+import { applyLiveCandleBar, mergeCandleSnapshot, parseLiveCandleEvent } from "./candle-series";
 
 const DEFAULT_SYMBOLS = ["EURUSD", "GBPUSD", "USDJPY", "USDCHF", "USDCAD", "AUDUSD", "NZDUSD", "XAUUSD", "XAGUSD"];
 
@@ -168,36 +167,7 @@ function applyQuote(q: Record<string, unknown>, freshness: HfmFreshness): void {
 }
 
 function mergeCandles(raw: unknown): void {
-  if (!raw || typeof raw !== "object") return;
-  const root = raw as Record<string, unknown>;
-  const next: typeof state.candles = { ...state.candles };
-  for (const [sym, tfs] of Object.entries(root)) {
-    if (!tfs || typeof tfs !== "object") continue;
-    const symKey = sym.toUpperCase();
-    const outTfs = { ...(next[symKey] ?? {}) };
-    for (const [tf, bars] of Object.entries(tfs as Record<string, unknown>)) {
-      if (!Array.isArray(bars)) continue;
-      const valid: HfmCandleBar[] = [];
-      for (const b of bars) {
-        if (!b || typeof b !== "object") continue;
-        if (!isValidOhlcCandle(b as never)) continue;
-        const row = b as Record<string, unknown>;
-        valid.push({
-          time: Number(row.time),
-          open: Number(row.open),
-          high: Number(row.high),
-          low: Number(row.low),
-          close: Number(row.close),
-          tickVolume: typeof row.tickVolume === "number" ? row.tickVolume : undefined,
-          realVolume: typeof row.realVolume === "number" ? row.realVolume : undefined,
-          spread: typeof row.spread === "number" ? row.spread : undefined,
-        });
-      }
-      if (valid.length) outTfs[tf as HfmCandleTf] = valid;
-    }
-    next[symKey] = outTfs;
-  }
-  state = { ...state, candles: next };
+  state = { ...state, candles: mergeCandleSnapshot(state.candles, raw) };
 }
 
 function applyEnvelope(type: HfmSseEventType, envelope: HfmEventEnvelope): void {
@@ -286,6 +256,22 @@ function applyEnvelope(type: HfmSseEventType, envelope: HfmEventEnvelope): void 
     const d = (data && typeof data === "object" ? data : {}) as Record<string, unknown>;
     mergeCandles(d.symbols ?? d);
     setState({
+      freshness,
+      connectionState,
+      lastEventAt: now,
+      lastSeq: typeof seq === "number" ? seq : state.lastSeq,
+    });
+    return;
+  }
+
+  if (type === "candle_update" || type === "candle_finalized") {
+    const parsed = parseLiveCandleEvent(data);
+    if (!parsed) return;
+    const current = state.candles[parsed.symbol]?.[parsed.timeframe] ?? [];
+    const nextSeries = applyLiveCandleBar(current, parsed.bar, type === "candle_finalized");
+    const symMap = { ...(state.candles[parsed.symbol] ?? {}), [parsed.timeframe]: nextSeries };
+    setState({
+      candles: { ...state.candles, [parsed.symbol]: symMap },
       freshness,
       connectionState,
       lastEventAt: now,

@@ -108,6 +108,7 @@ function normalizeBars(raw: unknown[]): HfmChartCandle[] {
         typeof r.timestampSource === "string" ? r.timestampSource : null,
       receiveTimestamp:
         typeof r.receiveTimestamp === "string" ? r.receiveTimestamp : null,
+      lastTickTime: typeof r.lastTickTime === "number" ? r.lastTickTime : null,
     });
   }
   return out;

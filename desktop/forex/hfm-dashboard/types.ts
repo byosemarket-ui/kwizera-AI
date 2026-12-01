@@ -16,6 +16,8 @@ export type HfmSseEventType =
   | "account"
   | "quote"
   | "candles"
+  | "candle_update"
+  | "candle_finalized"
   | "state"
   | "heartbeat"
   | "error"
@@ -113,6 +115,7 @@ export interface HfmQuoteState {
 }
 
 export interface HfmCandleBar {
+  /** Broker-domain candle-open seconds until the chart projects a single domain. */
   time: number;
   open: number;
   high: number;
@@ -121,6 +124,13 @@ export interface HfmCandleBar {
   tickVolume?: number;
   realVolume?: number;
   spread?: number;
+  /** False only for a live forming bar. Absent means the snapshot did not say. */
+  closed?: boolean;
+  brokerOpenTime?: number;
+  openTimeUtc?: number | null;
+  timestampNormalizationStatus?: string | null;
+  /** Live tick updated this bar after the last CopyRates snapshot. */
+  updatedFromLive?: boolean;
 }
 
 export type HfmCandleMap = Record<string, Partial<Record<HfmCandleTf, HfmCandleBar[]>>>;

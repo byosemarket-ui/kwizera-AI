@@ -66,6 +66,8 @@ export interface HfmChartCandle {
   timestampNormalizationReason?: string | null;
   timestampSource?: string | null;
   receiveTimestamp?: string | null;
+  /** Broker-domain last tick seconds. Used to avoid rewinding a newer local close. */
+  lastTickTime?: number | null;
 }
 
 export type HfmChartDataStatus =
