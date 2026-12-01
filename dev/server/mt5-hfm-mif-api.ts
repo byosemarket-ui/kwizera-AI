@@ -3893,7 +3893,7 @@ export async function handleMt5HfmMifApi(
       return true;
     }
     // Continuous worker remains opt-in; callers must understand VPS cost.
-    const monitor = enableHfmLifecycleMonitorWorker({
+    const monitor = await enableHfmLifecycleMonitorWorker({
       symbol,
       intervalMs: typeof body.intervalMs === "number" ? body.intervalMs : undefined,
       timeframe: typeof body.timeframe === "string" ? body.timeframe : undefined,
@@ -3914,7 +3914,7 @@ export async function handleMt5HfmMifApi(
   if (url.pathname === `${PATH_PREFIX}/lifecycle-monitor/disable` && req.method === "POST") {
     sendJson(res, 200, {
       ok: true,
-      monitor: disableHfmLifecycleMonitorWorker(),
+      monitor: await disableHfmLifecycleMonitorWorker(),
       placesOrders: false,
       mutatesBroker: false,
       acceptsForExecution: false,
@@ -3989,13 +3989,16 @@ export async function handleMt5HfmMifApi(
     const errors: string[] = [];
     const pressureTfs = timeframes.slice(0, 6);
     const pressureLoaded: Array<{ tf: string; hist: Awaited<ReturnType<typeof fetchHfmHistoricalCandles>> }> = [];
+    // Analytical path defaults to on-demand refresh so dump/cache age cannot
+    // falsely STALE closed evidence. Explicit refresh:false remains allowed.
+    const pressureRefresh = body.refresh !== false;
     for (const tf of pressureTfs) {
       try {
         const hist = await fetchHfmHistoricalCandles({
           symbol,
           timeframe: tf,
           limit: candleLimit,
-          refresh: body.refresh === true,
+          refresh: pressureRefresh,
         });
         pressureLoaded.push({ tf, hist });
       } catch (err) {
@@ -4160,13 +4163,16 @@ export async function handleMt5HfmMifApi(
     const errors: string[] = [];
     const technicalTfs = timeframes.slice(0, 6);
     const technicalLoaded: Array<{ tf: string; hist: Awaited<ReturnType<typeof fetchHfmHistoricalCandles>> }> = [];
+    // Analytical path defaults to on-demand refresh so dump/cache age cannot
+    // falsely STALE closed evidence. Explicit refresh:false remains allowed.
+    const technicalRefresh = body.refresh !== false;
     for (const tf of technicalTfs) {
       try {
         const hist = await fetchHfmHistoricalCandles({
           symbol,
           timeframe: tf,
           limit: candleLimit,
-          refresh: body.refresh === true,
+          refresh: technicalRefresh,
         });
         technicalLoaded.push({ tf, hist });
       } catch (err) {
@@ -4893,7 +4899,7 @@ export async function handleMt5HfmMifApi(
       });
       return true;
     }
-    const worker = enableMifOdWorker({
+    const worker = await enableMifOdWorker({
       symbol,
       intervalMs: typeof body.intervalMs === "number" ? body.intervalMs : undefined,
     });
@@ -4909,7 +4915,7 @@ export async function handleMt5HfmMifApi(
   if (url.pathname === `${PATH_PREFIX}/worker/disable` && req.method === "POST") {
     sendJson(res, 200, {
       ok: true,
-      worker: disableMifOdWorker(),
+      worker: await disableMifOdWorker(),
       placesOrders: false,
       mutatesBroker: false,
       acceptsForExecution: false,

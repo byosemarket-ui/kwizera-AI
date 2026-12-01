@@ -373,8 +373,8 @@ describe("Phase 5D.6 — durable persistence + lifecycle", () => {
 });
 
 describe("Phase 5D.6 — worker default disabled", () => {
-  it("starts disabled and remains analytical", () => {
-    disableMifOdWorker();
+  it("starts disabled and remains analytical", async () => {
+    await disableMifOdWorker();
     const s = getMifOdWorkerStatus();
     expect(s.enabled).toBe(false);
     expect(s.placesOrders).toBe(false);

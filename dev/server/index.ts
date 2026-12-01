@@ -311,12 +311,23 @@ async function serveStatic(
     const stat = await fs.promises.stat(filePath);
     const type = contentType(filePath);
     const isMedia = /^(video|audio)\//i.test(type) || /\.(mp4|webm|mov|m4a|mp3|wav|ogg|aac)$/i.test(filePath);
+    const isHtml = /\.html?$/i.test(filePath) || type === "text/html";
+    const isHashedAsset = /[\\/]assets[\\/][^/]+\.[a-f0-9]{6,}\.[a-z0-9]+$/i.test(filePath);
     const headers: Record<string, string> = {
       "Content-Type": type,
     };
-    if (isMedia) {
+    if (isHtml) {
+      // Prevent stale SPA shells from referencing retired hashed chunks after deploy.
+      headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0";
+      headers["Pragma"] = "no-cache";
+      headers["Expires"] = "0";
+    } else if (isHashedAsset) {
+      headers["Cache-Control"] = "public, max-age=31536000, immutable";
+    } else if (isMedia) {
       headers["Accept-Ranges"] = "bytes";
       headers["Cache-Control"] = "private, max-age=0, must-revalidate";
+    } else if (/\.(js|mjs|css|map)$/i.test(filePath)) {
+      headers["Cache-Control"] = "no-cache, must-revalidate";
     }
     if (method === "HEAD") {
       headers["Content-Length"] = String(stat.size);
@@ -6221,6 +6232,32 @@ async function main(): Promise<void> {
         .catch((err) => {
           console.error(
             "[KWIZERA] HFM Auto Analysis scheduler boot error:",
+            err instanceof Error ? err.message : err,
+          );
+        });
+      void import("../../ai/market-data/mt5-hfm/mif/production-integration/worker.js")
+        .then(({ bootstrapMifOdWorker }) => bootstrapMifOdWorker())
+        .then((worker) => {
+          console.log(
+            `[KWIZERA] MIF OD worker boot: enabled=${worker.enabled} recovery=${worker.recoveryStatus} symbol=${worker.symbol ?? "-"}`,
+          );
+        })
+        .catch((err) => {
+          console.error(
+            "[KWIZERA] MIF OD worker boot error:",
+            err instanceof Error ? err.message : err,
+          );
+        });
+      void import("../../ai/market-data/mt5-hfm/mif/production-integration/lifecycle-monitor-worker.js")
+        .then(({ bootstrapHfmLifecycleMonitorWorker }) => bootstrapHfmLifecycleMonitorWorker())
+        .then((monitor) => {
+          console.log(
+            `[KWIZERA] HFM lifecycle monitor boot: enabled=${monitor.enabled} recovery=${monitor.recoveryStatus} symbol=${monitor.symbol ?? "-"}`,
+          );
+        })
+        .catch((err) => {
+          console.error(
+            "[KWIZERA] HFM lifecycle monitor boot error:",
             err instanceof Error ? err.message : err,
           );
         });

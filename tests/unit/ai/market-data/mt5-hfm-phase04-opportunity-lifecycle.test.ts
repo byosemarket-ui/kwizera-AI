@@ -16,6 +16,9 @@ import {
   getHfmLifecycleMonitorWorkerStatus,
   disableHfmLifecycleMonitorWorker,
   enableHfmLifecycleMonitorWorker,
+  __resetHfmLifecycleMonitorWorkerForTests,
+  __setHfmLifecycleMonitorDepsForTests,
+  __setHfmLifecycleMonitorStorageRootForTests,
   toSemanticLifecycleStage,
   isManualForceConfirmForbidden,
   isTerminalLifecycleState,
@@ -362,12 +365,17 @@ describe("Phase 04 — monitor cycle evidence gates (fixture)", () => {
     store = new MifOpportunityStorage(tmp);
     await store.ensureReady();
     __setMifOpportunityStorageForTests(store);
+    __setHfmLifecycleMonitorStorageRootForTests(tmp);
+    __setHfmLifecycleMonitorDepsForTests({
+      dependenciesHealthy: async () => ({ ok: true, reason: null }),
+    });
     await seedCandidate(store);
-    disableHfmLifecycleMonitorWorker();
+    await disableHfmLifecycleMonitorWorker();
   });
 
-  afterEach(() => {
-    disableHfmLifecycleMonitorWorker();
+  afterEach(async () => {
+    await disableHfmLifecycleMonitorWorker();
+    __resetHfmLifecycleMonitorWorkerForTests();
     __setMifOpportunityStorageForTests(null);
     fs.rmSync(tmp, { recursive: true, force: true });
   });
@@ -515,14 +523,14 @@ describe("Phase 04 — monitor cycle evidence gates (fixture)", () => {
     expect(cycle.placesOrders).toBe(false);
   });
 
-  it("worker remains disabled by default", () => {
+  it("worker remains disabled by default", async () => {
     const s = getHfmLifecycleMonitorWorkerStatus();
     expect(s.enabled).toBe(false);
     expect(s.placesOrders).toBe(false);
     expect(s.activationPolicy).toBe("DISABLED_BY_DEFAULT_EXPLICIT_ENABLE_REQUIRED");
-    const enabled = enableHfmLifecycleMonitorWorker({ symbol: "XAUUSD", intervalMs: 60_000 });
+    const enabled = await enableHfmLifecycleMonitorWorker({ symbol: "XAUUSD", intervalMs: 60_000 });
     expect(enabled.enabled).toBe(true);
-    disableHfmLifecycleMonitorWorker();
+    await disableHfmLifecycleMonitorWorker();
     expect(getHfmLifecycleMonitorWorkerStatus().enabled).toBe(false);
   });
 });

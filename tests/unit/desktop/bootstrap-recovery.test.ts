@@ -1,0 +1,44 @@
+/**
+ * Studio bootstrap recovery — empty-root / chunk failure reload helpers.
+ */
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+describe("bootstrap-recovery", () => {
+  beforeEach(() => {
+    vi.resetModules();
+    const store = new Map<string, string>();
+    vi.stubGlobal("sessionStorage", {
+      getItem: (k: string) => (store.has(k) ? store.get(k)! : null),
+      setItem: (k: string, v: string) => {
+        store.set(k, String(v));
+      },
+      removeItem: (k: string) => {
+        store.delete(k);
+      },
+      clear: () => store.clear(),
+    });
+    vi.stubGlobal("window", {
+      addEventListener: () => undefined,
+      setTimeout: (fn: () => void) => {
+        fn();
+        return 0 as unknown as ReturnType<typeof setTimeout>;
+      },
+      location: { href: "http://localhost/", reload: () => undefined, replace: () => undefined },
+    });
+    vi.stubGlobal("document", {
+      readyState: "complete",
+      addEventListener: () => undefined,
+      getElementById: () => null,
+    });
+  });
+
+  it("exports startup timeout constant", async () => {
+    const mod = await import("../../../desktop/shell/bootstrap-recovery");
+    expect(mod.STARTUP_READY_TIMEOUT_MS).toBeGreaterThan(1000);
+  });
+
+  it("installs recovery listeners without throwing", async () => {
+    const mod = await import("../../../desktop/shell/bootstrap-recovery");
+    expect(() => mod.installBootstrapRecovery()).not.toThrow();
+  });
+});

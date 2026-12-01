@@ -134,7 +134,8 @@ async function defaultFetchCandles(opts: {
     symbol: opts.symbol,
     timeframe: opts.timeframe,
     limit: opts.limit,
-    refresh: false,
+    // Prefer on-demand candles so monitor evidence is not falsely STALE from dump age.
+    refresh: true,
   });
   return {
     provider: hist.provider,

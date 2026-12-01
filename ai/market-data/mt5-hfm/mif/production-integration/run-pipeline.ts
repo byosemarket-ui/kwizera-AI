@@ -1385,7 +1385,8 @@ export async function runMifHfmOpportunityPipelineLive(
         symbol,
         timeframe: tf,
         limit,
-        refresh: input.refresh === true,
+        // Live OD defaults to on-demand refresh; callers may set refresh:false explicitly.
+        refresh: input.refresh !== false,
       });
       if (hist.provider !== MIF_PROVIDER_ID) {
         failureCodes.push("WRONG_PROVIDER");
