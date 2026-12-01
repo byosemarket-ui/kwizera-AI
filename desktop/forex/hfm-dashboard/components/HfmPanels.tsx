@@ -1,6 +1,8 @@
 import type { HfmAccountState, HfmFreshness, HfmQuoteState, HfmRealtimeState } from "../types";
 import {
   formatAge,
+  formatHfmAccountLogin,
+  formatHfmMarginLevel,
   formatMoney,
   formatPrice,
   formatSpread,
@@ -39,17 +41,14 @@ export function HfmAccountOverview({
   freshness: HfmFreshness;
 }) {
   const ccy = account?.currency ?? null;
-  const marginLevel =
-    account?.marginLevel != null && Number.isFinite(account.marginLevel)
-      ? `${account.marginLevel.toFixed(2)}%`
-      : null;
+  const marginLevel = formatHfmMarginLevel(account);
   return (
     <section className="hfm-card hfm-account-panel" aria-label="Account overview">
       <h2 className="hfm-sr-only">Account overview · HFM_MT5 Demo</h2>
       <div className="hfm-account">
         <div className="hfm-account-id">
           <strong className="hfm-account-login">
-            {account?.loginExact ?? account?.loginHint ?? "—"}
+            {formatHfmAccountLogin(account) ?? "—"}
           </strong>
           <div className="hfm-account-meta">
             {account?.server ?? "Server unavailable"}
@@ -235,7 +234,10 @@ export function HfmSystemHealth({ state }: { state: HfmRealtimeState }) {
     if (!tfs) return n;
     return n + Object.values(tfs).reduce((m, bars) => m + (Array.isArray(bars) ? bars.length : 0), 0);
   }, 0);
-  const candle = labelCandleFeed({ candleBarCount: candleCount, quoteFeed: state.freshness });
+  const candle = {
+    text: candleCount > 0 ? `Realtime cache (${candleCount} bars)` : labelCandleFeed({ candleBarCount: 0, quoteFeed: state.freshness }).text,
+    tone: candleCount > 0 ? "ok" as const : labelCandleFeed({ candleBarCount: 0, quoteFeed: state.freshness }).tone,
+  };
   const ready = labelMarketDataReadiness({
     sseStatus: state.sseStatus,
     connectionState: state.connectionState,

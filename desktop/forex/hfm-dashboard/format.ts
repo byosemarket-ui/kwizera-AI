@@ -66,6 +66,35 @@ export function formatUtcClock(ms = Date.now()): string {
   });
 }
 
+/** Prefer the broker hint. A digit-only login is always masked to the last four. */
+export function formatHfmAccountLogin(account: {
+  loginHint?: string | null;
+  loginExact?: string | null;
+} | null | undefined): string | null {
+  const hint = account?.loginHint?.trim() ?? "";
+  const exact = account?.loginExact?.trim() ?? "";
+  const candidate = hint || exact;
+  if (!candidate) return null;
+  const digits = /^\d{5,}$/.test(candidate) ? candidate : exact.length > 4 && candidate.includes(exact) ? exact : "";
+  if (digits) return `••••${digits.slice(-4)}`;
+  return candidate;
+}
+
+/**
+ * MT5 reports margin level 0 when no margin is in use. That is not a 0% margin call.
+ * A positive used margin keeps the broker value, including a real zero.
+ */
+export function formatHfmMarginLevel(account: {
+  marginLevel?: number | null;
+  usedMargin?: number | null;
+} | null | undefined): string | null {
+  const level = account?.marginLevel;
+  if (level == null || !Number.isFinite(level)) return null;
+  const used = account?.usedMargin;
+  if ((used == null || used === 0) && level === 0) return null;
+  return `${level.toFixed(2)}%`;
+}
+
 export function formatAge(ageSec: number | null | undefined, lastEventAt: number | null): string {
   if (typeof ageSec === "number" && Number.isFinite(ageSec)) {
     if (ageSec < 60) return `${ageSec.toFixed(1)}s`;

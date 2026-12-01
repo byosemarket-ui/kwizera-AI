@@ -12,7 +12,7 @@ import {
   type HfmCandleTf,
   type HfmChartSymbol,
 } from "./types";
-import { formatUtcClock } from "./format";
+import { formatHfmAccountLogin, formatUtcClock } from "./format";
 import { HfmCandlestickChart } from "./components/HfmCandlestickChart";
 import { useHfmDashboardCandles } from "./use-hfm-dashboard-candles";
 import {
@@ -128,7 +128,7 @@ export function HfmDashboardPage({
       authenticated: state.authenticated,
       lastEventAt: state.lastEventAt,
       lastError: state.lastError,
-      accountLogin: state.account?.loginExact ?? state.account?.loginHint ?? null,
+      accountLogin: formatHfmAccountLogin(state.account),
       accountServer: state.account?.server ?? null,
       accountCurrency: state.account?.currency ?? null,
     }),

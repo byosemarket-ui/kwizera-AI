@@ -60,7 +60,12 @@ describe("STEP 1 HFM candle readiness", () => {
     expect(pkg.dependencies?.["lightweight-charts"]).toBeTruthy();
     const chart = read("desktop/forex/hfm-dashboard/components/HfmCandlestickChart.tsx");
     expect(chart).toContain('from "lightweight-charts"');
-    expect(chart).toContain("CopyRates snapshot");
+    expect(chart).toContain("addCandlestickSeries");
+    expect(chart).toContain("open: b.open");
+    expect(chart).toContain("high: b.high");
+    expect(chart).toContain("low: b.low");
+    expect(chart).toContain("close: b.close");
+    expect(chart).toContain("No synthetic candles");
   });
 
   it("maps canonical 15m to M15 and never uppercases to 15M for MQL lookup", () => {

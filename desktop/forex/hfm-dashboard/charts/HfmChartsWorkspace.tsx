@@ -5,6 +5,7 @@ import {
 } from "../market-watch/api";
 import type { HfmCatalogInstrument } from "../../../../ai/market-data/mt5-hfm/catalog-types";
 import { useHfmRealtimeStore } from "../hfm-realtime-store";
+import { formatHfmAccountLogin } from "../format";
 import { HfmChartEngine, type HfmChartEngineHandle, type HfmCrosshairInfo } from "./HfmChartEngine";
 import { useHfmChartData } from "./use-hfm-chart-data";
 import { formatHfmSpread, isLiveFormingTimeframe } from "./live-forming";
@@ -332,7 +333,7 @@ export function HfmChartsWorkspace() {
     })),
   }), [symbol, description, timeframe, series, indicators]);
 
-  const login = realtime.account?.loginExact ?? realtime.account?.loginHint ?? "—";
+  const login = formatHfmAccountLogin(realtime.account) ?? "—";
   const connLabel =
     series.status === "CONNECTED" ? "Connected"
       : series.status === "STALE" ? "Stale"
