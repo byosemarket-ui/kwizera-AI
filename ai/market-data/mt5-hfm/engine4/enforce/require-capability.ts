@@ -274,25 +274,34 @@ export function requireE4Capability(
     }
   }
 
-  // Claims that require closed-candle evidence. Display capabilities are not in this set.
-  // There is no separate restricted executor for these, so a forming or unknown tip refuses them.
-  const closedEvidenceCaps = new Set([
+  // Forming tips deny only closed-confirmation claims. Live analytical caps may
+  // proceed under VALID quality, but must not treat the tip as closed confirmation.
+  // Unknown formation remains fail-closed for analytical caps.
+  const closedConfirmationCaps = new Set([
     "new_confirmed_analysis",
     "new_scenario_generation",
     "new_order_decision",
+  ]);
+  const analyticalCaps = new Set([
+    ...closedConfirmationCaps,
     "new_orchestration",
     "mif_normal",
     "charts_intelligence_normal",
     "openai_analysis",
   ]);
   let formingDeniesCapability = false;
-  if (input.candleFormation === "forming" && closedEvidenceCaps.has(capability)) {
-    if (decision === "NORMAL") decision = "RESTRICTED";
-    reasonCodes = [...reasonCodes, "E4_FORMING_CANDLE_NOT_CLOSED_CONFIRMATION"];
-    userExplanation = `${userExplanation}; forming candle cannot authorize closed-candle claims`;
-    formingDeniesCapability = true;
+  if (input.candleFormation === "forming") {
+    reasonCodes = [...reasonCodes, "E4_FORMING_CANDLE_OBSERVED"];
+    if (closedConfirmationCaps.has(capability)) {
+      if (decision === "NORMAL") decision = "RESTRICTED";
+      reasonCodes = [...reasonCodes, "E4_FORMING_CANDLE_NOT_CLOSED_CONFIRMATION"];
+      userExplanation = `${userExplanation}; forming candle cannot authorize closed-candle claims`;
+      formingDeniesCapability = true;
+    } else {
+      userExplanation = `${userExplanation}; forming tip observed (live observation, not closed confirmation)`;
+    }
   }
-  if (input.candleFormation === "unknown" && closedEvidenceCaps.has(capability)) {
+  if (input.candleFormation === "unknown" && analyticalCaps.has(capability)) {
     if (enforcementActive) {
       if (decision === "NORMAL") decision = "BLOCKED";
       reasonCodes = [...reasonCodes, "E4_CANDLE_FORMATION_UNKNOWN"];

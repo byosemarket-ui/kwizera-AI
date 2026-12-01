@@ -64,7 +64,7 @@ describe("enforcementActive reporting", () => {
 });
 
 describe("forming candle claims", () => {
-  it("refuses new orchestration and mif_normal on a forming candle when enforcement is on", () => {
+  it("allows live analytical caps on a forming tip but refuses closed-confirmation claims", () => {
     const q = evaluateMifHttpAnalyticalGate({
       symbol: "EURUSD",
       timeframes: ["M15"],
@@ -79,7 +79,12 @@ describe("forming candle claims", () => {
     for (const capability of ["new_orchestration", "mif_normal", "openai_analysis"] as const) {
       const out = requireE4Capability({
         quality: q,
-        consumer: capability === "openai_analysis" ? "openai" : "mif_orchestration",
+        consumer:
+          capability === "openai_analysis"
+            ? "openai"
+            : capability === "new_orchestration"
+              ? "charts_intelligence"
+              : "mif_orchestration",
         capability,
         expectedSymbol: "EURUSD",
         expectedSourceId: q!.sourceId,
@@ -89,10 +94,22 @@ describe("forming candle claims", () => {
           : null,
         env: ON,
       });
-      expect(out.allowed).toBe(false);
-      expect(out.reasonCodes).toContain("E4_FORMING_CANDLE_NOT_CLOSED_CONFIRMATION");
+      expect(out.allowed).toBe(true);
+      expect(out.reasonCodes).toContain("E4_FORMING_CANDLE_OBSERVED");
+      expect(out.reasonCodes).not.toContain("E4_FORMING_CANDLE_NOT_CLOSED_CONFIRMATION");
       expect(out.enforcementActive).toBe(true);
     }
+    const confirmed = requireE4Capability({
+      quality: q!,
+      consumer: "charts_intelligence",
+      capability: "new_confirmed_analysis",
+      expectedSymbol: "EURUSD",
+      expectedSourceId: q!.sourceId,
+      candleFormation: "forming",
+      env: ON,
+    });
+    expect(confirmed.allowed).toBe(false);
+    expect(confirmed.reasonCodes).toContain("E4_FORMING_CANDLE_NOT_CLOSED_CONFIRMATION");
   });
 
   it("still allows market-watch display on a forming candle", () => {
@@ -387,34 +404,19 @@ describe("OpenAI AND gate", () => {
     expect(denied.allowed).toBe(false);
   });
 
-  it("allows OpenAI when a forming tip sits on top of closed bars", () => {
-    const withClosed = evaluateOpenAiReasoningGate(context({ forming: true }), ON);
-    expect(withClosed.phase2Approved).toBe(true);
-    expect(withClosed.allowed).toBe(true);
-    expect(withClosed.outcome.allowed).toBe(true);
+  it("allows OpenAI when Phase 2 approves and a forming tip is only observational", () => {
+    const forming = evaluateOpenAiReasoningGate(context({ forming: true }), ON);
+    expect(forming.phase2Approved).toBe(true);
+    expect(forming.allowed).toBe(true);
+    expect(forming.outcome.reasonCodes).toContain("E4_FORMING_CANDLE_OBSERVED");
+    expect(forming.outcome.reasonCodes).not.toContain("E4_FORMING_CANDLE_NOT_CLOSED_CONFIRMATION");
   });
 
-  it("denies OpenAI when Phase 2 allows but only a forming tip exists", () => {
-    const base = context({ forming: true });
-    const snap = base.snapshot!;
-    for (const tf of HFM_REASONING_REQUIRED_TFS) {
-      const row = (snap.timeframes as Record<string, {
-        historical: unknown[];
-        current: unknown;
-        candleCount: number;
-        freshness: string;
-        validationStatus: string;
-      }>)[tf];
-      row.historical = [];
-      row.current = { isCurrent: true };
-      row.candleCount = 0;
-      row.freshness = "fresh";
-      row.validationStatus = "ok";
-    }
-    const denied = evaluateOpenAiReasoningGate({ ...base, snapshot: snap }, ON);
+  it("denies OpenAI when Phase 2 allows and Engine 4E quality is unavailable", () => {
+    const denied = evaluateOpenAiReasoningGate(context({ timeframes: false }), ON);
     expect(denied.phase2Approved).toBe(true);
     expect(denied.allowed).toBe(false);
-    expect(denied.outcome.reasonCodes.join(" ")).toMatch(/FORMING|UNKNOWN|INCOMPLETE|UNAVAILABLE|E4_/);
+    expect(denied.outcome.reasonCodes.join(" ")).toMatch(/INCOMPLETE|UNAVAILABLE|MISSING|E4_/);
   });
 
   it("denies when both deny", () => {

@@ -29,8 +29,7 @@ export interface HfmChartsIntelligenceRequest {
 
 /**
  * Tip labels for the enforcement gate. Reads candles already on the snapshot.
- * A live forming tip is excluded when closed historical bars remain.
- * Pure-forming series stay FORMING and cannot authorize closed confirmation.
+ * Does not invent bars or promote a forming tip to CLOSED.
  */
 function tipStatesForEnforcement(
   snap: HfmAnalysisMultiTfSnapshot,
@@ -44,18 +43,7 @@ function tipStatesForEnforcement(
       tips[tf] = "MISSING";
       continue;
     }
-    const historical = ds.historical ?? [];
-    const closedCount = historical.filter((c) => !c.isCurrent).length;
-    const formingPresent = Boolean(ds.current) || historical.some((c) => c.isCurrent);
-    if (closedCount > 0) {
-      if (ds.freshness && /stale/i.test(String(ds.freshness))) {
-        tips[tf] = "STALE";
-      } else {
-        tips[tf] = "CLOSED";
-      }
-      continue;
-    }
-    if (formingPresent) {
+    if (ds.current || ds.historical?.some((c) => c.isCurrent)) {
       tips[tf] = "FORMING";
       continue;
     }

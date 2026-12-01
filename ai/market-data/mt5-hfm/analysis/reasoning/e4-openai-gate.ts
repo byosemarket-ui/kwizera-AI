@@ -14,11 +14,6 @@ export interface OpenAiReasoningGate {
   outcome: E4EnforceOutcome;
 }
 
-/**
- * Tip state for the evidence OpenAI would consume.
- * A live forming tip is excluded when closed historical bars remain.
- * Pure-forming series stay FORMING and fail closed for openai_analysis.
- */
 function tipStatesFromContext(context: HfmAnalysisContextResult): Record<string, string> {
   const snap = context.snapshot;
   const tips: Record<string, string> = {};
@@ -29,11 +24,8 @@ function tipStatesFromContext(context: HfmAnalysisContextResult): Record<string,
       tips[tf] = "MISSING";
       continue;
     }
-    const historical = ds.historical ?? [];
-    const closedCount = historical.filter((c) => !c.isCurrent).length;
-    const formingPresent = Boolean(ds.current) || historical.some((c) => c.isCurrent);
-    if (closedCount > 0) tips[tf] = "CLOSED";
-    else if (formingPresent) tips[tf] = "FORMING";
+    if (ds.current || ds.historical?.some((c) => c.isCurrent)) tips[tf] = "FORMING";
+    else if ((ds.historical?.length ?? 0) > 0) tips[tf] = "CLOSED";
     else tips[tf] = "MISSING";
   }
   return tips;
