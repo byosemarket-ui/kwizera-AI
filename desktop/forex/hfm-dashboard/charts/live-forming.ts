@@ -44,16 +44,39 @@ export function resolveFormingBucket(
   return Math.floor(tickTime / sec) * sec;
 }
 
+function carriedTimeProvenance(
+  prev: HfmChartCandle | null,
+  brokerTime: number,
+): Pick<
+  HfmChartCandle,
+  | "brokerOpenTime"
+  | "openTimeUtc"
+  | "brokerUtcOffsetSec"
+  | "timestampNormalizationStatus"
+  | "timestampSource"
+> {
+  const broker = prev?.brokerOpenTime ?? prev?.time;
+  const utc = prev?.openTimeUtc;
+  const offset =
+    typeof broker === "number" && typeof utc === "number" && Number.isFinite(broker) && Number.isFinite(utc)
+      ? broker - utc
+      : null;
+  const openTimeUtc = offset != null ? brokerTime - offset : null;
+  return {
+    brokerOpenTime: brokerTime,
+    openTimeUtc,
+    brokerUtcOffsetSec: offset,
+    timestampNormalizationStatus:
+      openTimeUtc != null ? prev?.timestampNormalizationStatus ?? "NORMALIZED" : null,
+    timestampSource: prev?.timestampSource ?? null,
+  };
+}
+
 export function seedFormingFromBar(bar: HfmChartCandle): HfmChartCandle {
   return {
-    time: bar.time,
-    open: bar.open,
-    high: bar.high,
-    low: bar.low,
-    close: bar.close,
-    tickVolume: bar.tickVolume,
-    realVolume: bar.realVolume,
-    spread: bar.spread,
+    ...bar,
+    time: bar.brokerOpenTime ?? bar.time,
+    brokerOpenTime: bar.brokerOpenTime ?? bar.time,
     closed: false,
   };
 }
@@ -95,7 +118,8 @@ export function applyBidToFormingCandle(
     };
   }
 
-  // New bucket: do not carry prior open.
+  // New bucket: do not carry prior open. Keep the series time domain so a live tick
+  // cannot flip every bar from UTC to broker and remount the chart without candles.
   return {
     time: bucket,
     open: bid,
@@ -107,6 +131,7 @@ export function applyBidToFormingCandle(
     spread: options?.spread ?? null,
     lastTickTime: tickTime,
     closed: false,
+    ...carriedTimeProvenance(prev, bucket),
   };
 }
 

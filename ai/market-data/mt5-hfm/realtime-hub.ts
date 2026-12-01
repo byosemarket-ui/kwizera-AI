@@ -20,6 +20,7 @@ import {
   type Mt5HfmFreshnessPolicy,
 } from "./freshness.js";
 import { validateAndNormalizeBars } from "./historical-engine.js";
+import { splitCandleSnapshot } from "./candle-sse-payload.js";
 import { getHfmQuoteService } from "./quote-service.js";
 import { getHfmQuoteSubscriptionRegistry } from "./quote-subscriptions.js";
 import { getHfmSubscriptionManager } from "./subscription-manager.js";
@@ -628,21 +629,26 @@ async function pollOnce(): Promise<void> {
           sanitized[sym.toUpperCase()] = outTfs;
         }
         hubState.candleCycleAt = Date.now();
-        publish(
-          "candles",
-          buildEnvelope(
+        // One multi-symbol snapshot exceeds the SSE byte cap and is dropped,
+        // which leaves the dashboard with only the latest forming bar.
+        const slices = splitCandleSnapshot(sanitized);
+        for (const symbols of slices) {
+          publish(
             "candles",
-            { symbols: sanitized },
-            {
-              eventId: randomUUID(),
-              seq,
-              brokerTimestamp: brokerTime,
-              serverReceivedAt,
-              freshness,
-              provenance,
-            },
-          ),
-        );
+            buildEnvelope(
+              "candles",
+              { symbols },
+              {
+                eventId: randomUUID(),
+                seq,
+                brokerTimestamp: brokerTime,
+                serverReceivedAt,
+                freshness,
+                provenance,
+              },
+            ),
+          );
+        }
       }
     }
 

@@ -94,6 +94,14 @@ export function HfmAccountOverview({
             </strong>
           </div>
           <div className="hfm-metric">
+            <span>Floating P/L</span>
+            <strong>{formatMoney(account?.profit, ccy)}</strong>
+          </div>
+          <div className="hfm-metric">
+            <span>Credit</span>
+            <strong>{formatMoney(account?.credit, ccy)}</strong>
+          </div>
+          <div className="hfm-metric">
             <span>Pos / Pending</span>
             <strong>
               {account?.openPositionsCount ?? "—"} / {account?.pendingOrdersCount ?? "—"}

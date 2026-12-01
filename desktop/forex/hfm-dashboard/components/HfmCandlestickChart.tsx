@@ -25,6 +25,9 @@ export function HfmCandlestickChart(props: {
   bars: HfmCandleBar[];
   freshness: HfmFreshness;
   digits?: number | null;
+  historyCount?: number;
+  historyLoading?: boolean;
+  historyError?: string | null;
   onSymbolChange: (s: HfmChartSymbol) => void;
   onTimeframeChange: (tf: HfmCandleTf) => void;
 }) {
@@ -69,7 +72,14 @@ export function HfmCandlestickChart(props: {
       grid: { vertLines: { color: GRID }, horzLines: { color: GRID } },
       crosshair: { mode: CrosshairMode.Normal },
       rightPriceScale: { borderColor: GRID },
-      timeScale: { borderColor: GRID, timeVisible: true, secondsVisible: false },
+      timeScale: {
+        borderColor: GRID,
+        timeVisible: true,
+        secondsVisible: false,
+        barSpacing: 8,
+        minBarSpacing: 3,
+        rightOffset: 4,
+      },
     });
     chartRef.current = chart;
     const precision = Math.min(5, Math.max(2, Math.round(props.digits ?? (props.symbol === "XAUUSD" ? 2 : 5))));
@@ -78,7 +88,8 @@ export function HfmCandlestickChart(props: {
       downColor: BEAR,
       wickUpColor: BULL,
       wickDownColor: BEAR,
-      borderVisible: false,
+      borderVisible: true,
+      wickVisible: true,
       priceFormat: {
         type: "price",
         precision,
@@ -183,7 +194,8 @@ export function HfmCandlestickChart(props: {
     }
     const fitKey = `${props.symbol}|${props.timeframe}`;
     if (fittedKeyRef.current !== fitKey) {
-      chart.timeScale().fitContent();
+      chart.timeScale().applyOptions({ barSpacing: 8, rightOffset: 4 });
+      chart.timeScale().scrollToRealTime();
       fittedKeyRef.current = fitKey;
     }
   }, [projection, props.timeframe, props.symbol]);
@@ -193,6 +205,7 @@ export function HfmCandlestickChart(props: {
       <h2>
         {props.symbol} · {props.timeframe} · {freshnessLabel(props.freshness)} ·{" "}
         {chartTimeDomainLabel(projection.domain)}
+        {props.historyLoading ? " · loading history" : ` · ${props.bars.length} candles`}
         {tipClosed === false ? " · forming" : ""}
       </h2>
       <div className="hfm-chart-toolbar">
@@ -224,8 +237,11 @@ export function HfmCandlestickChart(props: {
       <div className="hfm-chart-host" ref={hostRef}>
         {!props.bars.length ? (
           <div className="hfm-chart-empty">
-            Candle data unavailable for {props.symbol} {props.timeframe}. Waiting for broker
-            CopyRates snapshot — no synthetic candles.
+            {props.historyLoading
+              ? `Loading ${props.symbol} ${props.timeframe} history…`
+              : props.historyError
+                ? props.historyError
+                : `Candle data unavailable for ${props.symbol} ${props.timeframe}. No synthetic candles.`}
           </div>
         ) : null}
       </div>

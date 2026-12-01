@@ -14,6 +14,7 @@ import {
 } from "./types";
 import { formatUtcClock } from "./format";
 import { HfmCandlestickChart } from "./components/HfmCandlestickChart";
+import { useHfmDashboardCandles } from "./use-hfm-dashboard-candles";
 import {
   HfmAccountOverview,
   HfmAiAnalysisPanel,
@@ -113,11 +114,8 @@ export function HfmDashboardPage({
     if (initialView) setView(initialView);
   }, [initialView]);
 
-  const bars = useMemo(() => {
-    const tfs = state.candles[symbol];
-    const list = tfs?.[timeframe];
-    return Array.isArray(list) ? list : [];
-  }, [state.candles, symbol, timeframe]);
+  const dashboardCandles = useHfmDashboardCandles(symbol, timeframe);
+  const bars = dashboardCandles.bars;
 
   const quoteDigits = state.quotes[symbol]?.digits ?? null;
 
@@ -368,6 +366,9 @@ export function HfmDashboardPage({
                     bars={bars}
                     freshness={state.freshness}
                     digits={quoteDigits}
+                    historyCount={dashboardCandles.historyCount}
+                    historyLoading={dashboardCandles.historyLoading}
+                    historyError={dashboardCandles.historyError}
                     onSymbolChange={setSymbol}
                     onTimeframeChange={setTimeframe}
                   />

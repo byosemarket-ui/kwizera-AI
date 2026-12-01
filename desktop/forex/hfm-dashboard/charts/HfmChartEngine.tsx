@@ -158,6 +158,9 @@ export const HfmChartEngine = forwardRef<HfmChartEngineHandle, {
         borderColor: GRID,
         timeVisible: true,
         secondsVisible: false,
+        barSpacing: 8,
+        minBarSpacing: 3,
+        rightOffset: 4,
         tickMarkFormatter: (time: number) => {
           const d = new Date(Number(time) * 1000);
           const pad = (n: number) => String(n).padStart(2, "0");
@@ -225,9 +228,31 @@ export const HfmChartEngine = forwardRef<HfmChartEngineHandle, {
       paneChartRef.current = null;
       seriesRef.current = null;
     };
-    // Recreate when domain changes so axis formatter labels stay honest.
+    // Do not recreate the chart when the time domain or chart type changes.
+    // Recreating it drops the candlestick series and leaves only indicator lines.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [props.symbol, props.digits, props.chartType, props.timeDomain]);
+  }, [props.symbol, props.digits]);
+
+  useEffect(() => {
+    const chart = chartRef.current;
+    if (!chart) return;
+    const label = chartTimeDomainLabel(props.timeDomain);
+    const pad = (n: number) => String(n).padStart(2, "0");
+    chart.applyOptions({
+      timeScale: {
+        tickMarkFormatter: (time: number) => {
+          const d = new Date(Number(time) * 1000);
+          return `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())} ${label}`;
+        },
+      },
+      localization: {
+        timeFormatter: (time: number) => {
+          const d = new Date(Number(time) * 1000);
+          return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())} (${label})`;
+        },
+      },
+    });
+  }, [props.timeDomain]);
 
   useEffect(() => {
     chartRef.current?.applyOptions({
@@ -255,7 +280,8 @@ export const HfmChartEngine = forwardRef<HfmChartEngineHandle, {
         downColor: BEAR,
         wickUpColor: BULL,
         wickDownColor: BEAR,
-        borderVisible: false,
+        borderVisible: true,
+        wickVisible: true,
         priceFormat: fmt,
       });
     } else if (props.chartType === "ohlc") {
@@ -295,7 +321,7 @@ export const HfmChartEngine = forwardRef<HfmChartEngineHandle, {
       return;
     }
     const tip = bars[bars.length - 1]!;
-    const histKey = `${bars.length}|${bars[0]!.time}|${bars.length > 1 ? bars[bars.length - 2]!.time : 0}`;
+    const histKey = `${props.symbol}|${props.timeframe}|${props.chartType}|${bars.length}|${bars[0]!.time}|${bars.length > 1 ? bars[bars.length - 2]!.time : 0}`;
     const ohlc = props.chartType === "candlestick" || props.chartType === "ohlc";
     const canIncremental =
       barsFingerprintRef.current === histKey &&
@@ -351,7 +377,7 @@ export const HfmChartEngine = forwardRef<HfmChartEngineHandle, {
       low: tip.low,
       close: tip.close,
     };
-  }, [props.bars, props.chartType]);
+  }, [props.bars, props.chartType, props.symbol, props.timeframe]);
 
   // Overlays + oscillator pane
   useEffect(() => {

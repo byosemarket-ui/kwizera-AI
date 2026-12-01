@@ -89,6 +89,10 @@ export interface HfmAccountState {
   leverage: string | number | null;
   openPositionsCount: number | null;
   pendingOrdersCount: number | null;
+  /** MT5 ACCOUNT_PROFIT — floating P/L. Null when the snapshot omitted it. */
+  profit: number | null;
+  /** MT5 ACCOUNT_CREDIT. Null when the snapshot omitted it. */
+  credit: number | null;
   connectionStatus: string | null;
   company: string | null;
 }

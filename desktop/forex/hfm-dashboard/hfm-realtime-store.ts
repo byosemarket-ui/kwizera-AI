@@ -52,6 +52,8 @@ function asAccount(raw: unknown): HfmAccountState | null {
     leverage: (a.leverage as string | number | null) ?? null,
     openPositionsCount: num(a.openPositionsCount),
     pendingOrdersCount: num(a.pendingOrdersCount),
+    profit: num(a.profit),
+    credit: num(a.credit),
     connectionStatus: typeof a.connectionStatus === "string" ? a.connectionStatus : null,
     company: typeof a.company === "string" ? a.company : null,
   };
