@@ -329,6 +329,11 @@ export interface MifProductionPipelineRunOpts {
    */
   skipProbability?: boolean;
   /**
+   * Engine 4E: skip ranking stage before it runs when policy denies mif_normal /
+   * ranking capability. Prefer this over post-hoc stripping of ranking outputs.
+   */
+  skipRanking?: boolean;
+  /**
    * Absolute deadline (Date.now() ms). When exceeded between stages, pipeline
    * returns partial/failed analysis with TIMEOUT warning rather than hanging.
    */
@@ -1123,7 +1128,9 @@ export function runMifHfmOpportunityPipelineFromSeries(
   // Phase 5E Step 1 — analytical ranking (never mutates candidates)
   let rankingSummary: MifProductionIntegrationResult["ranking"] = null;
   let rankingRunFull: ReturnType<typeof rankOpportunityCandidates> | null = null;
-  if (pastDeadline()) {
+  if (opts?.skipRanking === true) {
+    warnings.push("ranking_skipped:e4_policy_or_caller");
+  } else if (pastDeadline()) {
     warnings.push("TIMEOUT:skipped_ranking");
   } else {
     try {

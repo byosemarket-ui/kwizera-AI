@@ -389,6 +389,8 @@ export async function runHfmIntelligenceOrchestration(
           persist: false,
           // Probability batch always skipped on Analyze Now; enforcement cannot invent win probability.
           skipProbability: true,
+          // Engine 4E: do not run ranking when policy already denied the capability.
+          skipRanking: !rankingAllowed,
           deadlineAtMs,
         },
       );
@@ -429,7 +431,8 @@ export async function runHfmIntelligenceOrchestration(
     timings.pipelineMs = Date.now() - t1;
     warnings.push(...(pipeline.warnings ?? []));
 
-    // When ranking capability denied under enforcement, strip ranking outputs (do not use for new claims).
+    // Defense-in-depth: ranking should already have been skipped via skipRanking.
+    // If outputs still appear, strip them so denied claims cannot propagate.
     if (!rankingAllowed && pipeline.ranking != null) {
       warnings.push("E4_RANKING_STRIPPED_BY_POLICY");
       (pipeline as { ranking?: unknown }).ranking = null;
