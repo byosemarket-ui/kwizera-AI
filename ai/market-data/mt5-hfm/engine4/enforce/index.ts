@@ -25,6 +25,14 @@ export {
   type RequireE4CapabilityInput,
 } from "./require-capability.js";
 export {
+  evaluateMifHttpAnalyticalGate,
+  evaluateStoredMifClaimGate,
+  mifAnalyticalRefusalBody,
+  type MifHttpAnalyticalGate,
+  type MifHttpBarEvidence,
+  type MifHttpSeriesEvidence,
+} from "./mif-http-gate.js";
+export {
   buildEnforcementQualityFromAnalysisSnapshot,
   inferCandleFormationFromTipStates,
 } from "./quality-from-snapshot.js";

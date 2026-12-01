@@ -240,6 +240,17 @@ export interface MifProductionIntegrationResult extends MifSafetyFlags {
   doesNotApproveAiReasoning: true;
   analyticalIntegrationOnly: true;
   notExecutable: true;
+  /** Set when Engine 4E refuses the live pipeline before analytical work or persistence. */
+  e4PolicyDenied?: boolean;
+  e4Policy?: {
+    decision: string;
+    enforcementMode: string;
+    enforcementActive: boolean;
+    reasonCodes: readonly string[];
+    userExplanation: string;
+    permittedCapabilities?: readonly string[];
+  } | null;
+  e4Quality?: unknown;
   /** Internal context retained for tests only when explicitly requested. */
   _debugContext?: MifOpportunityDetectionContext;
   /** Full ranking run retained for persistence/tests — not a win-probability payload. */

@@ -3,6 +3,7 @@
  * Pure series path + live fetch wrapper. Read-only / analytical only.
  */
 import { randomUUID } from "node:crypto";
+import { evaluateMifHttpAnalyticalGate } from "../../engine4/enforce/mif-http-gate.js";
 import type { HfmHistoricalBar } from "../../historical-engine.js";
 import { adaptHfmHistoricalBars } from "../adapters/historical-adapter.js";
 import { MIF_PROVIDER_ID } from "../canonical/types.js";
@@ -1413,6 +1414,62 @@ export async function runMifHfmOpportunityPipelineLive(
         bars: [],
         errors: [msg],
       });
+    }
+  }
+
+  const policyGate = evaluateMifHttpAnalyticalGate({
+    symbol,
+    timeframes,
+    series: series.map((s) => ({
+      timeframe: s.timeframe,
+      bars: s.bars.map((b) => ({
+        time: b.time,
+        open: b.open,
+        high: b.high,
+        low: b.low,
+        close: b.close,
+      })),
+      freshness: s.freshness,
+    })),
+    evidenceKind: "live",
+    capability: "mif_normal",
+  });
+  if (!policyGate.outcome.allowed) {
+    const denied = runMifHfmOpportunityPipelineFromSeries({
+      requestId,
+      providerId: MIF_PROVIDER_ID,
+      providerSymbol: symbol,
+      timeframes: ["__E4_DENIED__"],
+      series: [],
+      assessmentTimestamp: input.assessmentTimestamp ?? processingTimestamp,
+    });
+    return {
+      ...denied,
+      analysisStatus: "FAILED_VALIDATION",
+      dataQualityStatus: "BLOCKED",
+      detection: null,
+      candidateCount: 0,
+      ranking: null,
+      probabilityIntelligence: null,
+      _rankingRun: null,
+      _probabilityBundles: null,
+      errors: [policyGate.outcome.userExplanation],
+      warnings: ["E4_POLICY_DENIED", ...policyGate.outcome.reasonCodes],
+      persistence: { persisted: false, runId: null, candidateIds: [], created: false },
+      e4PolicyDenied: true,
+      e4Policy: policyGate.outcome.wire,
+      e4Quality: policyGate.qualityWire,
+    };
+  }
+  if (policyGate.outcome.enforcementActive) {
+    for (let i = 0; i < series.length; i += 1) {
+      const row = series[i]!;
+      const allowed = new Set(
+        (policyGate.closedSeries.find((s) => s.timeframe === row.timeframe)?.bars ?? [])
+          .map((b) => b.time)
+          .filter((t): t is number => typeof t === "number"),
+      );
+      series[i] = { ...row, bars: row.bars.filter((b) => allowed.has(b.time)) };
     }
   }
 

@@ -33,6 +33,27 @@ export function labelMt5AgentAuth(
   return { text: "Auth unknown (terminal not confirmed)", tone: "warn" };
 }
 
+/**
+ * Quote-feed label used by the dashboard banner.
+ * Envelope freshness is the hub snapshot age. Quote rows carry their own status.
+ * A live row is a live feed. It is not analytical permission.
+ * DISCONNECTED and DATA_UNAVAILABLE stay in force so a dead transport is not painted live.
+ */
+export function resolveDisplayedQuoteFeed(input: {
+  envelopeFreshness: HfmFreshness;
+  quoteStatuses: readonly (string | null | undefined)[];
+}): HfmFreshness {
+  const envelope = input.envelopeFreshness;
+  if (envelope === "DISCONNECTED" || envelope === "DATA_UNAVAILABLE") return envelope;
+  const statuses = input.quoteStatuses
+    .map((s) => String(s || "").trim().toUpperCase())
+    .filter(Boolean);
+  if (statuses.some((s) => s === "LIVE")) return "LIVE";
+  if (statuses.some((s) => s === "STALE" || s === "DELAYED")) return "STALE";
+  if (statuses.length > 0 && statuses.every((s) => s === "MARKET_CLOSED")) return "MARKET_CLOSED";
+  return envelope;
+}
+
 export function labelQuoteFeed(freshness: HfmFreshness | null | undefined): HfmStatusLabel {
   switch (freshness) {
     case "LIVE":

@@ -14,6 +14,7 @@ import {
   labelMarketDataReadiness,
   labelMt5AgentAuth,
   labelQuoteFeed,
+  resolveDisplayedQuoteFeed,
   labelTerminalProcess,
   statusToneClass,
 } from "../hfm-status-display";
@@ -225,23 +226,31 @@ export function HfmOrdersPositions({ account }: { account: HfmAccountState | nul
   );
 }
 
+function displayedQuoteFeed(state: HfmRealtimeState): HfmFreshness {
+  return resolveDisplayedQuoteFeed({
+    envelopeFreshness: state.freshness,
+    quoteStatuses: Object.values(state.quotes).map((q) => q.status || q.freshness),
+  });
+}
+
 export function HfmSystemHealth({ state }: { state: HfmRealtimeState }) {
   const sseOk = state.sseStatus === "connected";
   const term = labelTerminalProcess(state.terminalRunning);
   const auth = labelMt5AgentAuth(state.authenticated, state.terminalRunning);
-  const quote = labelQuoteFeed(state.freshness);
+  const quoteFeed = displayedQuoteFeed(state);
+  const quote = labelQuoteFeed(quoteFeed);
   const candleCount = Object.values(state.candles).reduce((n, tfs) => {
     if (!tfs) return n;
     return n + Object.values(tfs).reduce((m, bars) => m + (Array.isArray(bars) ? bars.length : 0), 0);
   }, 0);
   const candle = {
-    text: candleCount > 0 ? `Realtime cache (${candleCount} bars)` : labelCandleFeed({ candleBarCount: 0, quoteFeed: state.freshness }).text,
-    tone: candleCount > 0 ? "ok" as const : labelCandleFeed({ candleBarCount: 0, quoteFeed: state.freshness }).tone,
+    text: candleCount > 0 ? `Realtime cache (${candleCount} bars)` : labelCandleFeed({ candleBarCount: 0, quoteFeed }).text,
+    tone: candleCount > 0 ? "ok" as const : labelCandleFeed({ candleBarCount: 0, quoteFeed }).tone,
   };
   const ready = labelMarketDataReadiness({
     sseStatus: state.sseStatus,
     connectionState: state.connectionState,
-    freshness: state.freshness,
+    freshness: quoteFeed,
   });
   return (
     <section className="hfm-card" aria-label="System health">
@@ -307,7 +316,8 @@ export function HfmDataStatusBar({ state }: { state: HfmRealtimeState }) {
         mutatesBroker: <strong>{String(state.mutatesBroker)}</strong>
       </span>
       <span>
-        Feed: <strong>{freshnessLabel(state.freshness)}</strong> · age {formatAge(state.ageSec, state.lastEventAt)} ·
+        Feed: <strong>{freshnessLabel(displayedQuoteFeed(state))}</strong> · age {formatAge(state.ageSec, state.lastEventAt)} ·
+        <span> Quote feed is not an analysis approval.</span>
         seq {state.lastSeq ?? "—"}
       </span>
       <span>

@@ -7,6 +7,7 @@ import {
   fetchHfmDeepTechnicalIntelligence,
   fetchHfmDeepTechnicalIntelligenceCapability,
 } from "../api";
+import { analyticalPanelFromResponse } from "./panel-policy";
 
 function fmt(v: unknown): string {
   if (v == null) return "—";
@@ -36,11 +37,13 @@ export function HfmDeepTechnicalIntelligencePanel(props: {
         }),
       ]);
       setCapability(cap);
-      if (body.ok === false && body.httpStatus && Number(body.httpStatus) >= 400) {
-        setError(
-          String((body.error as { message?: string } | undefined)?.message || "deep_technical_unavailable"),
-        );
+      const view = analyticalPanelFromResponse(body);
+      if (!view.showAssessment) {
+        setAssessment(null);
+        setError(view.message);
+        return;
       }
+      setError(null);
       setAssessment((body.assessment as Record<string, unknown>) ?? null);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));

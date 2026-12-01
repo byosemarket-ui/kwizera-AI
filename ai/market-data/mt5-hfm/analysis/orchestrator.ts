@@ -34,6 +34,7 @@ import type {
 import { HFM_REASONING_REQUIRED_TFS } from "./reasoning/constants.js";
 import { runChartsIntelligenceE4Shadow } from "../engine4/shadow/charts-intelligence.js";
 import { runChartsIntelligenceOrchestration } from "../mif/orchestration/charts-bridge.js";
+import { evaluateOpenAiReasoningGate } from "./reasoning/e4-openai-gate.js";
 
 export interface PrepareHfmAnalysisContextInput {
   symbol: string;
@@ -206,6 +207,29 @@ export async function prepareHfmAnalysisContext(
     // OpenAI still requires H1/M30/M15/M5 images; H4 is supplemental intelligence only.
     const requiredImagesOk = HFM_REASONING_REQUIRED_TFS.every((tf) => Boolean(chartImages[tf]));
     const aiReady = dataQuality.approvedForAiReasoning && requiredImagesOk;
+    if (snapshot) {
+      try {
+        const e4OpenAi = evaluateOpenAiReasoningGate({
+          snapshot,
+          ok: aiReady,
+          state: "COMPLETED",
+          job,
+          chartImages,
+          timings,
+          diagnostics: [],
+          placesOrders: false,
+          mutatesBroker: false,
+          acceptsForExecution: false,
+        });
+        diagnostics.push(
+          `e4openai:phase2=${e4OpenAi.phase2Approved}:decision=${e4OpenAi.outcome.decision}:allowed=${e4OpenAi.allowed}:active=${e4OpenAi.outcome.enforcementActive}:reasons=${e4OpenAi.outcome.reasonCodes.join("|")}`,
+        );
+      } catch (err) {
+        diagnostics.push(
+          `e4openai:ERROR:${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
     const failedHard = dataQuality.status === "INVALID" || dataQuality.status === "INCOMPLETE";
     state = failedHard ? "FAILED" : aiReady ? "COMPLETED" : "DEGRADED";
     job = finalizeJob(job, failedHard ? "FAILED" : aiReady ? "COMPLETED" : "DEGRADED");

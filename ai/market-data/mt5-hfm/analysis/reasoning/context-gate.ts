@@ -13,6 +13,7 @@ import {
   HFM_REASONING_MAX_CONTEXT_AGE_HOURS,
   HFM_REASONING_REQUIRED_TFS,
 } from "./constants.js";
+import { evaluateOpenAiReasoningGate } from "./e4-openai-gate.js";
 import type { HfmReasoningErrorCode, HfmReasoningImageRef } from "./types.js";
 
 export interface HfmReasoningPreparedEvidence {
@@ -62,6 +63,14 @@ export async function loadAndValidateHfmReasoningContext(
       ok: false,
       code: "AI_NOT_APPROVED",
       message: `Context quality ${snap.dataQuality?.status ?? "unknown"} is not approved for AI reasoning`,
+    };
+  }
+  const e4 = evaluateOpenAiReasoningGate(context);
+  if (!e4.allowed) {
+    return {
+      ok: false,
+      code: "AI_NOT_APPROVED",
+      message: `Engine 4E denied OpenAI reasoning (${e4.outcome.decision}): ${e4.outcome.reasonCodes.join(",")}. ${e4.outcome.userExplanation}`,
     };
   }
   if (snap.synchronization.status === "INVALID" || snap.synchronization.status === "INCOMPLETE") {

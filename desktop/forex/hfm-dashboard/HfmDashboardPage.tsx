@@ -33,6 +33,7 @@ import {
   labelMarketDataReadiness,
   labelMt5AgentAuth,
   labelQuoteFeed,
+  resolveDisplayedQuoteFeed,
   labelTerminalProcess,
   statusToneClass,
 } from "./hfm-status-display";
@@ -150,15 +151,19 @@ export function HfmDashboardPage({
   // R2-UI-1: terminal ≠ auth ≠ quote ≠ candle ≠ market-data readiness.
   const termLbl = labelTerminalProcess(state.terminalRunning);
   const authLbl = labelMt5AgentAuth(state.authenticated, state.terminalRunning);
-  const quoteLbl = labelQuoteFeed(state.freshness);
+  const quoteFeedFreshness = resolveDisplayedQuoteFeed({
+    envelopeFreshness: state.freshness,
+    quoteStatuses: Object.values(state.quotes).map((q) => q.status || q.freshness),
+  });
+  const quoteLbl = labelQuoteFeed(quoteFeedFreshness);
   const candleLbl = labelCandleFeed({
     candleBarCount: bars.length,
-    quoteFeed: state.freshness,
+    quoteFeed: quoteFeedFreshness,
   });
   const readyLbl = labelMarketDataReadiness({
     sseStatus: state.sseStatus,
     connectionState: state.connectionState,
-    freshness: state.freshness,
+    freshness: quoteFeedFreshness,
   });
   const sideTerm = <span className={statusToneClass(termLbl.tone)}>{termLbl.text}</span>;
   const sideAgent = <span className={statusToneClass(authLbl.tone)}>{authLbl.text}</span>;
@@ -301,7 +306,7 @@ export function HfmDashboardPage({
                   </div>
                 </div>
                 <div className="hfm-topbar-right">
-                  <HfmFreshnessBadge freshness={state.freshness} />
+                  <HfmFreshnessBadge freshness={quoteFeedFreshness} />
                   <span className="hfm-clock">{clock}</span>
                 </div>
               </header>
@@ -338,7 +343,7 @@ export function HfmDashboardPage({
                   </div>
                 </div>
                 <div className="hfm-topbar-right">
-                  <HfmFreshnessBadge freshness={state.freshness} />
+                  <HfmFreshnessBadge freshness={quoteFeedFreshness} />
                   <span className="hfm-clock">{clock}</span>
                   {(state.sseStatus === "reconnecting" || state.sseStatus === "error") && (
                     <button type="button" className="hfm-menu-toggle" onClick={() => restartHfmRealtimeStore()}>
@@ -364,7 +369,7 @@ export function HfmDashboardPage({
                     symbol={symbol}
                     timeframe={timeframe}
                     bars={bars}
-                    freshness={state.freshness}
+                    freshness={quoteFeedFreshness}
                     digits={quoteDigits}
                     historyCount={dashboardCandles.historyCount}
                     historyLoading={dashboardCandles.historyLoading}

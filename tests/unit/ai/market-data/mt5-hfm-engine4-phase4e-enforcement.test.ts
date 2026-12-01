@@ -299,7 +299,9 @@ describe("Engine 4E requireE4Capability — policy matrix", () => {
     });
     expect(err.allowed).toBe(false);
     expect(err.reasonCodes).toContain("E4_POLICY_EVAL_FAILED");
-    expect(err.enforcementActive).toBe(false);
+    expect(err.enforcementMode).toBe("ENFORCEMENT_ENABLED");
+    expect(err.enforcementActive).toBe(true);
+    expect(err.wire.enforcementActive).toBe(true);
   });
 
   it("quote version mismatch fails closed when ON", () => {

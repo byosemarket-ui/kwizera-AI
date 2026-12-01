@@ -99,6 +99,9 @@ export function requireE4Capability(
     extras?: { shadowCompare?: E4ShadowEnforceCompare | null; mifConflictApplied?: boolean },
   ): E4EnforceOutcome => {
     const allowed = mode === "ENFORCEMENT_DISABLED";
+    // Active means the flag is enabled. A refusal is `allowed: false`, not "enforcement off".
+    // ERROR and DISABLED stay inactive so the three modes remain distinguishable.
+    const reportedActive = mode === "ENFORCEMENT_ENABLED";
     return {
       ok: false,
       allowed,
@@ -111,10 +114,10 @@ export function requireE4Capability(
         userExplanation,
         consumer,
         enforcementMode: mode,
-        enforcementActive: false,
+        enforcementActive: reportedActive,
       }),
       enforcementMode: mode,
-      enforcementActive: false,
+      enforcementActive: reportedActive,
       reasonCodes,
       userExplanation,
       errors,
@@ -271,25 +274,29 @@ export function requireE4Capability(
     }
   }
 
-  // Forming candle: never authorize closed-candle confirmation claims.
-  // Live observation / diagnostic orchestration may continue under other capabilities.
-  const formingConfirmedCaps = new Set([
+  // Claims that require closed-candle evidence. Display capabilities are not in this set.
+  // There is no separate restricted executor for these, so a forming or unknown tip refuses them.
+  const closedEvidenceCaps = new Set([
     "new_confirmed_analysis",
     "new_scenario_generation",
     "new_order_decision",
+    "new_orchestration",
+    "mif_normal",
+    "charts_intelligence_normal",
+    "openai_analysis",
   ]);
   let formingDeniesCapability = false;
-  if (input.candleFormation === "forming" && formingConfirmedCaps.has(capability)) {
+  if (input.candleFormation === "forming" && closedEvidenceCaps.has(capability)) {
     if (decision === "NORMAL") decision = "RESTRICTED";
     reasonCodes = [...reasonCodes, "E4_FORMING_CANDLE_NOT_CLOSED_CONFIRMATION"];
-    userExplanation = `${userExplanation}; forming candle cannot confirm closed claims`;
+    userExplanation = `${userExplanation}; forming candle cannot authorize closed-candle claims`;
     formingDeniesCapability = true;
   }
-  if (input.candleFormation === "unknown" && formingConfirmedCaps.has(capability)) {
+  if (input.candleFormation === "unknown" && closedEvidenceCaps.has(capability)) {
     if (enforcementActive) {
-      decision = "BLOCKED";
+      if (decision === "NORMAL") decision = "BLOCKED";
       reasonCodes = [...reasonCodes, "E4_CANDLE_FORMATION_UNKNOWN"];
-      userExplanation = "Unknown candle formation — fail-closed for confirmed claims";
+      userExplanation = `${userExplanation}; unknown candle formation — fail-closed for closed-candle claims`;
       formingDeniesCapability = true;
     }
   }

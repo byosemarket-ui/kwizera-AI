@@ -97,6 +97,13 @@ import {
 } from "../../ai/market-data/mt5-hfm/engine4/propagation/index.js";
 import { fetchHfmHistoricalCandles } from "../../ai/market-data/mt5-hfm/historical-engine.js";
 import {
+  evaluateMifHttpAnalyticalGate,
+  evaluateStoredMifClaimGate,
+  mifAnalyticalRefusalBody,
+  type MifHttpAnalyticalGate,
+  type MifHttpBarEvidence,
+} from "../../ai/market-data/mt5-hfm/engine4/enforce/mif-http-gate.js";
+import {
   buildFundamentalsStatusPublic,
   buildHfmFundamentalsPackageForSnapshot,
   economicCalendarGateAvailability,
@@ -337,6 +344,90 @@ async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknow
   }
 }
 
+function sendMifPolicyRefusal(
+  res: ServerResponse,
+  sendJson: SendJson,
+  gate: MifHttpAnalyticalGate,
+): void {
+  sendJson(res, 422, mifAnalyticalRefusalBody(gate));
+}
+
+function historicalBarsAsEvidence(
+  bars: ReadonlyArray<{
+    time?: number | null;
+    open?: number | null;
+    high?: number | null;
+    low?: number | null;
+    close?: number | null;
+  }>,
+): MifHttpBarEvidence[] {
+  return bars.map((b) => ({
+    time: b.time,
+    open: b.open,
+    high: b.high,
+    low: b.low,
+    close: b.close,
+  }));
+}
+
+function refuseClaim(
+  res: ServerResponse,
+  sendJson: SendJson,
+  gate: MifHttpAnalyticalGate,
+): boolean {
+  if (gate.outcome.allowed) return false;
+  sendMifPolicyRefusal(res, sendJson, gate);
+  return true;
+}
+
+/** Judge the historical dataset the handler is about to analyze. Missing evidence fails closed. */
+async function refuseHistoricalDataset(
+  res: ServerResponse,
+  sendJson: SendJson,
+  datasetId: string,
+  version?: number,
+): Promise<boolean> {
+  const research = getMifHistoricalResearchStorage();
+  const manifest = await research.getDatasetManifest(datasetId, version);
+  if (!manifest) {
+    return refuseClaim(
+      res,
+      sendJson,
+      evaluateStoredMifClaimGate({
+        symbol: "",
+        dataQualityStatus: null,
+        candleFormation: "unknown",
+      }),
+    );
+  }
+  const loaded = await research.getDatasetBars(manifest.datasetId, manifest.version);
+  return refuseClaim(
+    res,
+    sendJson,
+    evaluateMifHttpAnalyticalGate({
+      symbol: manifest.instrument,
+      timeframes: [manifest.timeframe],
+      series: [
+        {
+          timeframe: manifest.timeframe,
+          bars: historicalBarsAsEvidence(loaded?.bars ?? []),
+        },
+      ],
+      evidenceKind: "historical",
+    }),
+  );
+}
+
+function closedTimesFor(gate: MifHttpAnalyticalGate, timeframe: string): Set<number> | null {
+  if (!gate.outcome.enforcementActive) return null;
+  const row = gate.closedSeries.find((s) => s.timeframe === timeframe.toUpperCase());
+  return new Set(
+    (row?.bars ?? [])
+      .map((b) => b.time)
+      .filter((t): t is number => typeof t === "number" && Number.isFinite(t)),
+  );
+}
+
 function publicResultPayload(result: Awaited<ReturnType<typeof runMifHfmOpportunityPipelineLive>>) {
   // Strip debug context if present; never expose internal secrets.
   const { _debugContext: _drop, ...safe } = result as typeof result & { _debugContext?: unknown };
@@ -385,7 +476,17 @@ function publicResultPayload(result: Awaited<ReturnType<typeof runMifHfmOpportun
     analyticalOnly: true,
     notExecutable: true,
   };
-  return mergeE4QualityAttachment(base, e4Attach);
+  const merged = mergeE4QualityAttachment(base, e4Attach);
+  // The live gate already judged the candles this run consumed. Do not replace
+  // that decision with the later assessment attachment.
+  if (result.e4Policy) {
+    return {
+      ...merged,
+      e4Policy: result.e4Policy,
+      e4Quality: result.e4Quality ?? merged.e4Quality ?? null,
+    };
+  }
+  return merged;
 }
 
 export async function handleMt5HfmMifApi(
@@ -499,7 +600,20 @@ export async function handleMt5HfmMifApi(
         refresh,
       });
 
-      const payload = publicResultPayload(result);
+      const payload = {
+        ...publicResultPayload(result),
+        ...(result.e4PolicyDenied
+          ? {
+              ok: false,
+              error: {
+                code: "E4_POLICY_DENIED",
+                message: result.e4Policy?.userExplanation ?? "Engine 4E denied new MIF work",
+              },
+              analyticalComputation: "skipped",
+              persisted: false,
+            }
+          : {}),
+      };
       assertNoSecretsInMt5HfmPayload(payload);
 
       console.info(
@@ -518,7 +632,9 @@ export async function handleMt5HfmMifApi(
       );
 
       const httpStatus =
-        result.analysisStatus === "FAILED_VALIDATION"
+        result.e4PolicyDenied
+          ? 422
+          : result.analysisStatus === "FAILED_VALIDATION"
           ? 400
           : result.analysisStatus === "FAILED_PROVIDER"
             || result.analysisStatus === "FAILED_UPSTREAM_DATA"
@@ -722,6 +838,22 @@ export async function handleMt5HfmMifApi(
     const candles = Array.isArray(body.closedCandles)
       ? (body.closedCandles as MifCanonicalCandle[])
       : [];
+    const observeSymbol = String(body.symbol || body.providerSymbol || body.instrument || "").trim();
+    const observeTf = String(body.timeframe || "M15");
+    const observeGate = observeSymbol
+      ? evaluateMifHttpAnalyticalGate({
+          symbol: observeSymbol,
+          timeframes: [observeTf],
+          series: [{ timeframe: observeTf, bars: historicalBarsAsEvidence(candles) }],
+          evidenceKind: "historical",
+          mifNativeStatus: typeof body.dataQualityStatus === "string" ? body.dataQualityStatus : null,
+        })
+      : evaluateStoredMifClaimGate({
+          symbol: "",
+          dataQualityStatus: null,
+          candleFormation: "unknown",
+        });
+    if (refuseClaim(res, sendJson, observeGate)) return true;
     const result = await observeCandidateAgainstCandles({
       candidateId: decodeURIComponent(observeMatch[1]!),
       closedCandles: candles,
@@ -859,6 +991,30 @@ export async function handleMt5HfmMifApi(
         mutatesBroker: false,
         acceptsForExecution: false,
       });
+      return true;
+    }
+    const replayGate = evaluateMifHttpAnalyticalGate({
+      symbol,
+      timeframes: series.map((s) => String((s as { timeframe?: string }).timeframe || "")),
+      series: series.map((s) => {
+        const row = s as { timeframe?: string; bars?: Array<{ time: number; open: number; high: number; low: number; close: number; isCurrent?: boolean }> };
+        return {
+          timeframe: String(row.timeframe || ""),
+          bars: (row.bars ?? []).map((b) => ({
+            time: b.time,
+            open: b.open,
+            high: b.high,
+            low: b.low,
+            close: b.close,
+            isCurrent: b.isCurrent === true,
+          })),
+        };
+      }),
+      evidenceKind: "historical",
+      capability: "mif_normal",
+    });
+    if (!replayGate.outcome.allowed) {
+      sendMifPolicyRefusal(res, sendJson, replayGate);
       return true;
     }
     const run = runMifHistoricalReplay({
@@ -1238,6 +1394,11 @@ export async function handleMt5HfmMifApi(
       });
       return true;
     }
+    if (
+      await refuseHistoricalDataset(res, sendJson, manifest.datasetId, manifest.version)
+    ) {
+      return true;
+    }
     const built = buildAnalogueReferenceState({
       manifest,
       bars: page.bars,
@@ -1330,6 +1491,9 @@ export async function handleMt5HfmMifApi(
         mutatesBroker: false,
         acceptsForExecution: false,
       });
+      return true;
+    }
+    if (await refuseHistoricalDataset(res, sendJson, manifest.datasetId, manifest.version)) {
       return true;
     }
     const built = buildAnalogueReferenceState({
@@ -1605,6 +1769,23 @@ export async function handleMt5HfmMifApi(
       });
       return true;
     }
+    if (
+      refuseClaim(
+        res,
+        sendJson,
+        evaluateStoredMifClaimGate({
+          symbol: snapshot.instrument,
+          dataQualityStatus:
+            typeof body.dataQualityStatus === "string" ? body.dataQualityStatus : null,
+          candleFormation:
+            body.candleFormation === "forming" || body.candleFormation === "closed"
+              ? body.candleFormation
+              : "unknown",
+        }),
+      )
+    ) {
+      return true;
+    }
     const persisted = await getMifPredictionOutcomeStorage().persistSnapshot(snapshot);
     if (!persisted.ok) {
       sendJson(res, 409, {
@@ -1686,6 +1867,16 @@ export async function handleMt5HfmMifApi(
     const horizons = Array.isArray(body.horizons)
       ? body.horizons.map((x) => Number(x)).filter((n) => Number.isFinite(n) && n > 0)
       : undefined;
+    if (
+      await refuseHistoricalDataset(
+        res,
+        sendJson,
+        datasetId,
+        body.version != null ? Number(body.version) : undefined,
+      )
+    ) {
+      return true;
+    }
     const result = await evaluatePredictionAgainstHistoricalArchive({
       snapshot,
       researchStorage: getMifHistoricalResearchStorage(),
@@ -1774,6 +1965,39 @@ export async function handleMt5HfmMifApi(
             : null,
       });
     }
+    const liveSymbol = String(
+      (snapshot && "instrument" in snapshot ? snapshot.instrument : null)
+      || body.instrument
+      || body.providerSymbol
+      || "",
+    );
+    const liveTf = String(
+      (snapshot && "timeframe" in snapshot ? snapshot.timeframe : null) || body.timeframe || "M15",
+    );
+    const liveGate = evaluateMifHttpAnalyticalGate({
+      symbol: liveSymbol,
+      timeframes: [liveTf],
+      series: [
+        {
+          timeframe: liveTf,
+          bars: bars.map((b) => {
+            const row = b as Record<string, unknown>;
+            return {
+              time: Number(row.time),
+              open: Number(row.open),
+              high: Number(row.high),
+              low: Number(row.low),
+              close: Number(row.close),
+              closed: row.isClosed === false ? false : null,
+              candleState: typeof row.candleState === "string" ? row.candleState : null,
+            };
+          }),
+        },
+      ],
+      evidenceKind: "live",
+      mifNativeStatus: typeof body.dataQualityStatus === "string" ? body.dataQualityStatus : null,
+    });
+    if (refuseClaim(res, sendJson, liveGate)) return true;
     const result = await evaluatePredictionAgainstLiveCopyRates({
       snapshot,
       bars: bars.map((b) => {
@@ -1956,6 +2180,16 @@ export async function handleMt5HfmMifApi(
     const horizons = Array.isArray(body.horizons)
       ? body.horizons.map((x) => Number(x)).filter((n) => Number.isFinite(n) && n > 0)
       : undefined;
+    if (
+      await refuseHistoricalDataset(
+        res,
+        sendJson,
+        datasetId,
+        body.datasetVersion != null ? Number(body.datasetVersion) : undefined,
+      )
+    ) {
+      return true;
+    }
     const result = await evaluateChartsPredictionHistorical({
       researchStorage: getMifHistoricalResearchStorage(),
       predictionStorage: getMifPredictionOutcomeStorage(),
@@ -2211,6 +2445,30 @@ export async function handleMt5HfmMifApi(
       body.mode === "SINGLE_WINDOW" || body.mode === "WALK_FORWARD"
         ? body.mode
         : "WALK_FORWARD";
+    const research = getMifHistoricalResearchStorage();
+    const manifest = await research.getDatasetManifest(
+      datasetId,
+      body.version != null ? Number(body.version) : undefined,
+    );
+    if (manifest) {
+      const loaded = await research.getDatasetBars(datasetId, manifest.version);
+      const backtestGate = evaluateMifHttpAnalyticalGate({
+        symbol: manifest.instrument,
+        timeframes: [manifest.timeframe],
+        series: [
+          {
+            timeframe: manifest.timeframe,
+            bars: historicalBarsAsEvidence(loaded?.bars ?? []),
+          },
+        ],
+        evidenceKind: "historical",
+        capability: "mif_normal",
+      });
+      if (!backtestGate.outcome.allowed) {
+        sendMifPolicyRefusal(res, sendJson, backtestGate);
+        return true;
+      }
+    }
     const result = await runMifBacktest({
       researchStorage: getMifHistoricalResearchStorage(),
       backtestStorage: getMifBacktestStorage(),
@@ -2425,6 +2683,16 @@ export async function handleMt5HfmMifApi(
       body.supersedesFreezeId != null && String(body.supersedesFreezeId).trim()
         ? String(body.supersedesFreezeId).trim()
         : null;
+    const freezeGate = evaluateStoredMifClaimGate({
+      symbol: String((assessment as { providerSymbol?: string }).providerSymbol || ""),
+      dataQualityStatus: (assessment as { dataQualityStatus?: string | null }).dataQualityStatus ?? null,
+      candleFormation: "unknown",
+      capability: "mif_normal",
+    });
+    if (!freezeGate.outcome.allowed) {
+      sendMifPolicyRefusal(res, sendJson, freezeGate);
+      return true;
+    }
     let built;
     if (supersedesFreezeId) {
       const prior = await getMifProbabilityFreezeStorage().getFreeze(supersedesFreezeId);
@@ -2577,6 +2845,16 @@ export async function handleMt5HfmMifApi(
       return true;
     }
     const tips = await bt.getTips(backtestRunId);
+    if (
+      await refuseHistoricalDataset(
+        res,
+        sendJson,
+        manifest.dataset.datasetId,
+        manifest.dataset.version,
+      )
+    ) {
+      return true;
+    }
     const freezes = await getMifProbabilityFreezeStorage().listFreezes({ limit: 100 });
     const outcomes = await getMifPredictionOutcomeStorage().listOutcomes({ limit: 100 });
     const result = runWalkForwardCalibration({
@@ -2831,6 +3109,16 @@ export async function handleMt5HfmMifApi(
           return true;
         }
       }
+      const rankingGate = evaluateStoredMifClaimGate({
+        symbol: run.providerSymbol,
+        dataQualityStatus: snap.dataQualityStatus,
+        candleFormation: "unknown",
+        capability: "mif_normal",
+      });
+      if (!rankingGate.outcome.allowed) {
+        sendMifPolicyRefusal(res, sendJson, rankingGate);
+        return true;
+      }
       const ranking = rankOpportunityCandidates({
         candidates,
         evidence,
@@ -2877,10 +3165,24 @@ export async function handleMt5HfmMifApi(
       });
       return true;
     }
+    const injectedFormation =
+      body.candleFormation === "closed" || body.candleFormation === "forming" || body.candleFormation === "unknown"
+        ? body.candleFormation
+        : "unknown";
+    const injectedGate = evaluateStoredMifClaimGate({
+      symbol: typeof body.symbol === "string" ? body.symbol : candidates[0]?.providerSymbol ?? "",
+      dataQualityStatus: typeof body.dataQualityStatus === "string" ? body.dataQualityStatus : null,
+      candleFormation: injectedFormation,
+      capability: "mif_normal",
+    });
+    if (!injectedGate.outcome.allowed) {
+      sendMifPolicyRefusal(res, sendJson, injectedGate);
+      return true;
+    }
     const ranking = rankOpportunityCandidates({
       candidates,
       evidence,
-      dataQualityStatus: String(body.dataQualityStatus || "VALID"),
+      dataQualityStatus: String(body.dataQualityStatus),
       mtfRelation: typeof body.mtfRelation === "string" ? body.mtfRelation : null,
       providerSymbol: typeof body.symbol === "string" ? body.symbol : null,
       primaryTimeframe: typeof body.primaryTimeframe === "string" ? body.primaryTimeframe : null,
@@ -2975,6 +3277,16 @@ export async function handleMt5HfmMifApi(
         mutatesBroker: false,
         acceptsForExecution: false,
       });
+      return true;
+    }
+    const evidenceGate = evaluateStoredMifClaimGate({
+      symbol: candidate.providerSymbol,
+      dataQualityStatus: candidate.dataQualityStatus,
+      candleFormation: "unknown",
+      capability: "mif_normal",
+    });
+    if (!evidenceGate.outcome.allowed) {
+      sendMifPolicyRefusal(res, sendJson, evidenceGate);
       return true;
     }
     const assessment = assessEvidenceIntelligence({
@@ -3103,6 +3415,19 @@ export async function handleMt5HfmMifApi(
     const targetEvent = (typeof body.targetEvent === "string"
       ? body.targetEvent
       : "TARGET_REACHED_BEFORE_INVALIDATION_WITHIN_HORIZON") as MifProbabilityTargetEvent;
+    const probabilityGate = evaluateStoredMifClaimGate({
+      symbol: candidate.providerSymbol,
+      dataQualityStatus: candidate.dataQualityStatus,
+      candleFormation:
+        body.candleFormation === "closed" || body.candleFormation === "forming"
+          ? body.candleFormation
+          : "unknown",
+      capability: "mif_normal",
+    });
+    if (!probabilityGate.outcome.allowed) {
+      sendMifPolicyRefusal(res, sendJson, probabilityGate);
+      return true;
+    }
     const bundle = assessProbabilityIntelligence({
       candidate,
       evidence,
@@ -3202,6 +3527,16 @@ export async function handleMt5HfmMifApi(
           resolvedAt: ev.evaluationTimestamp,
         });
       }
+    }
+    const calibrationGate = evaluateStoredMifClaimGate({
+      symbol: listed.items[0]?.providerSymbol ?? "",
+      dataQualityStatus: null,
+      candleFormation: "unknown",
+      capability: "mif_normal",
+    });
+    if (!calibrationGate.outcome.allowed) {
+      sendMifPolicyRefusal(res, sendJson, calibrationGate);
+      return true;
     }
     const run = buildCalibrationRun({
       historicalAssessments: listed.items,
@@ -3376,6 +3711,19 @@ export async function handleMt5HfmMifApi(
       }
     }
 
+    const reasoningGate = evaluateStoredMifClaimGate({
+      symbol: run.providerSymbol,
+      dataQualityStatus: run.resultSnapshot.dataQualityStatus,
+      candleFormation: "unknown",
+      capability: "openai_analysis",
+      consumer: "openai",
+      phase2Approved: false,
+      phase2Status: run.resultSnapshot.dataQualityStatus,
+    });
+    if (!reasoningGate.outcome.allowed) {
+      sendMifPolicyRefusal(res, sendJson, reasoningGate);
+      return true;
+    }
     const reasoning = await runMifAiMarketReasoning({
       result: run.resultSnapshot,
       rankingRun,
@@ -3468,6 +3816,32 @@ export async function handleMt5HfmMifApi(
         mutatesBroker: false,
         acceptsForExecution: false,
       });
+      return true;
+    }
+    const monitorTf = typeof body.timeframe === "string" && body.timeframe.trim()
+      ? body.timeframe.trim().toUpperCase()
+      : "H1";
+    const monitorHist = await fetchHfmHistoricalCandles({
+      symbol,
+      timeframe: monitorTf,
+      limit: typeof body.candleLimit === "number" ? Math.min(300, Math.max(20, body.candleLimit)) : 120,
+      refresh: false,
+    });
+    const monitorGate = evaluateMifHttpAnalyticalGate({
+      symbol,
+      timeframes: [monitorTf],
+      series: [
+        {
+          timeframe: monitorTf,
+          bars: historicalBarsAsEvidence(monitorHist.bars ?? []),
+          freshness: monitorHist.freshness,
+        },
+      ],
+      evidenceKind: "live",
+      capability: "mif_normal",
+    });
+    if (!monitorGate.outcome.allowed) {
+      sendMifPolicyRefusal(res, sendJson, monitorGate);
       return true;
     }
     const once = await runHfmLifecycleMonitorOnce({
@@ -3602,7 +3976,9 @@ export async function handleMt5HfmMifApi(
     const assessmentTimestamp = new Date().toISOString();
     const assessments = [];
     const errors: string[] = [];
-    for (const tf of timeframes.slice(0, 6)) {
+    const pressureTfs = timeframes.slice(0, 6);
+    const pressureLoaded: Array<{ tf: string; hist: Awaited<ReturnType<typeof fetchHfmHistoricalCandles>> }> = [];
+    for (const tf of pressureTfs) {
       try {
         const hist = await fetchHfmHistoricalCandles({
           symbol,
@@ -3610,6 +3986,28 @@ export async function handleMt5HfmMifApi(
           limit: candleLimit,
           refresh: body.refresh === true,
         });
+        pressureLoaded.push({ tf, hist });
+      } catch (err) {
+        errors.push(`${tf}:${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+    const pressureGate = evaluateMifHttpAnalyticalGate({
+      symbol,
+      timeframes: pressureTfs,
+      series: pressureLoaded.map(({ tf, hist }) => ({
+        timeframe: tf,
+        bars: historicalBarsAsEvidence(hist.bars ?? []),
+        freshness: hist.freshness,
+      })),
+      evidenceKind: "live",
+      capability: "mif_normal",
+    });
+    if (!pressureGate.outcome.allowed) {
+      sendMifPolicyRefusal(res, sendJson, pressureGate);
+      return true;
+    }
+    for (const { tf, hist } of pressureLoaded) {
+      try {
         if (!hist.available || !hist.bars?.length) {
           errors.push(`${tf}:no_bars`);
           continue;
@@ -3618,7 +4016,11 @@ export async function handleMt5HfmMifApi(
           errors.push(`${tf}:provider_mismatch`);
           continue;
         }
-        const adapted = adaptHfmHistoricalBars(hist.bars as never, {
+        const allowedTimes = closedTimesFor(pressureGate, tf);
+        const sourceBars = allowedTimes
+          ? hist.bars.filter((b) => allowedTimes.has(b.time))
+          : hist.bars;
+        const adapted = adaptHfmHistoricalBars(sourceBars as never, {
           symbol,
           timeframe: hist.timeframe || tf,
         });
@@ -3669,6 +4071,12 @@ export async function handleMt5HfmMifApi(
       mutatesBroker: false,
       acceptsForExecution: false,
       callsOpenAi: false,
+      e4Quality: pressureGate.qualityWire,
+      e4Policy: pressureGate.outcome.wire,
+      candleFormation: pressureGate.candleFormation,
+      formingTipExcluded: pressureGate.formingTipExcluded,
+      analyticalComputation: "executed",
+      persisted: false,
     };
     assertNoSecretsInMt5HfmPayload(payload);
     sendJson(res, assessments.length ? 200 : 422, payload);
@@ -3739,7 +4147,9 @@ export async function handleMt5HfmMifApi(
     const bundles = [];
     const mtfSources = [];
     const errors: string[] = [];
-    for (const tf of timeframes.slice(0, 6)) {
+    const technicalTfs = timeframes.slice(0, 6);
+    const technicalLoaded: Array<{ tf: string; hist: Awaited<ReturnType<typeof fetchHfmHistoricalCandles>> }> = [];
+    for (const tf of technicalTfs) {
       try {
         const hist = await fetchHfmHistoricalCandles({
           symbol,
@@ -3747,6 +4157,28 @@ export async function handleMt5HfmMifApi(
           limit: candleLimit,
           refresh: body.refresh === true,
         });
+        technicalLoaded.push({ tf, hist });
+      } catch (err) {
+        errors.push(`${tf}:${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+    const technicalGate = evaluateMifHttpAnalyticalGate({
+      symbol,
+      timeframes: technicalTfs,
+      series: technicalLoaded.map(({ tf, hist }) => ({
+        timeframe: tf,
+        bars: historicalBarsAsEvidence(hist.bars ?? []),
+        freshness: hist.freshness,
+      })),
+      evidenceKind: "live",
+      capability: "mif_normal",
+    });
+    if (!technicalGate.outcome.allowed) {
+      sendMifPolicyRefusal(res, sendJson, technicalGate);
+      return true;
+    }
+    for (const { tf, hist } of technicalLoaded) {
+      try {
         if (!hist.available || !hist.bars?.length) {
           errors.push(`${tf}:no_bars`);
           continue;
@@ -3755,7 +4187,11 @@ export async function handleMt5HfmMifApi(
           errors.push(`${tf}:provider_mismatch`);
           continue;
         }
-        const adapted = adaptHfmHistoricalBars(hist.bars as never, {
+        const allowedTimes = closedTimesFor(technicalGate, tf);
+        const sourceBars = allowedTimes
+          ? hist.bars.filter((b) => allowedTimes.has(b.time))
+          : hist.bars;
+        const adapted = adaptHfmHistoricalBars(sourceBars as never, {
           symbol,
           timeframe: hist.timeframe || tf,
         });
@@ -3876,6 +4312,12 @@ export async function handleMt5HfmMifApi(
       mutatesBroker: false,
       acceptsForExecution: false,
       callsOpenAi: false,
+      e4Quality: technicalGate.qualityWire,
+      e4Policy: technicalGate.outcome.wire,
+      candleFormation: technicalGate.candleFormation,
+      formingTipExcluded: technicalGate.formingTipExcluded,
+      analyticalComputation: "executed",
+      persisted: false,
     };
     assertNoSecretsInMt5HfmPayload(payload);
     sendJson(res, assessment ? 200 : 422, payload);
@@ -3940,6 +4382,22 @@ export async function handleMt5HfmMifApi(
         mutatesBroker: false,
         acceptsForExecution: false,
       });
+      return true;
+    }
+    if (
+      refuseClaim(
+        res,
+        sendJson,
+        evaluateStoredMifClaimGate({
+          symbol,
+          dataQualityStatus: typeof body.dataQualityStatus === "string" ? body.dataQualityStatus : null,
+          candleFormation:
+            body.candleFormation === "forming" || body.candleFormation === "closed"
+              ? body.candleFormation
+              : "unknown",
+        }),
+      )
+    ) {
       return true;
     }
     const assessmentTimestamp = new Date().toISOString();
@@ -4110,6 +4568,27 @@ export async function handleMt5HfmMifApi(
           .map((raw) => normalizeSmtEvent(raw, assessmentTimestamp))
           .filter((e): e is NonNullable<typeof e> => e != null)
       : [];
+    const strategyBars = fixtureBars.filter((b) => b && typeof b === "object") as Array<{
+      time?: number;
+      open?: number;
+      high?: number;
+      low?: number;
+      close?: number;
+    }>;
+    const strategyGate = strategyBars.length
+      ? evaluateMifHttpAnalyticalGate({
+          symbol,
+          timeframes: [timeframe],
+          series: [{ timeframe, bars: historicalBarsAsEvidence(strategyBars) }],
+          evidenceKind: "historical",
+          mifNativeStatus: typeof body.dataQualityStatus === "string" ? body.dataQualityStatus : null,
+        })
+      : evaluateStoredMifClaimGate({
+          symbol,
+          dataQualityStatus: typeof body.dataQualityStatus === "string" ? body.dataQualityStatus : null,
+          candleFormation: "unknown",
+        });
+    if (refuseClaim(res, sendJson, strategyGate)) return true;
     const assessment = assessMifStrategyResearch({
       providerSymbol: symbol,
       timeframe,
@@ -4286,6 +4765,36 @@ export async function handleMt5HfmMifApi(
             close: number;
           })
         : null;
+    const reliabilityBars = Array.isArray(body.fixtureBars) ? body.fixtureBars : [];
+    const reliabilityGate =
+      reliabilityBars.length || lastClosed
+        ? evaluateMifHttpAnalyticalGate({
+            symbol,
+            timeframes: [timeframe],
+            series: [
+              {
+                timeframe,
+                bars: historicalBarsAsEvidence([
+                  ...(reliabilityBars as Array<{
+                    time?: number;
+                    open?: number;
+                    high?: number;
+                    low?: number;
+                    close?: number;
+                  }>),
+                  ...(lastClosed ? [lastClosed] : []),
+                ]),
+              },
+            ],
+            evidenceKind: "historical",
+            mifNativeStatus: typeof body.dataQualityStatus === "string" ? body.dataQualityStatus : null,
+          })
+        : evaluateStoredMifClaimGate({
+            symbol,
+            dataQualityStatus: typeof body.dataQualityStatus === "string" ? body.dataQualityStatus : null,
+            candleFormation: "unknown",
+          });
+    if (refuseClaim(res, sendJson, reliabilityGate)) return true;
     const assessment = assessMifResearchReliability({
       providerSymbol: symbol,
       timeframe,

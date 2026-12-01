@@ -7,6 +7,7 @@ import {
   labelMarketDataReadiness,
   labelMt5AgentAuth,
   labelQuoteFeed,
+  resolveDisplayedQuoteFeed,
   labelTerminalProcess,
   statusToneClass,
 } from "../../../desktop/forex/hfm-dashboard/hfm-status-display";
@@ -148,5 +149,27 @@ describe("R2-UI-1 status labels", () => {
     expect(labelMt5AgentAuth(false, false).text).not.toMatch(/Unauthenticated/i);
     expect(statusToneClass("ok")).toBe("hfm-ok");
     expect(statusToneClass("bad")).toBe("hfm-bad");
+  });
+
+  it("shows LIVE when quote rows are live even if the hub envelope is still waiting", () => {
+    expect(resolveDisplayedQuoteFeed({
+      envelopeFreshness: "WAITING_FOR_DATA",
+      quoteStatuses: ["LIVE", "LIVE"],
+    })).toBe("LIVE");
+    expect(labelQuoteFeed("LIVE").text).toBe("LIVE");
+  });
+
+  it("keeps WAITING_FOR_DATA when no quote row has arrived", () => {
+    expect(resolveDisplayedQuoteFeed({
+      envelopeFreshness: "WAITING_FOR_DATA",
+      quoteStatuses: [],
+    })).toBe("WAITING_FOR_DATA");
+  });
+
+  it("does not paint a disconnected transport as live", () => {
+    expect(resolveDisplayedQuoteFeed({
+      envelopeFreshness: "DISCONNECTED",
+      quoteStatuses: ["LIVE"],
+    })).toBe("DISCONNECTED");
   });
 });
