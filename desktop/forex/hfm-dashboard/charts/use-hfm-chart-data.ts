@@ -14,6 +14,12 @@ import {
   reconcileFormingWithServer,
   seedFormingFromBar,
 } from "./live-forming";
+import {
+  HFM_HISTORY_PAGE_BARS,
+  canLoadOlderHistory,
+  historyWindowCapped,
+  mergeOlderBars,
+} from "../history-window";
 import type { HfmChartCandle, HfmChartDataStatus, HfmChartTimeframe } from "./types";
 
 export interface HfmChartQuoteView {
@@ -40,6 +46,7 @@ export interface HfmChartSeriesState {
   error: string | null;
   quote: HfmChartQuoteView;
   hasMore: boolean;
+  historyCapped: boolean;
   loadingMore: boolean;
   loadOlder: () => void;
   refresh: () => void;
@@ -111,8 +118,11 @@ export function useHfmChartData(symbol: string, timeframe: HfmChartTimeframe): H
   const [status, setStatus] = useState<HfmChartDataStatus>("LOADING");
   const [error, setError] = useState<string | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
-  const [startPos, setStartPos] = useState(0);
+  const [historyCapped, setHistoryCapped] = useState(false);
   const genRef = useRef(0);
+  const brokerOffsetRef = useRef(0);
+  const brokerHasMoreRef = useRef(false);
+  const loadingMoreRef = useRef(false);
   const barsRef = useRef<HfmChartCandle[]>([]);
   const formingRef = useRef<HfmChartCandle | null>(null);
   const lastTickKeyRef = useRef<string>("");
@@ -131,31 +141,44 @@ export function useHfmChartData(symbol: string, timeframe: HfmChartTimeframe): H
       const result = await fetchHfmChartsCandles({
         symbol,
         timeframe,
-        limit: 200,
+        limit: HFM_HISTORY_PAGE_BARS,
         startPos: pos,
         refresh: Boolean(opts?.refresh || pos > 0),
       });
       if (gen !== genRef.current) return;
       if (!result.available) {
+        if (opts?.append && barsRef.current.length) {
+          brokerHasMoreRef.current = false;
+          setHistoryCapped(false);
+          setHistory((h) => (h ? { ...h, hasMore: false } : h));
+          setError(result.errors[0] ?? null);
+          return;
+        }
         setHistory(result);
         barsRef.current = [];
+        brokerOffsetRef.current = 0;
+        brokerHasMoreRef.current = false;
+        setHistoryCapped(false);
         setForming(null);
         formingRef.current = null;
         setStatus(result.errors.length ? "UNAVAILABLE" : "EMPTY");
         setError(result.errors[0] ?? "No HFM historical candles for this symbol/timeframe.");
         return;
       }
-      if (opts?.append && history) {
+      if (opts?.append && barsRef.current.length) {
         const older = result.bars;
-        const mergedMap = new Map<number, HfmChartCandle>();
-        for (const b of [...older, ...barsRef.current]) mergedMap.set(b.time, b);
-        const merged = [...mergedMap.values()].sort((a, b) => a.time - b.time);
+        const merged = mergeOlderBars(barsRef.current, older);
         barsRef.current = merged;
+        brokerOffsetRef.current += older.length;
+        brokerHasMoreRef.current = result.hasMore;
+        const capped = historyWindowCapped(brokerOffsetRef.current, result.hasMore);
+        setHistoryCapped(capped);
         setHistory({
           ...result,
           bars: merged,
           count: merged.length,
           available: merged.length > 0,
+          hasMore: canLoadOlderHistory(brokerOffsetRef.current, result.hasMore),
         });
       } else {
         barsRef.current = result.bars;
@@ -177,16 +200,29 @@ export function useHfmChartData(symbol: string, timeframe: HfmChartTimeframe): H
               : seeded;
         setForming(next);
         formingRef.current = next;
+        brokerOffsetRef.current = result.bars.length;
+        brokerHasMoreRef.current = result.hasMore;
+        setHistoryCapped(historyWindowCapped(result.bars.length, result.hasMore));
+        setHistory((h) =>
+          h
+            ? {
+                ...h,
+                hasMore: canLoadOlderHistory(result.bars.length, result.hasMore),
+              }
+            : h,
+        );
       }
       setError(null);
       setStatus(mapFreshnessToStatus(result.freshness, "CONNECTED"));
-      setStartPos(pos);
     } catch (err) {
       if (gen !== genRef.current) return;
       setStatus("UNAVAILABLE");
       setError(err instanceof Error ? err.message : "HFM candle request failed");
     } finally {
-      if (gen === genRef.current) setLoadingMore(false);
+      if (gen === genRef.current) {
+        loadingMoreRef.current = false;
+        setLoadingMore(false);
+      }
     }
   };
 
@@ -195,9 +231,12 @@ export function useHfmChartData(symbol: string, timeframe: HfmChartTimeframe): H
     barsRef.current = [];
     formingRef.current = null;
     lastTickKeyRef.current = "";
+    brokerOffsetRef.current = 0;
+    brokerHasMoreRef.current = false;
+    loadingMoreRef.current = false;
     setHistory(null);
     setForming(null);
-    setStartPos(0);
+    setHistoryCapped(false);
     void setHfmChartsQuoteWatch([symbol]).catch(() => undefined);
     void load({ refresh: true });
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -317,11 +356,14 @@ export function useHfmChartData(symbol: string, timeframe: HfmChartTimeframe): H
     error,
     quote,
     hasMore: Boolean(history?.hasMore),
+    historyCapped,
     loadingMore,
     loadOlder: () => {
-      if (loadingMore || !history?.hasMore) return;
-      const nextPos = startPos + (history?.count || 200);
-      void load({ append: true, pos: nextPos, refresh: true });
+      if (loadingMoreRef.current || !canLoadOlderHistory(brokerOffsetRef.current, brokerHasMoreRef.current)) {
+        return;
+      }
+      loadingMoreRef.current = true;
+      void load({ append: true, pos: brokerOffsetRef.current, refresh: true });
     },
     refresh: () => void load({ refresh: true }),
   };

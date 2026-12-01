@@ -369,6 +369,10 @@ export function HfmDashboardPage({
                     historyCount={dashboardCandles.historyCount}
                     historyLoading={dashboardCandles.historyLoading}
                     historyError={dashboardCandles.historyError}
+                    loadingOlder={dashboardCandles.loadingOlder}
+                    hasMore={dashboardCandles.hasMore}
+                    historyCapped={dashboardCandles.historyCapped}
+                    onLoadOlder={dashboardCandles.hasMore ? dashboardCandles.loadOlder : undefined}
                     onSymbolChange={setSymbol}
                     onTimeframeChange={setTimeframe}
                   />

@@ -11,6 +11,7 @@ import type { HfmCandleBar, HfmCandleTf, HfmChartSymbol, HfmFreshness } from "..
 import { HFM_CANDLE_TFS, HFM_CHART_SYMBOLS } from "../types";
 import { freshnessLabel } from "../format";
 import { chartTimeDomainLabel, projectBarsToChartDomain } from "../charts/chart-time-domain";
+import { shiftLogicalRange } from "../history-window";
 import type { HfmChartCandle } from "../charts/types";
 
 const BG = "#0a0f1a";
@@ -28,6 +29,10 @@ export function HfmCandlestickChart(props: {
   historyCount?: number;
   historyLoading?: boolean;
   historyError?: string | null;
+  loadingOlder?: boolean;
+  hasMore?: boolean;
+  historyCapped?: boolean;
+  onLoadOlder?: () => void;
   onSymbolChange: (s: HfmChartSymbol) => void;
   onTimeframeChange: (tf: HfmCandleTf) => void;
 }) {
@@ -37,6 +42,7 @@ export function HfmCandlestickChart(props: {
   const fittedKeyRef = useRef("");
   const fingerprintRef = useRef("");
   const lastBarRef = useRef<{ time: number; open: number; high: number; low: number; close: number } | null>(null);
+  const seriesAnchorRef = useRef<{ first: number; length: number } | null>(null);
 
   const projection = useMemo(() => {
     const source: HfmChartCandle[] = props.bars.map((b) => ({
@@ -174,6 +180,9 @@ export function HfmCandlestickChart(props: {
         };
       }
     } else {
+      const previous = seriesAnchorRef.current;
+      const prepended = previous != null && bars[0]!.time < previous.first && bars.length > previous.length;
+      const logical = prepended ? chart.timeScale().getVisibleLogicalRange() : null;
       series.setData(
         bars.map((b) => ({
           time: b.time as UTCTimestamp,
@@ -183,6 +192,11 @@ export function HfmCandlestickChart(props: {
           close: b.close,
         })),
       );
+      if (prepended && logical && previous) {
+        const shifted = shiftLogicalRange(logical, previous.length, bars.length);
+        if (shifted) chart.timeScale().setVisibleLogicalRange(shifted);
+      }
+      seriesAnchorRef.current = { first: bars[0]!.time, length: bars.length };
       fingerprintRef.current = histKey;
       lastBarRef.current = {
         time: tip.time,
@@ -200,12 +214,31 @@ export function HfmCandlestickChart(props: {
     }
   }, [projection, props.timeframe, props.symbol]);
 
+  useEffect(() => {
+    const chart = chartRef.current;
+    if (!chart || !props.onLoadOlder) return;
+    const handler = () => {
+      const range = chart.timeScale().getVisibleLogicalRange();
+      if (!range) return;
+      if (range.from < 5) props.onLoadOlder?.();
+    };
+    chart.timeScale().subscribeVisibleLogicalRangeChange(handler);
+    return () => chart.timeScale().unsubscribeVisibleLogicalRangeChange(handler);
+  }, [props.onLoadOlder]);
+
+  const olderLabel = props.historyCapped
+    ? " · older history exists beyond the loaded window"
+    : props.hasMore
+      ? " · older history available"
+      : "";
+
   return (
     <section className="hfm-card hfm-chart" aria-label="Candlestick chart">
       <h2>
         {props.symbol} · {props.timeframe} · {freshnessLabel(props.freshness)} ·{" "}
         {chartTimeDomainLabel(projection.domain)}
         {props.historyLoading ? " · loading history" : ` · ${props.bars.length} candles`}
+        {props.loadingOlder ? " · loading older" : olderLabel}
         {tipClosed === false ? " · forming" : ""}
       </h2>
       <div className="hfm-chart-toolbar">

@@ -626,6 +626,9 @@ export function HfmChartsWorkspace() {
           ) : null}
           {chartProjection.bars.length ? (
             <p className="hfm-charts-time-domain" data-domain={chartProjection.domain}>
+              {series.bars.length} candles loaded
+              {series.loadingMore ? " · loading older" : series.historyCapped ? " · older history exists beyond the loaded window" : series.hasMore ? " · older history available" : ""}
+              {" · "}
               Axis domain: {chartProjection.domain === "UTC" ? "UTC" : "Broker time"}
               {chartProjection.domain === "BROKER"
                 ? " (mixed or unavailable UTC — coordinates stay broker-consistent)"

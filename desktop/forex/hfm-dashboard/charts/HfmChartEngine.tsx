@@ -32,6 +32,7 @@ import {
   lastValue,
 } from "../../chart/indicators";
 import { fibExtensionLevels, fibRetracementLevels } from "./fibonacci";
+import { shiftLogicalRange } from "../history-window";
 import type {
   HfmChartCandle,
   HfmChartTypeId,
@@ -111,6 +112,8 @@ export const HfmChartEngine = forwardRef<HfmChartEngineHandle, {
   const [draftPreview, setDraftPreview] = useState<HfmDrawing | null>(null);
   const barsFingerprintRef = useRef<string>("");
   const lastBarRef = useRef<{ time: number; open: number; high: number; low: number; close: number } | null>(null);
+  const seriesAnchorRef = useRef<{ first: number; length: number } | null>(null);
+  const restoreRangeRef = useRef<{ from: number; to: number } | null>(null);
 
   const precision = Math.min(5, Math.max(0, Math.round(props.digits)));
   const minMove = Number((10 ** -precision).toFixed(precision));
@@ -356,6 +359,9 @@ export const HfmChartEngine = forwardRef<HfmChartEngineHandle, {
       }
     }
 
+    const previous = seriesAnchorRef.current;
+    const prepended = previous != null && bars[0]!.time < previous.first && bars.length > previous.length;
+    const logical = prepended ? chart.timeScale().getVisibleLogicalRange() : null;
     if (ohlc) {
       // @ts-expect-error union
       series.setData(bars.map((b) => ({
@@ -369,6 +375,14 @@ export const HfmChartEngine = forwardRef<HfmChartEngineHandle, {
       // @ts-expect-error union
       series.setData(bars.map((b) => ({ time: b.time as UTCTimestamp, value: b.close })));
     }
+    if (prepended && logical && previous) {
+      const shifted = shiftLogicalRange(logical, previous.length, bars.length);
+      restoreRangeRef.current = shifted;
+      if (shifted) chart.timeScale().setVisibleLogicalRange(shifted);
+    } else {
+      restoreRangeRef.current = null;
+    }
+    seriesAnchorRef.current = { first: bars[0]!.time, length: bars.length };
     barsFingerprintRef.current = histKey;
     lastBarRef.current = {
       time: tip.time,
@@ -475,6 +489,9 @@ export const HfmChartEngine = forwardRef<HfmChartEngineHandle, {
         }
       }
     }
+
+    const shifted = restoreRangeRef.current;
+    if (shifted) chart.timeScale().setVisibleLogicalRange(shifted);
 
     return () => {
       for (const s of paneSeriesBag) {

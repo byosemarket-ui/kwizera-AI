@@ -7,7 +7,8 @@ import { isValidOhlcCandle } from "../../../ai/market-data/mt5-hfm/freshness";
 import { HFM_CANDLE_TFS, type HfmCandleBar, type HfmCandleMap, type HfmCandleTf } from "./types";
 
 const TF_SET = new Set<string>(HFM_CANDLE_TFS);
-const MAX_BARS = 400;
+/** SSE cache bound. Dashboard history passes a higher cap and is not trimmed to this. */
+const SSE_MAX_BARS = 400;
 
 function num(v: unknown): number | null {
   return typeof v === "number" && Number.isFinite(v) ? v : null;
@@ -43,7 +44,7 @@ export function barFromRecord(row: Record<string, unknown>): HfmCandleBar | null
   };
 }
 
-function dedupeAscending(bars: HfmCandleBar[]): HfmCandleBar[] {
+function dedupeAscending(bars: HfmCandleBar[], maxBars: number): HfmCandleBar[] {
   const sorted = [...bars].sort((a, b) => a.time - b.time);
   const out: HfmCandleBar[] = [];
   for (const bar of sorted) {
@@ -51,7 +52,7 @@ function dedupeAscending(bars: HfmCandleBar[]): HfmCandleBar[] {
     if (prev && prev.time === bar.time) out[out.length - 1] = bar;
     else out.push(bar);
   }
-  return out.length > MAX_BARS ? out.slice(out.length - MAX_BARS) : out;
+  return out.length > maxBars ? out.slice(out.length - maxBars) : out;
 }
 
 /**
@@ -62,8 +63,9 @@ function dedupeAscending(bars: HfmCandleBar[]): HfmCandleBar[] {
 export function uniteSnapshotWithLiveTip(
   existing: HfmCandleBar[] | undefined,
   incoming: HfmCandleBar[],
+  maxBars = SSE_MAX_BARS,
 ): HfmCandleBar[] {
-  const next = dedupeAscending(incoming);
+  const next = dedupeAscending(incoming, maxBars);
   if (!next.length) return existing ?? [];
   const tip = existing?.[existing.length - 1];
   if (!tip?.updatedFromLive) return next;
@@ -88,7 +90,7 @@ export function uniteSnapshotWithLiveTip(
   }
   if (tip.time > last.time) {
     const prior = { ...last, closed: true as const, updatedFromLive: false };
-    return dedupeAscending([...next.slice(0, -1), prior, tip]);
+    return dedupeAscending([...next.slice(0, -1), prior, tip], maxBars);
   }
   return next;
 }
@@ -173,7 +175,7 @@ export function applyLiveCandleBar(
   if (next.time > last.time) {
     const committed = { ...last, closed: true as const, updatedFromLive: false };
     const out = [...series.slice(0, -1), committed, next];
-    return out.length > MAX_BARS ? out.slice(out.length - MAX_BARS) : out;
+    return out.length > SSE_MAX_BARS ? out.slice(out.length - SSE_MAX_BARS) : out;
   }
   return series;
 }
