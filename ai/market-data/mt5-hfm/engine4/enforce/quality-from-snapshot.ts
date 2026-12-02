@@ -68,6 +68,11 @@ export function inferCandleFormationFromTipStates(
   const t = String(tip || "").toUpperCase();
   if (t === "FORMING") return "forming";
   if (t === "CLOSED") return "closed";
+  // Chart TF may sit outside the reasoning pack (e.g. M1 chart + H4–M5 pack).
+  // Do not force unknown when required-pack tips already carry closed/forming evidence.
+  const pack = Object.values(tipStates).map((v) => String(v || "").toUpperCase());
+  if (pack.includes("CLOSED")) return "closed";
+  if (pack.includes("FORMING")) return "forming";
   if (t === "MISSING" || t === "STALE" || !t) return "unknown";
   return "unknown";
 }

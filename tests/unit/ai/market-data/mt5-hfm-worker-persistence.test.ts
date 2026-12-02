@@ -98,6 +98,22 @@ describe("MIF OD worker persistence", () => {
     expect(enabled.recoveryStatus).toBe("WAITING_DEPENDENCIES");
     healthy = true;
   });
+
+  it("bootstrap restore arms a recovery first-tick without duplicating enable", async () => {
+    await enableMifOdWorker({ symbol: "XAUUSD", intervalMs: 300_000 });
+    __resetMifOdWorkerForTests();
+    __setMifOdWorkerStorageRootForTests(tmp);
+    __setMifOdWorkerDepsForTests({
+      dependenciesHealthy: async () => ({ ok: true, reason: null }),
+    });
+    const restored = await bootstrapMifOdWorker({ storageRoot: tmp });
+    expect(restored.enabled).toBe(true);
+    expect(restored.recoveryStatus).toBe("RESTORED");
+    // Second enable while already restored must stay single-instance (idempotent).
+    const again = await enableMifOdWorker({ symbol: "XAUUSD", intervalMs: 300_000 });
+    expect(again.enabled).toBe(true);
+    expect(getMifOdWorkerStatus().enabled).toBe(true);
+  });
 });
 
 describe("HFM lifecycle monitor persistence", () => {

@@ -66,7 +66,36 @@ function watchEmptyRootRecovery(): void {
   }, EMPTY_ROOT_WATCH_MS);
 }
 
+function isViteCssPreloadFailure(err: unknown): boolean {
+  const message = err instanceof Error ? err.message : String(err ?? "");
+  return /unable to preload css/i.test(message);
+}
+
+/**
+ * Vite marks dynamic CSS with crossOrigin="" and rejects the lazy import when
+ * the stylesheet link fires `error` (common under cache/CORS races even when
+ * the asset itself is 200). Cancel the throw so the module can still mount;
+ * styles often apply on the subsequent link insert or hard reload.
+ */
+function installVitePreloadErrorGuard(): void {
+  window.addEventListener("vite:preloadError", ((event: Event) => {
+    const payload = (event as Event & { payload?: unknown }).payload;
+    if (!isViteCssPreloadFailure(payload)) {
+      const message = payload instanceof Error ? payload.message : String(payload ?? "vite-preload");
+      if (isChunkLoadFailure(message)) {
+        event.preventDefault();
+        tryControlledChunkReload(message);
+      }
+      return;
+    }
+    event.preventDefault();
+    console.warn("[KWIZERA] Soft-continuing after Vite CSS preload race:", payload);
+  }) as EventListener);
+}
+
 export function installBootstrapRecovery(): void {
+  installVitePreloadErrorGuard();
+
   window.addEventListener("error", (event) => {
     const message = event.message || String(event.error ?? "");
     if (isChunkLoadFailure(message)) {
@@ -77,6 +106,11 @@ export function installBootstrapRecovery(): void {
   window.addEventListener("unhandledrejection", (event) => {
     const reason = event.reason;
     const message = reason instanceof Error ? reason.message : String(reason ?? "");
+    if (isViteCssPreloadFailure(reason) || isViteCssPreloadFailure(message)) {
+      event.preventDefault();
+      console.warn("[KWIZERA] Soft-continuing after Vite CSS preload rejection:", reason);
+      return;
+    }
     if (isChunkLoadFailure(message)) {
       tryControlledChunkReload(message);
     } else {

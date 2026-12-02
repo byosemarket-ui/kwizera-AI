@@ -18,7 +18,9 @@ function tipStatesFromContext(context: HfmAnalysisContextResult): Record<string,
   const snap = context.snapshot;
   const tips: Record<string, string> = {};
   if (!snap) return tips;
-  for (const tf of HFM_REASONING_REQUIRED_TFS) {
+  const chartTf = String(snap.chartTimeframeAtStart || "").trim().toUpperCase();
+  const pack = new Set<string>([...HFM_REASONING_REQUIRED_TFS, ...(chartTf ? [chartTf] : [])]);
+  for (const tf of pack) {
     const ds = snap.timeframes?.[tf];
     if (!ds) {
       tips[tf] = "MISSING";

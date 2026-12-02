@@ -316,6 +316,12 @@ async function serveStatic(
     const headers: Record<string, string> = {
       "Content-Type": type,
     };
+    // Vite dynamic CSS preload uses crossOrigin=""; without ACAO the browser
+    // can fire link.onerror even when the asset body is reachable same-origin.
+    if (/\.(js|mjs|css|map|woff2?|ttf|otf)$/i.test(filePath) || /[\\/]assets[\\/]/i.test(filePath)) {
+      headers["Access-Control-Allow-Origin"] = "*";
+      headers["Cross-Origin-Resource-Policy"] = "cross-origin";
+    }
     if (isHtml) {
       // Prevent stale SPA shells from referencing retired hashed chunks after deploy.
       headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0";

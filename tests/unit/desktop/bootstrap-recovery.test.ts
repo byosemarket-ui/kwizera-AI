@@ -41,4 +41,31 @@ describe("bootstrap-recovery", () => {
     const mod = await import("../../../desktop/shell/bootstrap-recovery");
     expect(() => mod.installBootstrapRecovery()).not.toThrow();
   });
+
+  it("soft-continues Vite CSS preload failures via preventDefault", async () => {
+    const listeners: Array<{ type: string; fn: EventListener }> = [];
+    vi.stubGlobal("window", {
+      addEventListener: (type: string, fn: EventListener) => {
+        listeners.push({ type, fn });
+      },
+      setTimeout: (fn: () => void) => {
+        fn();
+        return 0 as unknown as ReturnType<typeof setTimeout>;
+      },
+      location: { href: "http://localhost/", reload: () => undefined, replace: () => undefined },
+    });
+    const mod = await import("../../../desktop/shell/bootstrap-recovery");
+    mod.installBootstrapRecovery();
+    const viteGuard = listeners.find((l) => l.type === "vite:preloadError");
+    expect(viteGuard).toBeTruthy();
+    let prevented = false;
+    const event = {
+      preventDefault: () => {
+        prevented = true;
+      },
+      payload: new Error("Unable to preload CSS for /desktop/assets/ForexApp-test.css"),
+    } as unknown as Event;
+    viteGuard!.fn(event);
+    expect(prevented).toBe(true);
+  });
 });

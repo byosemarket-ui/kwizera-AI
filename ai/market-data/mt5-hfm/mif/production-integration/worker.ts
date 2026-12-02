@@ -60,6 +60,8 @@ const DEFAULT_INTERVAL_MS = 15 * 60 * 1000; // 15m when enabled
 const PERSIST_VERSION = 1 as const;
 const DEPENDENCY_RETRY_MS = 15_000;
 const DEPENDENCY_MAX_ATTEMPTS = 12;
+/** After Core restore, run one bounded tick soon so recovery is observable. */
+const RECOVERY_FIRST_TICK_MS = 15_000;
 
 let timer: ReturnType<typeof setTimeout> | null = null;
 let dependencyTimer: ReturnType<typeof setTimeout> | null = null;
@@ -319,12 +321,16 @@ async function tick(): Promise<void> {
   }
 }
 
-function schedule(): void {
+function schedule(delayMs?: number): void {
   if (stopped || !cfg.enabled) return;
   clearTimer();
+  const wait =
+    typeof delayMs === "number" && Number.isFinite(delayMs)
+      ? Math.max(1_000, Math.floor(delayMs))
+      : Math.max(60_000, cfg.intervalMs);
   timer = setTimeout(() => {
     void tick();
-  }, Math.max(60_000, cfg.intervalMs));
+  }, wait);
 }
 
 function applyConfigFromPersisted(state: PersistedOdWorkerState): void {
@@ -380,9 +386,10 @@ async function startAfterDependencies(attempt = 0, fromBootstrap = false): Promi
   status.lastError = null;
   queuePersist();
   // Idempotent: clear any prior schedule before arming one timer.
-  // Interval-only start avoids agent stampede on Core boot / unit-test hangs.
+  // Bootstrap uses a short first-tick delay so restart recovery is observable
+  // without an agent stampede; later ticks use the configured interval.
   clearTimer();
-  schedule();
+  schedule(fromBootstrap ? RECOVERY_FIRST_TICK_MS : undefined);
 }
 
 export function getMifOdWorkerStatus(): MifOdWorkerStatus {

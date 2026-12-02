@@ -12,6 +12,7 @@ import {
 import { requireE4Capability } from "../../../../ai/market-data/mt5-hfm/engine4/enforce/require-capability.js";
 import { evaluateOpenAiReasoningGate } from "../../../../ai/market-data/mt5-hfm/analysis/reasoning/e4-openai-gate.js";
 import { HFM_REASONING_REQUIRED_TFS } from "../../../../ai/market-data/mt5-hfm/analysis/reasoning/constants.js";
+import { inferCandleFormationFromTipStates } from "../../../../ai/market-data/mt5-hfm/engine4/enforce/quality-from-snapshot.js";
 import type { HfmAnalysisContextResult } from "../../../../ai/market-data/mt5-hfm/analysis/types.js";
 import { analyticalPanelFromResponse } from "../../../../desktop/forex/hfm-dashboard/charts/analysis/panel-policy.js";
 
@@ -331,12 +332,42 @@ describe("MIF HTTP analytical gate", () => {
   });
 });
 
+describe("candle formation tip inference", () => {
+  it("falls back to pack CLOSED when chart TF tip is missing from tipStates", () => {
+    expect(
+      inferCandleFormationFromTipStates(
+        { H1: "CLOSED", M30: "CLOSED", M15: "CLOSED", M5: "CLOSED" },
+        "M1",
+      ),
+    ).toBe("closed");
+  });
+
+  it("keeps primary FORMING when present", () => {
+    expect(
+      inferCandleFormationFromTipStates(
+        { M1: "FORMING", H1: "CLOSED" },
+        "M1",
+      ),
+    ).toBe("forming");
+  });
+
+  it("returns unknown only when all tips are missing", () => {
+    expect(
+      inferCandleFormationFromTipStates(
+        { H1: "MISSING", M30: "MISSING" },
+        "H1",
+      ),
+    ).toBe("unknown");
+  });
+});
+
 describe("OpenAI AND gate", () => {
   function context(over: {
     status?: string;
     approved?: boolean;
     forming?: boolean;
     timeframes?: boolean;
+    chartTf?: string;
   }): HfmAnalysisContextResult {
     const tfs = Object.fromEntries(HFM_REASONING_REQUIRED_TFS.map((tf) => [tf, {
       symbol: "EURUSD",
@@ -367,7 +398,7 @@ describe("OpenAI AND gate", () => {
         provider: "HFM_MT5",
         symbol: "EURUSD",
         capturedAt: new Date().toISOString(),
-        chartTimeframeAtStart: "H1",
+        chartTimeframeAtStart: over.chartTf ?? "H1",
         timeframes: tfs as never,
         quote: { quoteVersionId: "qv-1" } as never,
         dataQuality: {
@@ -410,6 +441,13 @@ describe("OpenAI AND gate", () => {
     expect(forming.allowed).toBe(true);
     expect(forming.outcome.reasonCodes).toContain("E4_FORMING_CANDLE_OBSERVED");
     expect(forming.outcome.reasonCodes).not.toContain("E4_FORMING_CANDLE_NOT_CLOSED_CONFIRMATION");
+  });
+
+  it("does not force unknown when chart TF is outside the reasoning pack but pack tips are CLOSED", () => {
+    const gate = evaluateOpenAiReasoningGate(context({ chartTf: "M1" }), ON);
+    expect(gate.phase2Approved).toBe(true);
+    expect(gate.allowed).toBe(true);
+    expect(gate.outcome.reasonCodes).not.toContain("E4_CANDLE_FORMATION_UNKNOWN");
   });
 
   it("denies OpenAI when Phase 2 allows and Engine 4E quality is unavailable", () => {
