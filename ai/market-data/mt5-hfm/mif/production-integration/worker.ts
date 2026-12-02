@@ -71,7 +71,9 @@ let bootstrapped = false;
 let persistQueue: Promise<void> = Promise.resolve();
 let storageRootOverride: string | undefined;
 type DependencyChecker = () => Promise<{ ok: boolean; reason: string | null }>;
+type PipelineRunner = typeof runMifHfmOpportunityPipelineLive;
 let dependencyChecker: DependencyChecker | null = null;
+let pipelineRunner: PipelineRunner | null = null;
 let cfg: MifOdWorkerConfig = {
   enabled: false,
   symbol: "XAUUSD",
@@ -295,19 +297,36 @@ async function tick(): Promise<void> {
   status.running = true;
   status.lastStartedAt = new Date().toISOString();
   queuePersist();
+  let nextDelayMs: number | undefined;
   try {
-    const result = await runMifHfmOpportunityPipelineLive({
+    const runPipeline = pipelineRunner ?? runMifHfmOpportunityPipelineLive;
+    const result = await runPipeline({
       providerSymbol: cfg.symbol,
       timeframes: cfg.timeframes,
       candleLimit: cfg.candleLimit,
       persist: true,
       refresh: true,
     });
-    status.lastStatus = result.analysisStatus;
-    status.lastRunId = result.persistence?.runId ?? result.requestId;
-    status.lastError = null;
-    status.lastCompletedAt = new Date().toISOString();
-    status.recoveryStatus = "IDLE";
+    // E4 refusals are not validation-of-symbol failures — surface them distinctly and
+    // retry soon after Core restore so a first-tick race with feed readiness does not
+    // stick as FAILED_VALIDATION until the next 15m interval.
+    if (result.e4PolicyDenied) {
+      status.lastStatus = "FAILED_E4_POLICY";
+      status.lastError =
+        (Array.isArray(result.errors) && result.errors[0])
+        || (Array.isArray(result.warnings) ? result.warnings.filter((w) => String(w).includes("E4")).join(",") : null)
+        || "E4_POLICY_DENIED";
+      status.lastRunId = result.persistence?.runId ?? result.requestId;
+      status.lastCompletedAt = new Date().toISOString();
+      status.recoveryStatus = "WAITING_DEPENDENCIES";
+      nextDelayMs = DEPENDENCY_RETRY_MS;
+    } else {
+      status.lastStatus = result.analysisStatus;
+      status.lastRunId = result.persistence?.runId ?? result.requestId;
+      status.lastError = null;
+      status.lastCompletedAt = new Date().toISOString();
+      status.recoveryStatus = "IDLE";
+    }
   } catch (err) {
     status.lastError = err instanceof Error ? err.message : String(err);
     status.lastStatus = "FAILED";
@@ -317,7 +336,7 @@ async function tick(): Promise<void> {
     inFlight = false;
     status.running = false;
     queuePersist();
-    schedule();
+    schedule(nextDelayMs);
   }
 }
 
@@ -493,6 +512,7 @@ export function __resetMifOdWorkerForTests(): void {
   persistQueue = Promise.resolve();
   storageRootOverride = undefined;
   dependencyChecker = null;
+  pipelineRunner = null;
   cfg = {
     enabled: false,
     symbol: "XAUUSD",
@@ -521,7 +541,17 @@ export function __setMifOdWorkerStorageRootForTests(root: string | undefined): v
 }
 
 export function __setMifOdWorkerDepsForTests(
-  deps: { dependenciesHealthy?: DependencyChecker } | null,
+  deps: {
+    dependenciesHealthy?: DependencyChecker;
+    runPipeline?: PipelineRunner;
+  } | null,
 ): void {
   dependencyChecker = deps?.dependenciesHealthy ?? null;
+  pipelineRunner = deps?.runPipeline ?? null;
+}
+
+/** Test-only: run one worker tick immediately (no broker side effects when pipeline is mocked). */
+export async function __tickMifOdWorkerForTests(): Promise<MifOdWorkerStatus> {
+  await tick();
+  return getMifOdWorkerStatus();
 }

@@ -10,6 +10,7 @@ import {
   __resetMifOdWorkerForTests,
   __setMifOdWorkerDepsForTests,
   __setMifOdWorkerStorageRootForTests,
+  __tickMifOdWorkerForTests,
   bootstrapMifOdWorker,
   disableMifOdWorker,
   enableMifOdWorker,
@@ -113,6 +114,27 @@ describe("MIF OD worker persistence", () => {
     const again = await enableMifOdWorker({ symbol: "XAUUSD", intervalMs: 300_000 });
     expect(again.enabled).toBe(true);
     expect(getMifOdWorkerStatus().enabled).toBe(true);
+  });
+
+  it("maps E4 policy denials to FAILED_E4_POLICY and waits for retry", async () => {
+    __setMifOdWorkerDepsForTests({
+      dependenciesHealthy: async () => ({ ok: true, reason: null }),
+      runPipeline: async () =>
+        ({
+          analysisStatus: "FAILED_VALIDATION",
+          e4PolicyDenied: true,
+          errors: ["Engine 4E denied"],
+          warnings: ["E4_POLICY_DENIED"],
+          requestId: "req-e4",
+          persistence: { persisted: false, runId: null, candidateIds: [], created: false },
+        }) as never,
+    });
+    await enableMifOdWorker({ symbol: "XAUUSD", intervalMs: 300_000 });
+    const after = await __tickMifOdWorkerForTests();
+    expect(after.lastStatus).toBe("FAILED_E4_POLICY");
+    expect(after.lastError).toContain("Engine 4E denied");
+    expect(after.recoveryStatus).toBe("WAITING_DEPENDENCIES");
+    expect(after.enabled).toBe(true);
   });
 });
 
