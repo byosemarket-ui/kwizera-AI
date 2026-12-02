@@ -6267,6 +6267,19 @@ async function main(): Promise<void> {
             err instanceof Error ? err.message : err,
           );
         });
+      void import("../../ai/market-data/mt5-hfm/fundamentals/scheduler.js")
+        .then(({ bootstrapHfmCalendarScheduler }) => bootstrapHfmCalendarScheduler())
+        .then((cal) => {
+          console.log(
+            `[KWIZERA] HFM calendar scheduler boot: enabled=${cal.enabled} recovery=${cal.recoveryStatus} intervalMs=${cal.intervalMs}`,
+          );
+        })
+        .catch((err) => {
+          console.error(
+            "[KWIZERA] HFM calendar scheduler boot error:",
+            err instanceof Error ? err.message : err,
+          );
+        });
     })();
   }, bootDelayMs);
 

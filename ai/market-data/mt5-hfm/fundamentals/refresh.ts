@@ -1,5 +1,6 @@
 /**
- * Manual admin-triggered calendar refresh — no background poller.
+ * Calendar refresh — manual admin POST and optional backend auto-scheduler.
+ * Browser reads never trigger provider HTTP; only this module does.
  */
 import {
   HFM_FUNDAMENTALS_CURRENCIES,
@@ -15,6 +16,7 @@ import type { HfmFundamentalsProviderState } from "./types.js";
 
 let lastRefreshAtMs = 0;
 let inFlight: Promise<HfmFundamentalsRefreshResult> | null = null;
+let backgroundRefreshEnabled = false;
 
 export interface HfmFundamentalsRefreshResult {
   ok: boolean;
@@ -27,11 +29,19 @@ export interface HfmFundamentalsRefreshResult {
   elapsedMs?: number;
   placesOrders: false;
   mutatesBroker: false;
-  backgroundRefreshEnabled: false;
+  backgroundRefreshEnabled: boolean;
 }
 
-export function getBackgroundRefreshEnabled(): false {
-  return false;
+export function getBackgroundRefreshEnabled(): boolean {
+  return backgroundRefreshEnabled;
+}
+
+export function setBackgroundRefreshEnabled(enabled: boolean): void {
+  backgroundRefreshEnabled = enabled === true;
+}
+
+function bgFlag(): boolean {
+  return backgroundRefreshEnabled;
 }
 
 export async function refreshHfmEconomicCalendar(input?: {
@@ -65,7 +75,7 @@ async function doRefresh(input?: {
       availability: gate,
       placesOrders: false,
       mutatesBroker: false,
-      backgroundRefreshEnabled: false,
+      backgroundRefreshEnabled: bgFlag(),
     };
   }
   if (!isEconomicCalendarLiveAllowed()) {
@@ -76,7 +86,7 @@ async function doRefresh(input?: {
       availability: "NOT_CONFIGURED",
       placesOrders: false,
       mutatesBroker: false,
-      backgroundRefreshEnabled: false,
+      backgroundRefreshEnabled: bgFlag(),
     };
   }
 
@@ -89,7 +99,7 @@ async function doRefresh(input?: {
       availability: "OK",
       placesOrders: false,
       mutatesBroker: false,
-      backgroundRefreshEnabled: false,
+      backgroundRefreshEnabled: bgFlag(),
     };
   }
 
@@ -104,7 +114,7 @@ async function doRefresh(input?: {
       availability: "OK",
       placesOrders: false,
       mutatesBroker: false,
-      backgroundRefreshEnabled: false,
+      backgroundRefreshEnabled: bgFlag(),
     };
   }
 
@@ -131,7 +141,7 @@ async function doRefresh(input?: {
         lastServerTime: prev?.lastServerTime ?? null,
         lastCount: prev?.lastCount ?? null,
         attribution: prev?.attribution ?? null,
-        backgroundRefreshEnabled: false,
+        backgroundRefreshEnabled: bgFlag(),
       };
       await storage.saveProviderState(state);
       return {
@@ -144,7 +154,7 @@ async function doRefresh(input?: {
         elapsedMs: result.elapsedMs,
         placesOrders: false,
         mutatesBroker: false,
-        backgroundRefreshEnabled: false,
+        backgroundRefreshEnabled: bgFlag(),
       };
     }
 
@@ -158,7 +168,7 @@ async function doRefresh(input?: {
         lastServerTime: prev?.lastServerTime ?? null,
         lastCount: prev?.lastCount ?? null,
         attribution: prev?.attribution ?? null,
-        backgroundRefreshEnabled: false,
+        backgroundRefreshEnabled: bgFlag(),
       };
       await storage.saveProviderState(state);
       return {
@@ -169,7 +179,7 @@ async function doRefresh(input?: {
         elapsedMs: result.elapsedMs,
         placesOrders: false,
         mutatesBroker: false,
-        backgroundRefreshEnabled: false,
+        backgroundRefreshEnabled: bgFlag(),
       };
     }
 
@@ -185,7 +195,7 @@ async function doRefresh(input?: {
       lastServerTime: normalized.serverTime,
       lastCount: normalized.events.length,
       attribution: normalized.attribution,
-      backgroundRefreshEnabled: false,
+      backgroundRefreshEnabled: bgFlag(),
     };
     await storage.saveProviderState(state);
 
@@ -200,7 +210,7 @@ async function doRefresh(input?: {
       elapsedMs: result.elapsedMs,
       placesOrders: false,
       mutatesBroker: false,
-      backgroundRefreshEnabled: false,
+      backgroundRefreshEnabled: bgFlag(),
     };
   } finally {
     await storage.releaseRefreshLock(holder);
@@ -211,4 +221,5 @@ async function doRefresh(input?: {
 export function __resetFundamentalsRefreshForTests(): void {
   lastRefreshAtMs = 0;
   inFlight = null;
+  backgroundRefreshEnabled = false;
 }

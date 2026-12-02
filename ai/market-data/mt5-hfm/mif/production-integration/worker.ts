@@ -323,7 +323,22 @@ async function tick(): Promise<void> {
     } else {
       status.lastStatus = result.analysisStatus;
       status.lastRunId = result.persistence?.runId ?? result.requestId;
-      status.lastError = null;
+      const quality = result.dataQualityStatus;
+      const empty = (result.candidateCount ?? 0) === 0;
+      // Analytical refusal, not a worker crash: keep the schedule and record why
+      // candidates were withheld when step-1 integrity is below VALID/WARNING.
+      if (
+        empty
+        && (quality === "DEGRADED" || quality === "BLOCKED" || quality === "MISSING")
+      ) {
+        const explained = result.dataQualityDiagnostics?.explanation;
+        status.lastError =
+          (typeof explained === "string" && explained.trim())
+            ? explained
+            : `dataQualityStatus=${quality}; analysisStatus=${result.analysisStatus}; candidateCount=0`;
+      } else {
+        status.lastError = null;
+      }
       status.lastCompletedAt = new Date().toISOString();
       status.recoveryStatus = "IDLE";
     }

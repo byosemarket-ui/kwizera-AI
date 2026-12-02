@@ -94,6 +94,7 @@ function buildDataQualityDiagnostics(input: {
   dataQualityStatus: MifProductionIntegrationResult["dataQualityStatus"];
   analysisStatus: MifProductionIntegrationResult["analysisStatus"];
   snapshots: readonly MifProductionTfAssessmentSnapshot[];
+  candidateCount?: number;
 }): MifProductionDataQualityDiagnostics {
   const perTimeframe = input.snapshots.map((s) => ({
     timeframe: s.timeframe,
@@ -106,13 +107,36 @@ function buildDataQualityDiagnostics(input: {
   const sessionCalendarAuthorityMissing = primaryFindingCodes.includes(
     "NO_AUTHORITATIVE_SESSION_CALENDAR",
   );
-  const driver =
+  const integrityClause = perTimeframe
+    .filter((p) => p.integrityStatus && p.integrityStatus !== "VALID")
+    .map((p) => `${p.timeframe}=${p.integrityStatus}[${p.findingCodes.join("|") || "none"}]`)
+    .join("; ");
+  let driver =
     input.analysisStatus === "PARTIAL_DEGRADED"
       ? `analysisStatus=PARTIAL_DEGRADED because dataQualityStatus=${input.dataQualityStatus}`
-        + (sessionCalendarAuthorityMissing
-          ? "; primary integrity warning includes NO_AUTHORITATIVE_SESSION_CALENDAR (HFM catalog sessions unavailable or unusable)"
-          : "; HFM catalog session authority attached when present — holidays remain unknown")
       : `analysisStatus=${input.analysisStatus}; dataQualityStatus=${input.dataQualityStatus}`;
+  if (sessionCalendarAuthorityMissing) {
+    driver +=
+      "; primary integrity warning includes NO_AUTHORITATIVE_SESSION_CALENDAR (HFM catalog sessions unavailable or unusable)";
+  } else if (input.dataQualityStatus === "DEGRADED" || input.dataQualityStatus === "BLOCKED") {
+    driver +=
+      "; HFM catalog session authority attached when present — holidays remain unknown";
+  }
+  if (integrityClause) {
+    driver += `; integrity=${integrityClause}`;
+  }
+  if (
+    input.dataQualityStatus === "DEGRADED"
+    && (input.candidateCount ?? 0) === 0
+  ) {
+    driver +=
+      "; analytical refusal: aggregate dataQualityStatus is the worst resolved-TF step-1 integrity"
+      + " (CONFIRMED_MISSING degrades; weekend closures and a forming tip do not)."
+      + " DATA_QUALITY evidence copies that status. Strategy requirements accept only VALID or WARNING,"
+      + " so every detector stays ineligible. Optional vol/fib ABSENT, mtf/structure/momentum/liquidity"
+      + " DEGRADED below minimum, and regime INVALID are consequences: regime does not classify under DEGRADED,"
+      + " which drops volatility and marks regime evidence INVALID. The VALID|WARNING gate is unchanged.";
+  }
   return {
     dataQualityStatus: input.dataQualityStatus,
     analysisStatusDriver: driver,
@@ -1228,7 +1252,18 @@ export function runMifHfmOpportunityPipelineFromSeries(
     dataQualityStatus,
     analysisStatus,
     snapshots,
+    candidateCount,
   });
+  if (dataQualityStatus === "DEGRADED" || dataQualityStatus === "BLOCKED") {
+    const drivers = dataQualityDiagnostics.perTimeframe
+      .filter((p) => p.integrityStatus === "DEGRADED" || p.integrityStatus === "BLOCKED")
+      .map((p) => `${p.timeframe}:${p.integrityStatus}:${p.findingCodes.join(",") || "none"}`)
+      .join(" | ");
+    warnings.unshift(
+      `dataQualityStatus=${dataQualityStatus} step1 integrity ${drivers || "no degraded timeframe codes"}.`
+      + " Strategies require DATA_QUALITY VALID or WARNING; this run does not lower that gate.",
+    );
+  }
 
   return baseResult({
     requestId,

@@ -95,5 +95,5 @@ export interface HfmFundamentalsProviderState {
   lastServerTime: number | null;
   lastCount: number | null;
   attribution: HfmEconomicAttribution | null;
-  backgroundRefreshEnabled: false;
+  backgroundRefreshEnabled: boolean;
 }

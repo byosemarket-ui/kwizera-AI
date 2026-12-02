@@ -42,6 +42,7 @@ export function economicCalendarEnableInstructions(): string {
     `Set ${HFM_ECONOMIC_CALENDAR_ENABLED_ENV}=1 to enable live ShowMyTrades consumption and Charts display.`,
     "Both must be exactly 1. Restart kwizera-ai.service after changing .env.",
     "Do not expose a public calendar proxy. Keep attribution visible when displaying events.",
-    "Background refresh remains OFF (manual admin refresh only).",
+    "Optional auto-refresh: set KWIZERA_HFM_ECONOMIC_CALENDAR_AUTO_REFRESH=1 (15m default; SMT-recommended cadence).",
+    "Manual admin refresh remains available. Browser reads never trigger provider HTTP.",
   ].join(" ");
 }

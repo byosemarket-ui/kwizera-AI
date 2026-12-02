@@ -4,12 +4,14 @@ import {
 } from "./contracts.js";
 import { economicCalendarEnableInstructions, economicCalendarGateAvailability } from "./gate.js";
 import { getBackgroundRefreshEnabled } from "./refresh.js";
+import { getHfmCalendarSchedulerStatus } from "./scheduler.js";
 import { buildHfmFundamentalsPackageForSnapshot } from "./snapshot-join.js";
 import { getHfmFundamentalsStorage } from "./storage.js";
 import type { HfmEconomicEvent } from "./types.js";
 
 export function buildFundamentalsStatusPublic(): Record<string, unknown> {
   const availability = economicCalendarGateAvailability();
+  const scheduler = getHfmCalendarSchedulerStatus();
   return {
     ok: true,
     availability,
@@ -17,6 +19,17 @@ export function buildFundamentalsStatusPublic(): Record<string, unknown> {
     providerEnabled: availability !== "NOT_CONFIGURED" && availability !== "LICENSING_BLOCKED",
     liveAllowed: availability === "OK",
     backgroundRefreshEnabled: getBackgroundRefreshEnabled(),
+    scheduler: {
+      enabled: scheduler.enabled,
+      intervalMs: scheduler.intervalMs,
+      nextRunAt: scheduler.nextRunAt,
+      lastStatus: scheduler.lastStatus,
+      lastError: scheduler.lastError,
+      lastEventCount: scheduler.lastEventCount,
+      lastCompletedAt: scheduler.lastCompletedAt,
+      recoveryStatus: scheduler.recoveryStatus,
+      providerDocsNote: scheduler.providerDocsNote,
+    },
     providerId: "SHOWMYTRADES",
     docsUrl: HFM_SMT_DOCS_URL,
     enableInstructions: economicCalendarEnableInstructions(),
@@ -48,7 +61,7 @@ export async function buildPublicCalendarQuery(input: {
           : "Economic calendar provider not enabled.",
       enableInstructions: economicCalendarEnableInstructions(),
       attribution: null,
-      backgroundRefreshEnabled: false,
+      backgroundRefreshEnabled: getBackgroundRefreshEnabled(),
       placesOrders: false,
       mutatesBroker: false,
     };
@@ -82,7 +95,7 @@ export async function buildPublicCalendarQuery(input: {
     events: events.map(publicEvent),
     attribution: state?.attribution ?? null,
     lastSuccessAtUtc: state?.lastSuccessAtUtc ?? null,
-    backgroundRefreshEnabled: false,
+    backgroundRefreshEnabled: getBackgroundRefreshEnabled(),
     rankingUnaffected: true,
     placesOrders: false,
     mutatesBroker: false,
