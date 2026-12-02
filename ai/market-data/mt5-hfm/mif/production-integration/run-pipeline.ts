@@ -50,7 +50,10 @@ import {
   isSupportedProductionTimeframe,
   resolveAvailableTimeframeRoles,
 } from "./timeframe-roles.js";
-import { deriveMifOdOutcomeCode } from "./od-outcome.js";
+import {
+  buildMifOdGateAttribution,
+  deriveMifOdOutcomeCode,
+} from "./od-outcome.js";
 import type {
   MifProductionDataQualityDiagnostics,
   MifProductionFailureCode,
@@ -89,8 +92,18 @@ function baseResult(
     ...partial,
     dataQualityDiagnostics: partial.dataQualityDiagnostics ?? null,
   };
+  if (merged.phase2GateDecision == null) {
+    // OD live mif_normal does not independently evaluate Phase 2.
+    merged.phase2GateDecision = "NOT_EVALUATED";
+  }
   if (merged.odOutcomeCode == null) {
     merged.odOutcomeCode = deriveMifOdOutcomeCode(merged);
+  }
+  if (merged.odGateAttribution == null) {
+    merged.odGateAttribution = buildMifOdGateAttribution({
+      phase2GateDecision: merged.phase2GateDecision,
+      e4PolicyDenied: merged.e4PolicyDenied,
+    });
   }
   return merged;
 }
@@ -1291,11 +1304,14 @@ export function runMifHfmOpportunityPipelineFromSeries(
     candidateCount,
     dataQualityDiagnostics,
     e4PolicyDenied: false as boolean | undefined,
+    // Live OD uses mif_normal; Phase 2 is not independently evaluated on this path.
+    phase2GateDecision: "NOT_EVALUATED" as const,
     e4Policy: null,
     warnings,
     errors,
   };
   const odOutcomeCode = deriveMifOdOutcomeCode(odOutcomeDraft);
+  const odGateAttribution = buildMifOdGateAttribution(odOutcomeDraft);
 
   return baseResult({
     requestId,
@@ -1312,6 +1328,8 @@ export function runMifHfmOpportunityPipelineFromSeries(
     dataQualityStatus,
     dataQualityDiagnostics,
     odOutcomeCode,
+    phase2GateDecision: odOutcomeDraft.phase2GateDecision,
+    odGateAttribution,
     availableTimeframeRoles,
     timeframeSnapshots: snapshots,
     mtfStatus: mtf.status,
@@ -1533,10 +1551,13 @@ export async function runMifHfmOpportunityPipelineLive(
       warnings: ["E4_POLICY_DENIED", ...policyGate.outcome.reasonCodes],
       persistence: { persisted: false, runId: null, candidateIds: [], created: false },
       e4PolicyDenied: true,
+      // Authoritative: mif_normal gate does not evaluate Phase 2 — do not invent DENIED.
+      phase2GateDecision: "NOT_EVALUATED",
       e4Policy: policyGate.outcome.wire,
       e4Quality: policyGate.qualityWire,
     };
     deniedResult.odOutcomeCode = deriveMifOdOutcomeCode(deniedResult);
+    deniedResult.odGateAttribution = buildMifOdGateAttribution(deniedResult);
     return deniedResult;
   }
   if (policyGate.outcome.enforcementActive) {

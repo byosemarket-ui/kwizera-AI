@@ -21,9 +21,13 @@ import type {
   MIF_PRODUCTION_INTEGRATION_CONTRACT_ID,
   MIF_PRODUCTION_INTEGRATION_CONTRACT_VERSION,
 } from "./contracts.js";
-import type { MifOdOutcomeCode } from "./od-outcome.js";
+import type {
+  MifOdGateAttribution,
+  MifOdOutcomeCode,
+  MifPhase2GateDecision,
+} from "./od-outcome.js";
 
-export type { MifOdOutcomeCode };
+export type { MifOdGateAttribution, MifOdOutcomeCode, MifPhase2GateDecision };
 
 export type MifProductionAnalysisStatus =
   | "OK"
@@ -169,6 +173,17 @@ export interface MifProductionIntegrationResult extends MifSafetyFlags {
    * null only on incomplete early stubs — prefer deriveMifOdOutcomeCode for finished runs.
    */
   odOutcomeCode?: MifOdOutcomeCode | null;
+  /**
+   * Authoritative Phase 2 gate decision for OD attribution.
+   * OD live mif_normal path does not independently evaluate Phase 2 → NOT_EVALUATED.
+   * Missing/null normalizes to NOT_EVALUATED (never inferred as denial from text).
+   */
+  phase2GateDecision?: MifPhase2GateDecision | null;
+  /**
+   * Structured Phase 2 + E4 dual-gate facts. Preserves simultaneous denial without
+   * concealing either gate behind a single outcome code.
+   */
+  odGateAttribution?: MifOdGateAttribution | null;
   availableTimeframeRoles: readonly MifTimeframeRole[];
   timeframeSnapshots: readonly MifProductionTfAssessmentSnapshot[];
   mtfStatus: string | null;
