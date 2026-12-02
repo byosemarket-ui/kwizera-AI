@@ -248,6 +248,8 @@ export function buildHfmConnectionSnapshot(opts: {
   terminalRunning: boolean | null;
   terminalConnected: boolean | null;
   authenticated: boolean | null;
+  /** confirmed = agent proved the boolean. unconfirmed = do not treat null as a logout. */
+  authObservation?: "confirmed" | "unconfirmed";
   ageSec: number | null;
   seq: number | null;
   server: string | null;
@@ -312,6 +314,8 @@ export function buildHfmConnectionSnapshot(opts: {
     terminalRunning: opts.terminalRunning,
     terminalConnected: opts.terminalConnected,
     authenticated: opts.authenticated,
+    authObservation:
+      opts.authObservation ?? (typeof opts.authenticated === "boolean" ? "confirmed" : "unconfirmed"),
     ageSec: opts.ageSec,
     seq: opts.seq ?? quoteSnap.sequence,
     placesOrders: false,

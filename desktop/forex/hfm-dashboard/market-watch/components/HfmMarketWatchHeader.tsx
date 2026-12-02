@@ -46,7 +46,7 @@ export function HfmMarketWatchHeader({
     ? `Account (Demo) ${login}${server ? ` · ${server}` : ""}`
     : "Account unavailable";
   const term = labelTerminalProcess(realtime.terminalRunning);
-  const auth = labelMt5AgentAuth(realtime.authenticated, realtime.terminalRunning);
+  const auth = labelMt5AgentAuth(realtime.authenticated, realtime.terminalRunning, realtime.sseStatus);
   const terminalLabel = `MT5 ${term.text.toLowerCase()}`;
   const terminalTone = term.tone === "ok" ? "live" : term.tone === "bad" ? "down" : "wait";
   const authLabel = `Agent ${auth.text.toLowerCase()}`;
@@ -85,7 +85,7 @@ export function HfmMarketWatchHeader({
         <span className="hfm-badge" data-tone={terminalTone} title="MT5 terminal process">
           {terminalLabel}
         </span>
-        <span className="hfm-badge" data-tone={authTone} title="MQL5 agent authentication">
+        <span className="hfm-badge" data-tone={authTone} title="MT5 agent session. Separate from the browser admin token.">
           {authLabel}
         </span>
         <span className="hfm-badge" data-tone="wait" title="Environment">

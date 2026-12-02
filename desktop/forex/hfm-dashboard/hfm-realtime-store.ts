@@ -13,6 +13,7 @@ import {
   type HfmSseEventType,
 } from "./types";
 import { isValidQuoteTick } from "../../../ai/market-data/mt5-hfm/freshness";
+import { applyHfmAgentAuthUpdate, classifyHfmAgentAuthEvent } from "./hfm-status-display";
 import { applyLiveCandleBar, mergeCandleSnapshot, parseLiveCandleEvent } from "./candle-series";
 
 const DEFAULT_SYMBOLS = ["EURUSD", "GBPUSD", "USDJPY", "USDCHF", "USDCAD", "AUDUSD", "NZDUSD", "XAUUSD", "XAGUSD"];
@@ -172,6 +173,21 @@ function mergeCandles(raw: unknown): void {
   state = { ...state, candles: mergeCandleSnapshot(state.candles, raw) };
 }
 
+function nextAgentAuth(
+  data: Record<string, unknown>,
+  now: number,
+): { authenticated: boolean | null; agentAuthConfirmedAt: number | null } {
+  const classified = classifyHfmAgentAuthEvent(data);
+  const next = applyHfmAgentAuthUpdate({
+    previous: state.authenticated,
+    confirmedAtMs: state.agentAuthConfirmedAt,
+    incoming: classified.incoming,
+    observation: classified.observation,
+    nowMs: now,
+  });
+  return { authenticated: next.authenticated, agentAuthConfirmedAt: next.confirmedAtMs };
+}
+
 function applyEnvelope(type: HfmSseEventType, envelope: HfmEventEnvelope): void {
   const seq = envelope.seq;
   if (typeof seq === "number" && state.lastSeq != null && seq < state.lastSeq) {
@@ -214,6 +230,7 @@ function applyEnvelope(type: HfmSseEventType, envelope: HfmEventEnvelope): void 
     for (const q of quotesArr) {
       if (q && typeof q === "object") applyQuote(q as Record<string, unknown>, freshness);
     }
+    const authNext = nextAgentAuth(d, now);
     setState({
       freshness,
       connectionState,
@@ -222,7 +239,8 @@ function applyEnvelope(type: HfmSseEventType, envelope: HfmEventEnvelope): void 
       account: account ?? state.account,
       ageSec: typeof d.ageSec === "number" ? d.ageSec : state.ageSec,
       terminalRunning: typeof d.terminalRunning === "boolean" ? d.terminalRunning : state.terminalRunning,
-      authenticated: typeof d.authenticated === "boolean" ? d.authenticated : state.authenticated,
+      authenticated: authNext.authenticated,
+      agentAuthConfirmedAt: authNext.agentAuthConfirmedAt,
       lastError: null,
     });
     return;
@@ -295,6 +313,7 @@ function applyEnvelope(type: HfmSseEventType, envelope: HfmEventEnvelope): void 
 
   if (type === "state" || type === "error") {
     const d = (data && typeof data === "object" ? data : {}) as Record<string, unknown>;
+    const authNext = nextAgentAuth(d, now);
     setState({
       freshness: (typeof d.freshness === "string" ? d.freshness : freshness) as HfmFreshness,
       connectionState,
@@ -304,7 +323,8 @@ function applyEnvelope(type: HfmSseEventType, envelope: HfmEventEnvelope): void 
       terminalRunning: typeof d.terminalRunning === "boolean" ? d.terminalRunning : state.terminalRunning,
       terminalConnected:
         typeof d.terminalConnected === "boolean" ? d.terminalConnected : state.terminalConnected,
-      authenticated: typeof d.authenticated === "boolean" ? d.authenticated : state.authenticated,
+      authenticated: authNext.authenticated,
+      agentAuthConfirmedAt: authNext.agentAuthConfirmedAt,
       placesOrders: d.placesOrders === true,
       acceptsForExecution: d.acceptsForExecution === true,
       mutatesBroker: d.mutatesBroker === true,

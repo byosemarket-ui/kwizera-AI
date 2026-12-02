@@ -373,16 +373,36 @@ def _read_mql_snapshot(max_age_sec: float = 120.0) -> dict[str, Any] | None:
     age = time.time() - newest_mtime
     if age > max_age_sec:
         return {"error": "MQL_SNAPSHOT_STALE", "ageSec": age, "source": "mql5_readonly_snapshot", "path": str(newest)}
-    try:
-        # Cap read size to protect 1-vCPU / low-RAM VPS.
-        raw = newest.read_bytes()
-        if len(raw) > 512_000:
-            return {"error": "MQL_SNAPSHOT_TOO_LARGE", "ageSec": age, "source": "mql5_readonly_snapshot"}
-        data = json.loads(raw.decode("utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-        return {"error": f"MQL_SNAPSHOT_BAD_JSON:{type(exc).__name__}", "source": "mql5_readonly_snapshot"}
-    if not isinstance(data, dict):
-        return {"error": "MQL_SNAPSHOT_BAD_JSON", "source": "mql5_readonly_snapshot"}
+    # Expert opens the snapshot with FILE_WRITE (truncate) then writes the body.
+    # A poll that lands in that window sees partial JSON. Retry briefly; a torn
+    # read is not a logout.
+    data = None
+    decode_error: str | None = None
+    for attempt in range(4):
+        try:
+            raw = newest.read_bytes()
+            if len(raw) > 512_000:
+                return {"error": "MQL_SNAPSHOT_TOO_LARGE", "ageSec": age, "source": "mql5_readonly_snapshot"}
+            data = json.loads(raw.decode("utf-8"))
+            decode_error = None
+            break
+        except json.JSONDecodeError:
+            decode_error = "MQL_SNAPSHOT_BAD_JSON"
+            if attempt < 3:
+                time.sleep(0.05)
+                continue
+        except (OSError, UnicodeDecodeError) as exc:
+            return {
+                "error": f"MQL_SNAPSHOT_BAD_JSON:{type(exc).__name__}",
+                "source": "mql5_readonly_snapshot",
+                "transient": True,
+            }
+    if decode_error is not None or not isinstance(data, dict):
+        return {
+            "error": decode_error or "MQL_SNAPSHOT_BAD_JSON",
+            "source": "mql5_readonly_snapshot",
+            "transient": True,
+        }
     acct = data.get("account") if isinstance(data.get("account"), dict) else {}
     return {
         "loginExact": acct.get("loginExact"),
@@ -470,12 +490,27 @@ def stream_snapshot(include_candles: bool = False) -> dict[str, Any]:
     if not mql or mql.get("error"):
         journal = parse_journal_snapshot(expected_login=_last_demo_meta.get("login"))
         freshness = "DISCONNECTED" if not terminal_ok else "WAITING_FOR_DATA"
+        # Journal auth lines scroll out of the tail. A missing/torn snapshot
+        # plus a quiet journal is not proof the terminal logged out.
+        auth_error = journal.get("authError")
+        if journal.get("authenticated"):
+            authenticated: bool | None = True
+            auth_observation = "confirmed"
+        elif auth_error in ("AUTH_FAILED", "ACCOUNT_MISMATCH"):
+            authenticated = False
+            auth_observation = "confirmed"
+        else:
+            authenticated = None
+            auth_observation = "unconfirmed"
+            auth_error = None
         return {
             "broker": "HFM_MT5",
             "environment": "demo",
             "terminalRunning": terminal_ok,
             "terminalConnected": bool(status.get("terminalConnected")),
-            "authenticated": bool(journal.get("authenticated")),
+            "authenticated": authenticated,
+            "authObservation": auth_observation,
+            "authError": auth_error,
             "freshness": freshness,
             "seq": None,
             "brokerTime": None,
@@ -561,6 +596,8 @@ def stream_snapshot(include_candles: bool = False) -> dict[str, Any]:
         "terminalRunning": terminal_ok,
         "terminalConnected": bool(status.get("terminalConnected")),
         "authenticated": bool(mql.get("authenticated")),
+        "authObservation": "confirmed",
+        "authError": None,
         "freshness": freshness,
         "marketClosed": market_closed,
         "seq": mql.get("seq"),

@@ -150,7 +150,7 @@ export function HfmDashboardPage({
 
   // R2-UI-1: terminal ≠ auth ≠ quote ≠ candle ≠ market-data readiness.
   const termLbl = labelTerminalProcess(state.terminalRunning);
-  const authLbl = labelMt5AgentAuth(state.authenticated, state.terminalRunning);
+  const authLbl = labelMt5AgentAuth(state.authenticated, state.terminalRunning, state.sseStatus);
   const quoteFeedFreshness = resolveDisplayedQuoteFeed({
     envelopeFreshness: state.freshness,
     quoteStatuses: Object.values(state.quotes).map((q) => q.status || q.freshness),

@@ -51,6 +51,7 @@ import {
 import { getMt5HfmDemoProfileManager } from "./demo-profile.js";
 import { getHfmLiveCandleEngine } from "./live-candle-engine.js";
 import { ingestHfmSnapshotClocksForCandles } from "./candle-timestamp.js";
+import { resolveHfmStreamAuth } from "./stream-auth.js";
 
 export interface Mt5HfmHubSubscriber {
   id: string;
@@ -331,6 +332,9 @@ async function pollOnce(): Promise<void> {
             consecutiveFailures: hubState.consecutiveFailures,
             pollOutcome: failedOutcome.kind,
             marketSessionPreserved: hubState.lastKnownMarketClosed,
+            // Poll failure is a transport gap, not an agent logout.
+            authenticated: null,
+            authObservation: "unconfirmed",
           },
           {
             eventId: randomUUID(),
@@ -652,6 +656,7 @@ async function pollOnce(): Promise<void> {
       }
     }
 
+    const streamAuth = resolveHfmStreamAuth(snap);
     publish(
       "state",
       buildEnvelope(
@@ -663,7 +668,10 @@ async function pollOnce(): Promise<void> {
           seq,
           terminalRunning,
           terminalConnected: snap.terminalConnected === true,
-          authenticated: snap.authenticated === true,
+          authenticated: streamAuth.authenticated,
+          authObservation: streamAuth.observation,
+          source: typeof snap.source === "string" ? snap.source : null,
+          mqlError: typeof snap.mqlError === "string" ? snap.mqlError : null,
           quoteCount: Array.isArray(snap.quotes) ? snap.quotes.length : 0,
           ordersEnabled: false,
           mutatesBroker: false,
@@ -863,12 +871,14 @@ function sendValidatedConnectionSnapshot(res: ServerResponse): void {
     snap && typeof snap.freshness === "string"
       ? (snap.freshness as Mt5HfmFreshness)
       : hubState.lastFreshness;
+  const streamAuth = resolveHfmStreamAuth(snap);
   const built = buildHfmConnectionSnapshot({
     feedFreshness: feed,
     terminalRunning: snap && typeof snap.terminalRunning === "boolean" ? snap.terminalRunning : null,
     terminalConnected:
       snap && typeof snap.terminalConnected === "boolean" ? snap.terminalConnected : null,
-    authenticated: snap && typeof snap.authenticated === "boolean" ? snap.authenticated : null,
+    authenticated: streamAuth.authenticated,
+    authObservation: streamAuth.observation,
     ageSec,
     seq: hubState.lastSeq,
     server:

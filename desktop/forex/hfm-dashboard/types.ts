@@ -158,6 +158,8 @@ export interface HfmRealtimeState {
   terminalRunning: boolean | null;
   terminalConnected: boolean | null;
   authenticated: boolean | null;
+  /** When the current authenticated true/false was last confirmed by the agent. */
+  agentAuthConfirmedAt: number | null;
   ageSec: number | null;
   account: HfmAccountState | null;
   quotes: Record<string, HfmQuoteState>;
@@ -182,6 +184,7 @@ export function emptyHfmRealtimeState(): HfmRealtimeState {
     terminalRunning: null,
     terminalConnected: null,
     authenticated: null,
+    agentAuthConfirmedAt: null,
     ageSec: null,
     account: null,
     quotes: {},

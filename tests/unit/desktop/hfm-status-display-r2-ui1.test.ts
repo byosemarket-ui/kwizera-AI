@@ -3,6 +3,9 @@
  */
 import { describe, it, expect } from "vitest";
 import {
+  applyHfmAgentAuthUpdate,
+  classifyHfmAgentAuthEvent,
+  HFM_AGENT_AUTH_HOLD_MS,
   labelCandleFeed,
   labelMarketDataReadiness,
   labelMt5AgentAuth,
@@ -171,5 +174,68 @@ describe("R2-UI-1 status labels", () => {
       envelopeFreshness: "DISCONNECTED",
       quoteStatuses: ["LIVE"],
     })).toBe("DISCONNECTED");
+  });
+
+  it("keeps agent auth off the browser admin token and the SSE reconnect", () => {
+    expect(labelMt5AgentAuth(null, true, "auth_required").text).toBe("Auth unknown");
+    expect(labelMt5AgentAuth(null, true, "auth_required").text).not.toBe("Not authenticated");
+    expect(labelMt5AgentAuth(null, true, "reconnecting").text).toBe("Reconnecting");
+    expect(labelMt5AgentAuth(null, true, "connecting").tone).toBe("warn");
+    // A confirmed session stays authenticated while the browser socket reconnects.
+    expect(labelMt5AgentAuth(true, true, "reconnecting").text).toBe("Authenticated");
+    // A confirmed logout stays a logout during reconnect.
+    expect(labelMt5AgentAuth(false, true, "reconnecting").text).toBe("Not authenticated");
+  });
+
+  it("holds a confirmed session across an unconfirmed snapshot gap, then goes unknown", () => {
+    const t0 = 1_000_000;
+    const held = applyHfmAgentAuthUpdate({
+      previous: true,
+      confirmedAtMs: t0,
+      incoming: null,
+      observation: "unconfirmed",
+      nowMs: t0 + 1_000,
+    });
+    expect(held.authenticated).toBe(true);
+    expect(labelMt5AgentAuth(held.authenticated, true, "connected").text).toBe("Authenticated");
+
+    const expired = applyHfmAgentAuthUpdate({
+      previous: true,
+      confirmedAtMs: t0,
+      incoming: false,
+      observation: "unconfirmed",
+      nowMs: t0 + HFM_AGENT_AUTH_HOLD_MS,
+    });
+    expect(expired.authenticated).toBeNull();
+    expect(labelMt5AgentAuth(expired.authenticated, true, "connected").text).toBe("Auth unknown");
+    expect(labelMt5AgentAuth(expired.authenticated, true, "connected").text).not.toBe("Not authenticated");
+  });
+
+  it("accepts a confirmed logout and ignores quote/heartbeat frames that omit auth", () => {
+    const loggedOut = applyHfmAgentAuthUpdate({
+      previous: true,
+      confirmedAtMs: 10,
+      incoming: false,
+      observation: "confirmed",
+      nowMs: 20,
+    });
+    expect(loggedOut.authenticated).toBe(false);
+    const omitted = applyHfmAgentAuthUpdate({
+      previous: false,
+      confirmedAtMs: loggedOut.confirmedAtMs,
+      incoming: undefined,
+      observation: "omitted",
+      nowMs: 30,
+    });
+    expect(omitted.authenticated).toBe(false);
+    expect(classifyHfmAgentAuthEvent({ freshness: "LIVE" }).observation).toBe("omitted");
+    expect(classifyHfmAgentAuthEvent({
+      authenticated: false,
+      authObservation: "unconfirmed",
+    }).observation).toBe("unconfirmed");
+    expect(classifyHfmAgentAuthEvent({
+      authenticated: false,
+      authObservation: "confirmed",
+    })).toEqual({ incoming: false, observation: "confirmed" });
   });
 });

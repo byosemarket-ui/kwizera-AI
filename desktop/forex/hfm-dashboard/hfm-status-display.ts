@@ -1,9 +1,15 @@
 /**
  * R2-UI-1 — distinguishable HFM status labels for Charts / dashboard panes.
- * Terminal ≠ auth ≠ quote feed ≠ overall market-data readiness.
- * Never paint "Unauthenticated" solely because the terminal probe is down/unknown.
+ * Terminal ≠ agent auth ≠ browser admin token ≠ quote feed ≠ market-data readiness.
+ * Never paint "Not authenticated" for a missing field, an SSE reconnect, or a
+ * torn snapshot read. Those are Reconnecting / Auth unknown.
  */
 import type { HfmConnectionState, HfmFreshness, HfmSseStatus } from "./types";
+
+/** How long a confirmed agent session survives an unconfirmed poll gap. */
+export const HFM_AGENT_AUTH_HOLD_MS = 30_000;
+
+export type HfmAgentAuthObservation = "confirmed" | "unconfirmed" | "omitted";
 
 export type HfmStatusTone = "ok" | "warn" | "bad" | "neutral";
 
@@ -18,11 +24,82 @@ export function labelTerminalProcess(terminalRunning: boolean | null): HfmStatus
   return { text: "Unknown", tone: "warn" };
 }
 
+/**
+ * Classify an SSE data object before it touches agent-auth state.
+ * Browser admin-token failures never arrive here; they are sseStatus only.
+ */
+export function classifyHfmAgentAuthEvent(data: Record<string, unknown>): {
+  incoming: boolean | null | undefined;
+  observation: HfmAgentAuthObservation;
+} {
+  if (data.authObservation === "unconfirmed") {
+    return { incoming: null, observation: "unconfirmed" };
+  }
+  if (data.authObservation === "confirmed") {
+    if (data.authenticated === true) return { incoming: true, observation: "confirmed" };
+    if (data.authenticated === false) return { incoming: false, observation: "confirmed" };
+    return { incoming: null, observation: "unconfirmed" };
+  }
+  if (!Object.prototype.hasOwnProperty.call(data, "authenticated")) {
+    return { incoming: undefined, observation: "omitted" };
+  }
+  if (data.authenticated === true) return { incoming: true, observation: "confirmed" };
+  if (data.authenticated === false) return { incoming: false, observation: "confirmed" };
+  return { incoming: null, observation: "unconfirmed" };
+}
+
+/**
+ * Apply one auth observation.
+ * Confirmed true/false replace the previous value.
+ * Unconfirmed (torn snapshot, poll gap) holds a recent true, then drops to
+ * unknown. It never invents false. A confirmed false stays until a confirmed true.
+ */
+export function applyHfmAgentAuthUpdate(input: {
+  previous: boolean | null;
+  confirmedAtMs: number | null;
+  incoming: boolean | null | undefined;
+  observation: HfmAgentAuthObservation;
+  nowMs: number;
+  holdMs?: number;
+}): { authenticated: boolean | null; confirmedAtMs: number | null } {
+  const holdMs = input.holdMs ?? HFM_AGENT_AUTH_HOLD_MS;
+  if (input.observation === "omitted") {
+    return { authenticated: input.previous, confirmedAtMs: input.confirmedAtMs };
+  }
+  if (input.observation === "confirmed" && input.incoming === true) {
+    return { authenticated: true, confirmedAtMs: input.nowMs };
+  }
+  if (input.observation === "confirmed" && input.incoming === false) {
+    return { authenticated: false, confirmedAtMs: input.nowMs };
+  }
+  if (
+    input.previous === true
+    && input.confirmedAtMs != null
+    && input.nowMs - input.confirmedAtMs < holdMs
+  ) {
+    return { authenticated: true, confirmedAtMs: input.confirmedAtMs };
+  }
+  if (input.previous === false) {
+    return { authenticated: false, confirmedAtMs: input.confirmedAtMs };
+  }
+  return { authenticated: null, confirmedAtMs: input.confirmedAtMs };
+}
+
 export function labelMt5AgentAuth(
   authenticated: boolean | null,
   terminalRunning: boolean | null,
+  sseStatus?: HfmSseStatus | null,
 ): HfmStatusLabel {
+  // Confirmed agent session is independent of the browser SSE socket.
   if (authenticated === true) return { text: "Authenticated", tone: "ok" };
+  // No observation yet, and the browser stream is still coming up.
+  // auth_required is the admin token, not this row.
+  if (
+    authenticated == null
+    && (sseStatus === "connecting" || sseStatus === "reconnecting")
+  ) {
+    return { text: "Reconnecting", tone: "warn" };
+  }
   if (authenticated === false && terminalRunning === true) {
     return { text: "Not authenticated", tone: "bad" };
   }

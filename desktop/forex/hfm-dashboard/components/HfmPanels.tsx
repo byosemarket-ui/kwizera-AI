@@ -236,7 +236,7 @@ function displayedQuoteFeed(state: HfmRealtimeState): HfmFreshness {
 export function HfmSystemHealth({ state }: { state: HfmRealtimeState }) {
   const sseOk = state.sseStatus === "connected";
   const term = labelTerminalProcess(state.terminalRunning);
-  const auth = labelMt5AgentAuth(state.authenticated, state.terminalRunning);
+  const auth = labelMt5AgentAuth(state.authenticated, state.terminalRunning, state.sseStatus);
   const quoteFeed = displayedQuoteFeed(state);
   const quote = labelQuoteFeed(quoteFeed);
   const candleCount = Object.values(state.candles).reduce((n, tfs) => {
