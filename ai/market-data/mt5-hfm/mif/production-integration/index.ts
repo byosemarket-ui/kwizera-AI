@@ -3,6 +3,7 @@
  */
 export * from "./contracts.js";
 export * from "./types.js";
+export * from "./od-outcome.js";
 export * from "./timeframe-roles.js";
 export * from "./build-evidence.js";
 export * from "./engine-conflict.js";

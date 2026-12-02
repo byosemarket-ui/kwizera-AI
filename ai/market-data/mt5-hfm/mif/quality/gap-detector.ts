@@ -26,7 +26,10 @@ import type {
   MifExpectedIntervalAuthority,
   MifGapCounters,
   MifQualityFinding,
+  MifSessionGapClass,
 } from "./types.js";
+
+export type { MifSessionGapClass };
 
 export interface GapDetectionResult {
   findings: MifQualityFinding[];
@@ -258,6 +261,7 @@ export function detectCandleGaps(input: {
 
     if (authority && earlyCloseUncertain > 0) {
       // Holidays / early closures are outside SymbolInfoSession* — do not DEGRADE.
+      const sessionGapClass: MifSessionGapClass = "HOLIDAY_OR_EARLY_CLOSE_UNKNOWN";
       counters.unknownSessionGapCount += earlyCloseUncertain;
       findings.push({
         code: MIF_QI_UNKNOWN_SESSION_GAP,
@@ -278,11 +282,15 @@ export function detectCandleGaps(input: {
           authorityId: authority.authorityId,
           sodFromSec: EARLY_CLOSE_UNCERTAIN_SOD_FROM_SEC,
           reason: "HOLIDAY_OR_EARLY_CLOSE_UNKNOWN",
+          sessionGapClass,
+          // Diagnostic only: opens absent from assessed series; does not change Engine 4.
+          sourceHistoryDiagnostic: "SOURCE_HISTORY_UNAVAILABLE",
         },
       });
     }
 
     if (authority && confirmed > 0) {
+      const sessionGapClass: MifSessionGapClass = "MID_SESSION_CONFIRMED_MISSING";
       counters.confirmedMissingCount += confirmed;
       findings.push({
         code: MIF_QI_CONFIRMED_MISSING,
@@ -300,6 +308,7 @@ export function detectCandleGaps(input: {
           closedSession,
           earlyCloseUncertain,
           authorityId: authority.authorityId,
+          sessionGapClass,
         },
       });
     }
@@ -307,6 +316,7 @@ export function detectCandleGaps(input: {
     if (!authority) {
       // No authority → possible or unknown-session (never confirmed).
       const code = classifyGapWithoutAuthority(missed, gapSec);
+      const sessionGapClass: MifSessionGapClass = "UNKNOWN_SESSION";
       if (code === MIF_QI_UNKNOWN_SESSION_GAP) {
         counters.unknownSessionGapCount += missed;
       } else {
@@ -326,6 +336,7 @@ export function detectCandleGaps(input: {
           gapSec,
           classifyCount: missed,
           hasAuthority: false,
+          sessionGapClass,
         },
       });
       continue;
@@ -333,8 +344,14 @@ export function detectCandleGaps(input: {
 
     // Authority present: only unresolved ("unknown") candidates remain uncertain.
     // Closed-session opens must not be reclassified as POSSIBLE/UNKNOWN gaps.
+    // closedSession count is WEEKLY_CLOSED / DAILY_SESSION_BREAK — no finding (not missing).
+    if (closedSession > 0 && confirmed === 0 && earlyCloseUncertain === 0 && unknownAuth === 0) {
+      // Explicitly no quality finding: weekly/daily closures are not CONFIRMED_MISSING.
+      void closedSession;
+    }
     if (unknownAuth > 0) {
       const code = classifyGapWithoutAuthority(unknownAuth, gapSec);
+      const sessionGapClass: MifSessionGapClass = "UNKNOWN_SESSION";
       if (code === MIF_QI_UNKNOWN_SESSION_GAP) {
         counters.unknownSessionGapCount += unknownAuth;
       } else {
@@ -358,6 +375,8 @@ export function detectCandleGaps(input: {
           closedSession,
           hasAuthority: true,
           authorityId: authority.authorityId,
+          sessionGapClass,
+          weeklyOrDailyClosedCount: closedSession,
         },
       });
     }

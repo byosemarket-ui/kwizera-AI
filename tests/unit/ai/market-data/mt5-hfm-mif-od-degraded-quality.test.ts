@@ -162,6 +162,7 @@ describe("OD data quality — confirmed missing vs weekend and tip", () => {
     expect(result.dataFreshness).toBe("LIVE");
     expect(result.dataQualityStatus).toBe("DEGRADED");
     expect(result.analysisStatus).toBe("OK_EMPTY_CANDIDATES");
+    expect(result.odOutcomeCode).toBe("REFUSED_CONFIRMED_MISSING");
     expect(result.candidateCount).toBe(0);
     expect(result.timeframeSnapshots[0]?.integrityFindingCodes).toContain("CONFIRMED_MISSING");
     expect(result.warnings[0]).toMatch(/dataQualityStatus=DEGRADED/);

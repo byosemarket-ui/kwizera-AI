@@ -21,6 +21,9 @@ import type {
   MIF_PRODUCTION_INTEGRATION_CONTRACT_ID,
   MIF_PRODUCTION_INTEGRATION_CONTRACT_VERSION,
 } from "./contracts.js";
+import type { MifOdOutcomeCode } from "./od-outcome.js";
+
+export type { MifOdOutcomeCode };
 
 export type MifProductionAnalysisStatus =
   | "OK"
@@ -105,6 +108,8 @@ export interface MifProductionTfAssessmentSnapshot {
   dataIntegrityStatus: string | null;
   /** Compact integrity finding codes that drove WARNING/DEGRADED/BLOCKED. */
   integrityFindingCodes: readonly string[];
+  /** Diagnostic session-gap classes from finding evidence (not Engine 4 statuses). */
+  sessionGapClasses?: readonly string[];
   regimeStatus: string | null;
   regimeDirection: string | null;
   regimeStructure: string | null;
@@ -133,6 +138,11 @@ export interface MifProductionDataQualityDiagnostics {
   explanation: string;
   /** True when WARNING is solely from missing HFM session calendar authority. */
   sessionCalendarAuthorityMissing: boolean;
+  /**
+   * Diagnostic session-gap classes collected from step-1 findings (not Engine 4 statuses).
+   * SOURCE_HISTORY_UNAVAILABLE here is metadata only and does not change eligibility.
+   */
+  sessionGapClasses?: readonly string[];
 }
 
 export interface MifProductionIntegrationResult extends MifSafetyFlags {
@@ -154,6 +164,11 @@ export interface MifProductionIntegrationResult extends MifSafetyFlags {
   analysisStatus: MifProductionAnalysisStatus;
   dataQualityStatus: "VALID" | "WARNING" | "DEGRADED" | "BLOCKED" | "MISSING";
   dataQualityDiagnostics: MifProductionDataQualityDiagnostics | null;
+  /**
+   * Stable machine-readable OD outcome (API/worker). Additive; does not invent candidates.
+   * null only on incomplete early stubs — prefer deriveMifOdOutcomeCode for finished runs.
+   */
+  odOutcomeCode?: MifOdOutcomeCode | null;
   availableTimeframeRoles: readonly MifTimeframeRole[];
   timeframeSnapshots: readonly MifProductionTfAssessmentSnapshot[];
   mtfStatus: string | null;

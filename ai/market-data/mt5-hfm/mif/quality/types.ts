@@ -10,6 +10,18 @@ export type MifStep1IntegrityStatus = "VALID" | "WARNING" | "DEGRADED" | "BLOCKE
 
 export type MifQualityMetricStatus = "ok" | "warning" | "degraded" | "blocked" | "uncertain" | "not_applicable";
 
+/**
+ * Diagnostic session-gap class (not an Engine 4 canonical quality status).
+ * Does not invent holidays; SOURCE_HISTORY_UNAVAILABLE is metadata only.
+ */
+export type MifSessionGapClass =
+  | "HOLIDAY_OR_EARLY_CLOSE_UNKNOWN"
+  | "MID_SESSION_CONFIRMED_MISSING"
+  | "WEEKLY_CLOSED"
+  | "DAILY_SESSION_BREAK"
+  | "SOURCE_HISTORY_UNAVAILABLE"
+  | "UNKNOWN_SESSION";
+
 export interface MifQualityFinding {
   code: MifQualityFindingCode;
   severity: MifQualityFindingSeverity;

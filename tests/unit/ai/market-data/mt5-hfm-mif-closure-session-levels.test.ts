@@ -164,6 +164,9 @@ describe("Closure — HFM session authority", () => {
     expect(r.gapCounters.confirmedMissingCount).toBe(0);
     expect(r.gapCounters.unknownSessionGapCount).toBeGreaterThan(0);
     expect(r.status).toBe("WARNING");
+    const early = r.findings.find((f) => f.code === MIF_QI_UNKNOWN_SESSION_GAP);
+    expect(early?.evidence?.sessionGapClass).toBe("HOLIDAY_OR_EARLY_CLOSE_UNKNOWN");
+    expect(early?.evidence?.sourceHistoryDiagnostic).toBe("SOURCE_HISTORY_UNAVAILABLE");
   });
 
   it("weekend gap after Friday early-close fringe stays non-degraded", () => {

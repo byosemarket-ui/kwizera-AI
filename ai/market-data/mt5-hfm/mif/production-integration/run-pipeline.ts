@@ -50,6 +50,7 @@ import {
   isSupportedProductionTimeframe,
   resolveAvailableTimeframeRoles,
 } from "./timeframe-roles.js";
+import { deriveMifOdOutcomeCode } from "./od-outcome.js";
 import type {
   MifProductionDataQualityDiagnostics,
   MifProductionFailureCode,
@@ -78,7 +79,7 @@ function baseResult(
   > &
     Partial<MifProductionIntegrationResult>,
 ): MifProductionIntegrationResult {
-  return {
+  const merged: MifProductionIntegrationResult = {
     contractId: MIF_PRODUCTION_INTEGRATION_CONTRACT_ID,
     contractVersion: MIF_PRODUCTION_INTEGRATION_CONTRACT_VERSION,
     engineId: MIF_PRODUCTION_INTEGRATION_ENGINE_ID,
@@ -88,6 +89,10 @@ function baseResult(
     ...partial,
     dataQualityDiagnostics: partial.dataQualityDiagnostics ?? null,
   };
+  if (merged.odOutcomeCode == null) {
+    merged.odOutcomeCode = deriveMifOdOutcomeCode(merged);
+  }
+  return merged;
 }
 
 function buildDataQualityDiagnostics(input: {
@@ -137,6 +142,9 @@ function buildDataQualityDiagnostics(input: {
       + " DEGRADED below minimum, and regime INVALID are consequences: regime does not classify under DEGRADED,"
       + " which drops volatility and marks regime evidence INVALID. The VALID|WARNING gate is unchanged.";
   }
+  const sessionGapClasses = [
+    ...new Set(input.snapshots.flatMap((s) => [...(s.sessionGapClasses ?? [])])),
+  ];
   return {
     dataQualityStatus: input.dataQualityStatus,
     analysisStatusDriver: driver,
@@ -144,6 +152,7 @@ function buildDataQualityDiagnostics(input: {
     primaryFindingCodes,
     explanation: driver,
     sessionCalendarAuthorityMissing,
+    sessionGapClasses,
   };
 }
 
@@ -666,6 +675,16 @@ export function runMifHfmOpportunityPipelineFromSeries(
             .map((f) => String(f.code)),
         ),
       ];
+      const sessionGapClasses = [
+        ...new Set(
+          (bundle.integrity.findings ?? [])
+            .map((f) => {
+              const raw = f.evidence?.sessionGapClass;
+              return typeof raw === "string" && raw.trim() ? raw.trim() : null;
+            })
+            .filter((c): c is string => !!c),
+        ),
+      ];
       const integrityMsgs = (bundle.integrity.findings ?? [])
         .filter((f) => f.severity === "warning" || f.severity === "degraded" || f.severity === "blocking")
         .slice(0, 8)
@@ -677,6 +696,7 @@ export function runMifHfmOpportunityPipelineFromSeries(
         adapterFailures: adapted.adapterFailures,
         dataIntegrityStatus: bundle.integrity.status,
         integrityFindingCodes: integrityCodes,
+        sessionGapClasses,
         regimeStatus: bundle.regime.status,
         regimeDirection: bundle.regime.direction,
         regimeStructure: bundle.regime.structure,
@@ -1265,6 +1285,18 @@ export function runMifHfmOpportunityPipelineFromSeries(
     );
   }
 
+  const odOutcomeDraft = {
+    analysisStatus,
+    dataQualityStatus,
+    candidateCount,
+    dataQualityDiagnostics,
+    e4PolicyDenied: false as boolean | undefined,
+    e4Policy: null,
+    warnings,
+    errors,
+  };
+  const odOutcomeCode = deriveMifOdOutcomeCode(odOutcomeDraft);
+
   return baseResult({
     requestId,
     providerSymbol: symbol,
@@ -1279,6 +1311,7 @@ export function runMifHfmOpportunityPipelineFromSeries(
     analysisStatus,
     dataQualityStatus,
     dataQualityDiagnostics,
+    odOutcomeCode,
     availableTimeframeRoles,
     timeframeSnapshots: snapshots,
     mtfStatus: mtf.status,
@@ -1486,7 +1519,7 @@ export async function runMifHfmOpportunityPipelineLive(
       series: [],
       assessmentTimestamp: input.assessmentTimestamp ?? processingTimestamp,
     });
-    return {
+    const deniedResult: MifProductionIntegrationResult = {
       ...denied,
       analysisStatus: "FAILED_VALIDATION",
       dataQualityStatus: "BLOCKED",
@@ -1503,6 +1536,8 @@ export async function runMifHfmOpportunityPipelineLive(
       e4Policy: policyGate.outcome.wire,
       e4Quality: policyGate.qualityWire,
     };
+    deniedResult.odOutcomeCode = deriveMifOdOutcomeCode(deniedResult);
+    return deniedResult;
   }
   if (policyGate.outcome.enforcementActive) {
     for (let i = 0; i < series.length; i += 1) {

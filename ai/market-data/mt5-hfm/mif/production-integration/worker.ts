@@ -5,6 +5,7 @@
  */
 import { promises as fs } from "node:fs";
 import path from "node:path";
+import type { MifOdOutcomeCode } from "./od-outcome.js";
 import { runMifHfmOpportunityPipelineLive } from "./run-pipeline.js";
 
 export interface MifOdWorkerConfig {
@@ -32,12 +33,15 @@ export interface MifOdWorkerStatus {
   lastStatus: string | null;
   lastError: string | null;
   lastRunId: string | null;
+  /** Additive OD outcome code from last finished tick (API/worker only). */
+  lastOdOutcomeCode: MifOdOutcomeCode | null;
   intervalMs: number;
   recoveryStatus: MifOdWorkerRecoveryStatus;
   persisted: boolean;
   placesOrders: false;
   mutatesBroker: false;
   acceptsForExecution: false;
+  analyticalConfidenceIsNotWinProbability: true;
 }
 
 interface PersistedOdWorkerState {
@@ -52,6 +56,7 @@ interface PersistedOdWorkerState {
   lastStatus: string | null;
   lastError: string | null;
   lastRunId: string | null;
+  lastOdOutcomeCode?: MifOdOutcomeCode | null;
   recoveryStatus: MifOdWorkerRecoveryStatus;
   updatedAt: string;
 }
@@ -88,12 +93,14 @@ let status: MifOdWorkerStatus = {
   lastStatus: null,
   lastError: null,
   lastRunId: null,
+  lastOdOutcomeCode: null,
   intervalMs: DEFAULT_INTERVAL_MS,
   recoveryStatus: "DISABLED",
   persisted: false,
   placesOrders: false,
   mutatesBroker: false,
   acceptsForExecution: false,
+  analyticalConfidenceIsNotWinProbability: true,
 };
 
 function resolveStorageRoot(): string {
@@ -136,6 +143,7 @@ function toPersisted(): PersistedOdWorkerState {
     lastStatus: status.lastStatus,
     lastError: status.lastError,
     lastRunId: status.lastRunId,
+    lastOdOutcomeCode: status.lastOdOutcomeCode,
     recoveryStatus: status.recoveryStatus,
     updatedAt: new Date().toISOString(),
   };
@@ -172,6 +180,7 @@ function defaultPersisted(): PersistedOdWorkerState {
     lastStatus: null,
     lastError: null,
     lastRunId: null,
+    lastOdOutcomeCode: null,
     recoveryStatus: "DISABLED",
     updatedAt: new Date().toISOString(),
   };
@@ -207,6 +216,10 @@ function normalizePersisted(raw: unknown): PersistedOdWorkerState | null {
     lastStatus: typeof o.lastStatus === "string" ? o.lastStatus : null,
     lastError: typeof o.lastError === "string" ? o.lastError : null,
     lastRunId: typeof o.lastRunId === "string" ? o.lastRunId : null,
+    lastOdOutcomeCode:
+      typeof o.lastOdOutcomeCode === "string" && o.lastOdOutcomeCode.trim()
+        ? (o.lastOdOutcomeCode.trim() as MifOdOutcomeCode)
+        : null,
     recoveryStatus:
       o.recoveryStatus === "RESTORED"
       || o.recoveryStatus === "WAITING_DEPENDENCIES"
@@ -312,6 +325,7 @@ async function tick(): Promise<void> {
     // stick as FAILED_VALIDATION until the next 15m interval.
     if (result.e4PolicyDenied) {
       status.lastStatus = "FAILED_E4_POLICY";
+      status.lastOdOutcomeCode = result.odOutcomeCode ?? "REFUSED_E4_POLICY";
       status.lastError =
         (Array.isArray(result.errors) && result.errors[0])
         || (Array.isArray(result.warnings) ? result.warnings.filter((w) => String(w).includes("E4")).join(",") : null)
@@ -322,6 +336,7 @@ async function tick(): Promise<void> {
       nextDelayMs = DEPENDENCY_RETRY_MS;
     } else {
       status.lastStatus = result.analysisStatus;
+      status.lastOdOutcomeCode = result.odOutcomeCode ?? null;
       status.lastRunId = result.persistence?.runId ?? result.requestId;
       const quality = result.dataQualityStatus;
       const empty = (result.candidateCount ?? 0) === 0;
@@ -345,6 +360,7 @@ async function tick(): Promise<void> {
   } catch (err) {
     status.lastError = err instanceof Error ? err.message : String(err);
     status.lastStatus = "FAILED";
+    status.lastOdOutcomeCode = "WORKER_FAILED";
     status.lastCompletedAt = new Date().toISOString();
     status.recoveryStatus = "FAILED";
   } finally {
@@ -385,8 +401,10 @@ function applyConfigFromPersisted(state: PersistedOdWorkerState): void {
     lastStatus: state.lastStatus,
     lastError: state.lastError,
     lastRunId: state.lastRunId,
+    lastOdOutcomeCode: state.lastOdOutcomeCode ?? null,
     recoveryStatus: state.recoveryStatus,
     persisted: true,
+    analyticalConfidenceIsNotWinProbability: true,
   };
 }
 
@@ -542,12 +560,14 @@ export function __resetMifOdWorkerForTests(): void {
     lastStatus: null,
     lastError: null,
     lastRunId: null,
+    lastOdOutcomeCode: null,
     intervalMs: DEFAULT_INTERVAL_MS,
     recoveryStatus: "DISABLED",
     persisted: false,
     placesOrders: false,
     mutatesBroker: false,
     acceptsForExecution: false,
+    analyticalConfidenceIsNotWinProbability: true,
   };
 }
 
