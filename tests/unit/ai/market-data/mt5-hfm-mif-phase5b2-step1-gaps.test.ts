@@ -6,6 +6,7 @@ import {
   baseCanonicalCandle,
   assessMifDataIntegrity,
   countCandidateOpensBetween,
+  partitionExpectedOpensForHolidayUncertainty,
   MIF_QI_POSSIBLE_GAP,
   MIF_QI_UNKNOWN_SESSION_GAP,
   MIF_QI_CONFIRMED_MISSING,
@@ -165,7 +166,8 @@ describe("Phase 5B.2 Step1 — gap classification", () => {
   });
 
   it("authoritative expected opens can yield CONFIRMED_MISSING", () => {
-    const base = 1_700_000_000;
+    // Mid-session same calendar day — must not trip early-close/holiday uncertainty.
+    const base = Date.UTC(2024, 0, 2, 12, 0, 0) / 1000; // Tue 12:00
     const authority: MifExpectedIntervalAuthority = {
       authorityId: "test-schedule",
       authorityVersion: "1",
@@ -186,6 +188,21 @@ describe("Phase 5B.2 Step1 — gap classification", () => {
     expect(r.findings.some((f) => f.code === MIF_QI_NO_AUTHORITATIVE_SESSION_CALENDAR)).toBe(
       false,
     );
+  });
+
+  it("partitions trailing end-of-day opens as early-close uncertain across day boundary", () => {
+    const thu21 = Date.UTC(2026, 10, 26, 21, 0, 0) / 1000;
+    const fri01 = Date.UTC(2026, 10, 27, 1, 0, 0) / 1000;
+    const listed = [thu21 + 3600, thu21 + 7200]; // 22:00 and 23:00
+    const part = partitionExpectedOpensForHolidayUncertainty(thu21, fri01, listed);
+    expect(part.confirmed).toEqual([]);
+    expect(part.earlyCloseUncertain).toEqual(listed);
+    // Same-day mid-session hole stays confirmed.
+    const mon12 = Date.UTC(2026, 10, 23, 12, 0, 0) / 1000;
+    const mon14 = mon12 + 7200;
+    const mid = partitionExpectedOpensForHolidayUncertainty(mon12, mon14, [mon12 + 3600]);
+    expect(mid.confirmed).toEqual([mon12 + 3600]);
+    expect(mid.earlyCloseUncertain).toEqual([]);
   });
 
   it("does not invent confirmed missing across overlapping invalid series only", () => {

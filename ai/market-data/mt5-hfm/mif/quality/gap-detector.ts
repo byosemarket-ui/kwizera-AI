@@ -68,6 +68,55 @@ export function countCandidateOpensBetween(
   return Math.max(0, steps - 1);
 }
 
+/** UTC day index for broker-server opens stored as unix-like seconds. */
+export function utcDayKey(openTimeSec: number): number {
+  return Math.floor(openTimeSec / 86_400);
+}
+
+/**
+ * Seconds-from-midnight at/after which same-day trailing opens are treated as
+ * early-close / holiday uncertain when the gap resumes on a later calendar day.
+ *
+ * HFM catalog SymbolInfoSession* has no holiday or early-close table. Live XAUUSD
+ * CopyRates often ends at 21:00 on holiday eves while the weekly schedule still
+ * lists 22:00–23:00 as tradeable — that must not become CONFIRMED_MISSING.
+ *
+ * Mid-session holes earlier in the day remain CONFIRMED_MISSING.
+ */
+export const EARLY_CLOSE_UNCERTAIN_SOD_FROM_SEC = 22 * 3600;
+
+/**
+ * Split authority-listed expected opens into confirmed collection holes vs
+ * early-close/holiday-uncertain trailing hours (warning, not degraded).
+ */
+export function partitionExpectedOpensForHolidayUncertainty(
+  prevOpen: number,
+  nextOpen: number,
+  listedExpected: readonly number[],
+): { confirmed: number[]; earlyCloseUncertain: number[] } {
+  const confirmed: number[] = [];
+  const earlyCloseUncertain: number[] = [];
+  if (!(nextOpen > prevOpen) || listedExpected.length === 0) {
+    return { confirmed: [...listedExpected], earlyCloseUncertain };
+  }
+  const prevDay = utcDayKey(prevOpen);
+  const nextDay = utcDayKey(nextOpen);
+  const crossDayResume = nextDay > prevDay;
+  for (const open of listedExpected) {
+    if (
+      crossDayResume
+      && utcDayKey(open) === prevDay
+      && open > prevOpen
+      && ((open % 86_400) + 86_400) % 86_400 >= EARLY_CLOSE_UNCERTAIN_SOD_FROM_SEC
+    ) {
+      earlyCloseUncertain.push(open);
+    } else {
+      confirmed.push(open);
+    }
+  }
+  return { confirmed, earlyCloseUncertain };
+}
+
 function classifyGapWithoutAuthority(
   missed: number,
   gapSec: number,
@@ -160,6 +209,7 @@ export function detectCandleGaps(input: {
     let confirmed = 0;
     let unknownAuth = 0;
     let closedSession = 0;
+    let earlyCloseUncertain = 0;
     let usedAuthorityEnumeration = false;
     if (authority) {
       if (typeof authority.listExpectedOpensBetween === "function") {
@@ -170,26 +220,66 @@ export function detectCandleGaps(input: {
           nextOpen,
         );
         if (Array.isArray(listed)) {
-          confirmed = listed.length;
+          const partitioned = partitionExpectedOpensForHolidayUncertainty(
+            prevOpen,
+            nextOpen,
+            listed,
+          );
+          confirmed = partitioned.confirmed.length;
+          earlyCloseUncertain = partitioned.earlyCloseUncertain.length;
           // Enumerated expected opens only. Non-listed candidates are treated as
           // session closures for this authority (not residual unknown gaps).
-          closedSession = Math.max(0, missed - confirmed);
+          closedSession = Math.max(0, missed - listed.length);
           unknownAuth = 0;
           usedAuthorityEnumeration = true;
         }
       }
       if (!usedAuthorityEnumeration) {
+        const wouldConfirm: number[] = [];
         for (const open of candidates) {
           const decision = authority.isExpectedOpen(
             input.providerSymbol,
             input.timeframe,
             open,
           );
-          if (decision === true) confirmed += 1;
+          if (decision === true) wouldConfirm.push(open);
           else if (decision === "unknown") unknownAuth += 1;
           else closedSession += 1; // false → weekly/session closure, not missing
         }
+        const partitioned = partitionExpectedOpensForHolidayUncertainty(
+          prevOpen,
+          nextOpen,
+          wouldConfirm,
+        );
+        confirmed = partitioned.confirmed.length;
+        earlyCloseUncertain = partitioned.earlyCloseUncertain.length;
       }
+    }
+
+    if (authority && earlyCloseUncertain > 0) {
+      // Holidays / early closures are outside SymbolInfoSession* — do not DEGRADE.
+      counters.unknownSessionGapCount += earlyCloseUncertain;
+      findings.push({
+        code: MIF_QI_UNKNOWN_SESSION_GAP,
+        severity: "warning",
+        message:
+          `early-close/holiday-uncertain ${earlyCloseUncertain} open(s) between ${prevOpen} and ${nextOpen}; `
+          + `catalog weekly sessions cannot confirm trailing end-of-day hours`,
+        candleIndex: next.index,
+        openTimeSec: nextOpen,
+        expectedOpenTimeSec: prevOpen + step,
+        actualOpenTimeSec: nextOpen,
+        expectedDurationSec: step,
+        evidence: {
+          previousIndex: prev.index,
+          gapSec,
+          earlyCloseUncertain,
+          closedSession,
+          authorityId: authority.authorityId,
+          sodFromSec: EARLY_CLOSE_UNCERTAIN_SOD_FROM_SEC,
+          reason: "HOLIDAY_OR_EARLY_CLOSE_UNKNOWN",
+        },
+      });
     }
 
     if (authority && confirmed > 0) {
@@ -208,6 +298,7 @@ export function detectCandleGaps(input: {
           gapSec,
           confirmed,
           closedSession,
+          earlyCloseUncertain,
           authorityId: authority.authorityId,
         },
       });

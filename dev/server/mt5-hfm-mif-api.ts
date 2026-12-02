@@ -577,7 +577,9 @@ export async function handleMt5HfmMifApi(
       typeof body.requestId === "string" && body.requestId.trim()
         ? body.requestId.trim()
         : undefined;
-    const refresh = body.refresh === true;
+    // Live OD analysis defaults to on-demand refresh (same as Pressure/DTI).
+    // Explicit refresh:false remains allowed for cache-only display callers.
+    const refresh = body.refresh !== false;
 
     console.info(
       JSON.stringify({

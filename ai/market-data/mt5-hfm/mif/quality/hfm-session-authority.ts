@@ -179,18 +179,23 @@ export function createHfmCatalogSessionAuthority(input: {
       toOpenExclusive: number,
     ): number[] | "unsupported" {
       if (String(sym || "").trim().toUpperCase() !== symbol) return "unsupported";
+      const tf = timeframe.toUpperCase();
       const step =
-        timeframe.toUpperCase() === "H1"
+        tf === "H1"
           ? 3600
-          : timeframe.toUpperCase() === "H4"
+          : tf === "H4"
             ? 14_400
-            : timeframe.toUpperCase() === "D1"
-              ? 86_400
-              : timeframe.toUpperCase() === "M15"
-                ? 900
-                : timeframe.toUpperCase() === "M5"
-                  ? 300
-                  : null;
+            : tf === "H2"
+              ? 7200
+              : tf === "D1"
+                ? 86_400
+                : tf === "M30"
+                  ? 1800
+                  : tf === "M15"
+                    ? 900
+                    : tf === "M5"
+                      ? 300
+                      : null;
       if (step == null) return "unsupported";
       if (!(toOpenExclusive > fromOpenExclusive)) return [];
       const out: number[] = [];

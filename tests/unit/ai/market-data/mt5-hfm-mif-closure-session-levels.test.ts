@@ -144,6 +144,46 @@ describe("Closure — HFM session authority", () => {
     expect(r.findings.some((f) => f.code === MIF_QI_NO_AUTHORITATIVE_SESSION_CALENDAR)).toBe(false);
   });
 
+  it("Thanksgiving-style early close trailing hours are WARNING not CONFIRMED_MISSING", () => {
+    // Matches live HFM XAUUSD 2026-11-26: last bar 21:00, next 01:00; CopyRates has no 22:00/23:00.
+    const auth = createHfmCatalogSessionAuthority({
+      providerSymbol: "XAUUSD",
+      sessions: XAU_SESSIONS,
+      catalogVersion: "test",
+    });
+    const thu21 = Date.UTC(2026, 10, 26, 21, 0, 0) / 1000; // Thu
+    const fri01 = Date.UTC(2026, 10, 27, 1, 0, 0) / 1000;
+    const r = assessMifDataIntegrity({
+      candles: [candle(thu21), candle(fri01)],
+      providerSymbol: "XAUUSD",
+      timeframe: "H1",
+      expectedIntervalAuthority: auth,
+    });
+    expect(r.findings.some((f) => f.code === MIF_QI_CONFIRMED_MISSING)).toBe(false);
+    expect(r.findings.some((f) => f.code === MIF_QI_UNKNOWN_SESSION_GAP)).toBe(true);
+    expect(r.gapCounters.confirmedMissingCount).toBe(0);
+    expect(r.gapCounters.unknownSessionGapCount).toBeGreaterThan(0);
+    expect(r.status).toBe("WARNING");
+  });
+
+  it("weekend gap after Friday early-close fringe stays non-degraded", () => {
+    const auth = createHfmCatalogSessionAuthority({
+      providerSymbol: "XAUUSD",
+      sessions: XAU_SESSIONS,
+    });
+    const fri21 = Date.UTC(2026, 10, 27, 21, 0, 0) / 1000;
+    const mon01 = Date.UTC(2026, 10, 30, 1, 0, 0) / 1000;
+    const r = assessMifDataIntegrity({
+      candles: [candle(fri21), candle(mon01)],
+      providerSymbol: "XAUUSD",
+      timeframe: "H1",
+      expectedIntervalAuthority: auth,
+    });
+    expect(r.findings.some((f) => f.code === MIF_QI_CONFIRMED_MISSING)).toBe(false);
+    expect(r.status).not.toBe("DEGRADED");
+    expect(r.status).not.toBe("BLOCKED");
+  });
+
   it("missing/empty sessions keep NO_AUTHORITATIVE_SESSION_CALENDAR", () => {
     expect(createHfmCatalogSessionAuthority({ providerSymbol: "XAUUSD", sessions: null })).toBeNull();
     const r = assessMifDataIntegrity({
