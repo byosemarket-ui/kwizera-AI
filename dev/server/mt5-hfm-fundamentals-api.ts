@@ -99,8 +99,9 @@ export async function handleMt5HfmFundamentalsApi(
   if (!path.startsWith("/api/forex/providers/mt5-hfm/fundamentals")) {
     return false;
   }
-  if (!requireAdmin(req, res, sendJson, path)) return true;
 
+  // Read-only calendar/status are informational Charts surfaces — no admin token.
+  // Manual refresh remains admin-gated (provider HTTP).
   if (path === "/api/forex/providers/mt5-hfm/fundamentals/status" && req.method === "GET") {
     const status = buildFundamentalsStatusPublic();
     const storageState = await import("../../ai/market-data/mt5-hfm/fundamentals/storage.js").then(
@@ -145,6 +146,8 @@ export async function handleMt5HfmFundamentalsApi(
     sendJson(res, payload.found ? 200 : 404, payload);
     return true;
   }
+
+  if (!requireAdmin(req, res, sendJson, path)) return true;
 
   if (path === "/api/forex/providers/mt5-hfm/fundamentals/refresh" && req.method === "POST") {
     const result = await refreshHfmEconomicCalendar({ force: false });
