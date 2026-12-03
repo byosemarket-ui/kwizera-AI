@@ -655,5 +655,7 @@ export function __setMifOdWorkerDepsForTests(
 /** Test-only: run one worker tick immediately (no broker side effects when pipeline is mocked). */
 export async function __tickMifOdWorkerForTests(): Promise<MifOdWorkerStatus> {
   await tick();
+  // Await durable write so persistence assertions are not racy with queuePersist.
+  await persistQueue;
   return getMifOdWorkerStatus();
 }
