@@ -207,16 +207,17 @@ export function classifyHfmMarketSession(input: {
     };
   }
 
-  // No schedule + clocks advancing ⇒ treat as open (live HFM feed path).
+  // No catalog schedule: never infer OPEN from advancing clocks alone.
+  // Quote freshness / clock motion are independent of session authority.
   if (brokerTime != null && gmtTime != null && !frozen) {
     return {
-      state: "MARKET_OPEN",
-      reason: "BROKER_CLOCK_ADVANCING_NO_SCHEDULE",
+      state: "SESSION_UNKNOWN",
+      reason: "CATALOG_SESSIONS_UNAVAILABLE",
       brokerClockFrozen: false,
       brokerDayOfWeek: dow,
       brokerSecondsFromMidnight: sod,
       scheduleSource: "none",
-      detail: "Catalog sessions unavailable; broker clock not frozen",
+      detail: "Catalog sessions unavailable; refusing to infer MARKET_OPEN",
     };
   }
 

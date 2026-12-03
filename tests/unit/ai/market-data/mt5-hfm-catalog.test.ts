@@ -1,5 +1,5 @@
 import { describe, expect, it, beforeEach, afterEach } from "vitest";
-import { mkdtempSync, rmSync, existsSync } from "node:fs";
+import { mkdtempSync, rmSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { classifyHfmCatalogSymbol, catalogCategoryToMarketType, HFM_CLASSIFIER_VERSION } from "../../../../ai/market-data/mt5-hfm/catalog-classify";
@@ -380,6 +380,53 @@ describe("HFM MT5 catalog store atomicity (synthetic)", () => {
     const meta = await store.readMeta();
     expect(meta.lastFailedReason).toBe("SYNTHETIC_DISCONNECT");
     expect(meta.currentVersion).toBe("v-test-1");
+  });
+
+  it("rejects current.json when checksum does not match payload", async () => {
+    const store = new HfmCatalogStore(dir);
+    const symbols = enrichCatalogSymbols([raw({ symbol: "EURUSD", path: "Forex\\EURUSD", digits: 5 })], {
+      brokerServer: "HFMarketsGlobal-Demo",
+      catalogVersion: "v-chk-1",
+      discoveredAt: "2026-01-01T00:00:00Z",
+    });
+    await store.saveSuccessful({
+      provider: "HFM_MT5",
+      environment: "demo",
+      brokerServer: "HFMarketsGlobal-Demo",
+      catalogVersion: "v-chk-1",
+      checksumSha256: "will-be-replaced",
+      discoveryStatus: "COMPLETE",
+      freshness: "COMPLETE",
+      enumerationStartedAt: "2026-01-01T00:00:00Z",
+      enumerationCompletedAt: "2026-01-01T00:01:00Z",
+      ingestedAt: "2026-01-01T00:01:00Z",
+      generalSymbolCount: 1,
+      selectedSymbolCount: 1,
+      enumeratedCount: 1,
+      validCount: 1,
+      duplicateCount: 0,
+      customCount: 0,
+      metadataCompletenessAvg: symbols[0]!.metadataCompleteness,
+      fieldErrorSummary: {},
+      categoryCounts: { ...emptyCategoryCounts(), FOREX: 1 },
+      changes: null,
+      symbols,
+      source: "mql5_catalog",
+      schemaVersion: 2,
+      classifierVersion: HFM_CLASSIFIER_VERSION,
+      mutatesBroker: false,
+      placesOrders: false,
+      acceptsForExecution: false,
+    });
+    const currentPath = path.join(dir, "mt5-hfm", "catalog", "current.json");
+    const sealed = JSON.parse(readFileSync(currentPath, "utf8")) as {
+      checksumSha256: string;
+      symbols: Array<{ symbol: string }>;
+    };
+    expect(await store.loadCurrent()).not.toBeNull();
+    sealed.checksumSha256 = "0".repeat(64);
+    writeFileSync(currentPath, `${JSON.stringify(sealed, null, 2)}\n`, "utf8");
+    expect(await store.loadCurrent()).toBeNull();
   });
 
   it("query supports search, category filter and pagination", async () => {

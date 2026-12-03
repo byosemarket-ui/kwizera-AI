@@ -96,11 +96,13 @@ export class HfmCatalogStore {
         symbols: snap.symbols.map((s) => s.symbol),
         enumeratedCount: snap.enumeratedCount,
       });
-      // Soft integrity: accept stored checksum; detect gross corruption via symbol array.
+      // Fail closed on checksum mismatch — do not treat a corrupted LKG as authoritative.
+      if (recomputed !== snap.checksumSha256) {
+        return null;
+      }
       if (snap.symbols.some((s) => !s?.symbol || typeof s.symbol !== "string")) {
         return null;
       }
-      void recomputed;
       return snap;
     } catch {
       return null;
@@ -114,7 +116,8 @@ export class HfmCatalogStore {
     if (snapshot.environment !== HFM_CATALOG_ENVIRONMENT) {
       throw new Error("CATALOG_ENVIRONMENT_MISMATCH");
     }
-    const checksum = snapshot.checksumSha256 || sha256Json({
+    // Always seal with a recomputed payload checksum — never trust a caller-supplied digest.
+    const checksum = sha256Json({
       catalogVersion: snapshot.catalogVersion,
       symbols: snapshot.symbols.map((s) => s.symbol),
       enumeratedCount: snapshot.enumeratedCount,

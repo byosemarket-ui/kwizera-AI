@@ -205,6 +205,19 @@ describe("B1.1 market session classification", () => {
     });
     expect(r.state).toBe("SESSION_UNKNOWN");
   });
+
+  it("SESSION_UNKNOWN when clocks advance but catalog sessions are missing", () => {
+    const bt = brokerEpoch({ utcDay: 2, hour: 10 });
+    const r = classifyHfmMarketSession({
+      terminalRunning: true,
+      brokerTime: bt,
+      gmtTime: bt - 7200,
+      sessions: null,
+    });
+    expect(r.state).toBe("SESSION_UNKNOWN");
+    expect(r.reason).toBe("CATALOG_SESSIONS_UNAVAILABLE");
+    expect(r.scheduleSource).toBe("none");
+  });
 });
 
 describe("B1.1 closed-market offset protection", () => {
