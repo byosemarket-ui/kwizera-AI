@@ -103,7 +103,41 @@ def allowed_uids() -> set[int]:
 def respond(conn: socket.socket, obj: dict[str, Any]) -> None:
     # Never include secrets
     safe = protocol.redact(obj)
-    conn.sendall(protocol.encode_frame(safe if isinstance(safe, dict) else obj))
+    try:
+        conn.sendall(protocol.encode_frame(safe if isinstance(safe, dict) else obj))
+    except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+        # Client closed early (hub timeout / cancel). Not an Agent internal failure.
+        LOG.warning("client_disconnected during respond")
+
+
+def build_health_result() -> dict[str, Any]:
+    """
+    Health reflects process readiness for Demo market-data serving.
+    status is never forced to "ok" while the MT5 terminal process is absent.
+    MCP reachability is reported separately; MQL snapshot path can still serve
+    when MCP is down.
+    """
+    terminal_running = bool(mt5_control.terminal_running())
+    mcp = mt5_control.mcp_status()
+    if not terminal_running:
+        status = "disconnected"
+    elif isinstance(mcp, dict) and mcp.get("reachable") is False:
+        status = "degraded"
+    else:
+        status = "ok"
+    return {
+        "status": status,
+        "environment": "demo",
+        "ordersEnabled": False,
+        "mcp": mcp,
+        "terminalRunning": terminal_running,
+        "note": (
+            "status=ok requires terminal64 running. "
+            "status=degraded means terminal up but MCP unreachable "
+            "(MQL snapshot path may still serve). "
+            "status=disconnected means terminal process not detected."
+        ),
+    }
 
 
 def handle_request(token: str, nonces: NonceCache, req: dict[str, Any]) -> dict[str, Any]:
@@ -130,13 +164,7 @@ def handle_request(token: str, nonces: NonceCache, req: dict[str, Any]) -> dict[
 
     try:
         if method == "health":
-            result = {
-                "status": "ok",
-                "environment": "demo",
-                "ordersEnabled": False,
-                "mcp": mt5_control.mcp_status(),
-                "terminalRunning": mt5_control.terminal_running(),
-            }
+            result = build_health_result()
         elif method == "demo.connection_status":
             result = mt5_control.connection_status()
         elif method == "demo.login":
@@ -254,6 +282,8 @@ def serve(sock_path: str, token: str, allow: set[int]) -> None:
             except ValueError as exc:
                 code = "FRAME_TOO_LARGE" if "FRAME" in str(exc) else "MALFORMED"
                 respond(conn, {"v": 1, "requestId": "unknown", "ok": False, "code": code})
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                LOG.warning("client_disconnected during request")
             except Exception:
                 LOG.exception("connection_error")
 
