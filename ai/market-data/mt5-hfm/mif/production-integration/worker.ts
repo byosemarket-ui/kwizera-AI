@@ -5,7 +5,11 @@
  */
 import { promises as fs } from "node:fs";
 import path from "node:path";
-import type { MifOdOutcomeCode } from "./od-outcome.js";
+import type {
+  MifOdGateAttribution,
+  MifOdOutcomeCode,
+  MifPhase2GateDecision,
+} from "./od-outcome.js";
 import { runMifHfmOpportunityPipelineLive } from "./run-pipeline.js";
 
 export interface MifOdWorkerConfig {
@@ -35,6 +39,16 @@ export interface MifOdWorkerStatus {
   lastRunId: string | null;
   /** Additive OD outcome code from last finished tick (API/worker only). */
   lastOdOutcomeCode: MifOdOutcomeCode | null;
+  /**
+   * Authoritative Phase 2 gate decision copied from the last completed OD result.
+   * null when no completed result is available — never fabricated.
+   */
+  lastPhase2GateDecision: MifPhase2GateDecision | null;
+  /**
+   * Authoritative dual-gate attribution copied from the last completed OD result.
+   * null when no completed result is available — never recomputed in the worker.
+   */
+  lastOdGateAttribution: MifOdGateAttribution | null;
   intervalMs: number;
   recoveryStatus: MifOdWorkerRecoveryStatus;
   persisted: boolean;
@@ -57,8 +71,39 @@ interface PersistedOdWorkerState {
   lastError: string | null;
   lastRunId: string | null;
   lastOdOutcomeCode?: MifOdOutcomeCode | null;
+  /** Additive optional — older files omit; normalize to null. */
+  lastPhase2GateDecision?: MifPhase2GateDecision | null;
+  lastOdGateAttribution?: MifOdGateAttribution | null;
   recoveryStatus: MifOdWorkerRecoveryStatus;
   updatedAt: string;
+}
+
+/** Accept only the authoritative enum; invalid/missing → null (never DENIED). */
+function normalizeStoredPhase2GateDecision(value: unknown): MifPhase2GateDecision | null {
+  if (value === "ALLOWED" || value === "DENIED" || value === "NOT_EVALUATED") {
+    return value;
+  }
+  return null;
+}
+
+/**
+ * Validate persisted/copied attribution shape without recomputing gate decisions.
+ * Malformed objects → null (never invent DENIED or simultaneousDenial).
+ */
+function normalizeStoredOdGateAttribution(value: unknown): MifOdGateAttribution | null {
+  if (!value || typeof value !== "object") return null;
+  const o = value as Record<string, unknown>;
+  const phase2GateDecision = normalizeStoredPhase2GateDecision(o.phase2GateDecision);
+  if (phase2GateDecision == null) return null;
+  if (typeof o.e4PolicyDenied !== "boolean") return null;
+  if (typeof o.simultaneousDenial !== "boolean") return null;
+  if (o.primaryOutcomePrecedence !== "phase2_over_e4_when_both_denied") return null;
+  return {
+    phase2GateDecision,
+    e4PolicyDenied: o.e4PolicyDenied,
+    simultaneousDenial: o.simultaneousDenial,
+    primaryOutcomePrecedence: "phase2_over_e4_when_both_denied",
+  };
 }
 
 const DEFAULT_INTERVAL_MS = 15 * 60 * 1000; // 15m when enabled
@@ -94,6 +139,8 @@ let status: MifOdWorkerStatus = {
   lastError: null,
   lastRunId: null,
   lastOdOutcomeCode: null,
+  lastPhase2GateDecision: null,
+  lastOdGateAttribution: null,
   intervalMs: DEFAULT_INTERVAL_MS,
   recoveryStatus: "DISABLED",
   persisted: false,
@@ -144,6 +191,8 @@ function toPersisted(): PersistedOdWorkerState {
     lastError: status.lastError,
     lastRunId: status.lastRunId,
     lastOdOutcomeCode: status.lastOdOutcomeCode,
+    lastPhase2GateDecision: status.lastPhase2GateDecision,
+    lastOdGateAttribution: status.lastOdGateAttribution,
     recoveryStatus: status.recoveryStatus,
     updatedAt: new Date().toISOString(),
   };
@@ -181,6 +230,8 @@ function defaultPersisted(): PersistedOdWorkerState {
     lastError: null,
     lastRunId: null,
     lastOdOutcomeCode: null,
+    lastPhase2GateDecision: null,
+    lastOdGateAttribution: null,
     recoveryStatus: "DISABLED",
     updatedAt: new Date().toISOString(),
   };
@@ -220,6 +271,8 @@ function normalizePersisted(raw: unknown): PersistedOdWorkerState | null {
       typeof o.lastOdOutcomeCode === "string" && o.lastOdOutcomeCode.trim()
         ? (o.lastOdOutcomeCode.trim() as MifOdOutcomeCode)
         : null,
+    lastPhase2GateDecision: normalizeStoredPhase2GateDecision(o.lastPhase2GateDecision),
+    lastOdGateAttribution: normalizeStoredOdGateAttribution(o.lastOdGateAttribution),
     recoveryStatus:
       o.recoveryStatus === "RESTORED"
       || o.recoveryStatus === "WAITING_DEPENDENCIES"
@@ -323,9 +376,14 @@ async function tick(): Promise<void> {
     // E4 refusals are not validation-of-symbol failures — surface them distinctly and
     // retry soon after Core restore so a first-tick race with feed readiness does not
     // stick as FAILED_VALIDATION until the next 15m interval.
+    // Copy-through only — pipeline remains the sole attribution authority.
+    const copiedPhase2 = normalizeStoredPhase2GateDecision(result.phase2GateDecision);
+    const copiedAttribution = normalizeStoredOdGateAttribution(result.odGateAttribution);
     if (result.e4PolicyDenied) {
       status.lastStatus = "FAILED_E4_POLICY";
       status.lastOdOutcomeCode = result.odOutcomeCode ?? "REFUSED_E4_POLICY";
+      status.lastPhase2GateDecision = copiedPhase2;
+      status.lastOdGateAttribution = copiedAttribution;
       status.lastError =
         (Array.isArray(result.errors) && result.errors[0])
         || (Array.isArray(result.warnings) ? result.warnings.filter((w) => String(w).includes("E4")).join(",") : null)
@@ -337,6 +395,8 @@ async function tick(): Promise<void> {
     } else {
       status.lastStatus = result.analysisStatus;
       status.lastOdOutcomeCode = result.odOutcomeCode ?? null;
+      status.lastPhase2GateDecision = copiedPhase2;
+      status.lastOdGateAttribution = copiedAttribution;
       status.lastRunId = result.persistence?.runId ?? result.requestId;
       const quality = result.dataQualityStatus;
       const empty = (result.candidateCount ?? 0) === 0;
@@ -361,6 +421,9 @@ async function tick(): Promise<void> {
     status.lastError = err instanceof Error ? err.message : String(err);
     status.lastStatus = "FAILED";
     status.lastOdOutcomeCode = "WORKER_FAILED";
+    // Clear prior-cycle attribution — do not leave it attached to a failed tick.
+    status.lastPhase2GateDecision = null;
+    status.lastOdGateAttribution = null;
     status.lastCompletedAt = new Date().toISOString();
     status.recoveryStatus = "FAILED";
   } finally {
@@ -402,6 +465,8 @@ function applyConfigFromPersisted(state: PersistedOdWorkerState): void {
     lastError: state.lastError,
     lastRunId: state.lastRunId,
     lastOdOutcomeCode: state.lastOdOutcomeCode ?? null,
+    lastPhase2GateDecision: state.lastPhase2GateDecision ?? null,
+    lastOdGateAttribution: state.lastOdGateAttribution ?? null,
     recoveryStatus: state.recoveryStatus,
     persisted: true,
     analyticalConfidenceIsNotWinProbability: true,
@@ -561,6 +626,8 @@ export function __resetMifOdWorkerForTests(): void {
     lastError: null,
     lastRunId: null,
     lastOdOutcomeCode: null,
+    lastPhase2GateDecision: null,
+    lastOdGateAttribution: null,
     intervalMs: DEFAULT_INTERVAL_MS,
     recoveryStatus: "DISABLED",
     persisted: false,
