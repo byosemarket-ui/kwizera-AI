@@ -165,6 +165,11 @@ function flushPendingQuotes(sub: Mt5HfmHubSubscriber): void {
   sub.pendingQuotes.clear();
 }
 
+/** Candle payload families require `candles=1` / includeCandles opt-in. */
+export function hfmSseEventRequiresCandleOptIn(type: Mt5HfmSseEventType | string): boolean {
+  return type === "candles" || type === "candle_update" || type === "candle_finalized";
+}
+
 function publish(type: Mt5HfmSseEventType, envelope: Mt5HfmEventEnvelope, filterSymbol?: string): void {
   const json = JSON.stringify(envelope);
   const bytes = Buffer.byteLength(json);
@@ -178,7 +183,7 @@ function publish(type: Mt5HfmSseEventType, envelope: Mt5HfmEventEnvelope, filter
     if (filterSymbol && sub.symbols && !sub.symbols.has(filterSymbol.toUpperCase())) {
       continue;
     }
-    if (type === "candles" && !sub.includeCandles) continue;
+    if (hfmSseEventRequiresCandleOptIn(type) && !sub.includeCandles) continue;
 
     // Quote coalescing under backpressure — keep newest accepted state per symbol.
     if (type === "quote" && filterSymbol) {
@@ -967,7 +972,7 @@ export function subscribeMt5HfmSse(
         const sym = (env.data as { symbol?: string } | null)?.symbol;
         if (sym && !symbols.has(String(sym).toUpperCase())) continue;
       }
-      if (env.type === "candles" && !sub.includeCandles) continue;
+      if (hfmSseEventRequiresCandleOptIn(env.type) && !sub.includeCandles) continue;
       writeSse(res, env.type, env, env.eventId);
     }
   } else {
@@ -983,6 +988,15 @@ export function subscribeMt5HfmSse(
   void MAX_WRITE_QUEUE_HINT;
 
   return { ok: true, subscriberId: id };
+}
+
+/** Test helper — publish one SSE envelope through the live fan-out path. */
+export function __publishMt5HfmSseForTests(
+  type: Mt5HfmSseEventType,
+  envelope: Mt5HfmEventEnvelope,
+  filterSymbol?: string,
+): void {
+  publish(type, envelope, filterSymbol);
 }
 
 /** Test helper — stop timers. */
