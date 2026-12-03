@@ -63,7 +63,7 @@ describe("STEP 3 HFM Charts workspace", () => {
     expect(api).toContain("/api/forex/providers/mt5-hfm/market/candles");
     expect(api).toContain("/api/forex/providers/mt5-hfm/market/quote-watch");
     expect(api).not.toMatch(/FXCM|Binance|ForexConnect|Yahoo|TradingView/);
-    expect(api).toContain("normalizeBars");
+    expect(api).toContain("normalizeHfmChartBars");
   });
 
   it("exposes verified and requested timeframes honestly", () => {

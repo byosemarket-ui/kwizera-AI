@@ -66,7 +66,18 @@ async function requestJson<T>(
   return { status: res.status, body };
 }
 
-function normalizeBars(raw: unknown[]): HfmChartCandle[] {
+/**
+ * S5-010 — Only an explicit boolean is authoritative closure state.
+ * Missing / null / invalid values stay unconfirmed (never default to closed).
+ */
+export function resolveHfmChartBarClosed(value: unknown): boolean | undefined {
+  if (value === true) return true;
+  if (value === false) return false;
+  return undefined;
+}
+
+/** Normalize REST/SSE candle rows for chart consumers (fail-safe closed semantics). */
+export function normalizeHfmChartBars(raw: unknown[]): HfmChartCandle[] {
   const out: HfmChartCandle[] = [];
   let last = -1;
   for (const row of raw) {
@@ -81,7 +92,8 @@ function normalizeBars(raw: unknown[]): HfmChartCandle[] {
     if (high < Math.max(open, close) || low > Math.min(open, close) || high < low) continue;
     if (time <= last) continue;
     last = time;
-    out.push({
+    const closed = resolveHfmChartBarClosed(r.closed);
+    const bar: HfmChartCandle = {
       time,
       open,
       high,
@@ -90,7 +102,6 @@ function normalizeBars(raw: unknown[]): HfmChartCandle[] {
       tickVolume: typeof r.tickVolume === "number" ? r.tickVolume : null,
       realVolume: typeof r.realVolume === "number" ? r.realVolume : null,
       spread: typeof r.spread === "number" ? r.spread : null,
-      closed: r.closed === false ? false : true,
       brokerOpenTime:
         typeof r.brokerOpenTime === "number" ? r.brokerOpenTime : time,
       openTimeUtc: typeof r.openTimeUtc === "number" ? r.openTimeUtc : null,
@@ -109,7 +120,9 @@ function normalizeBars(raw: unknown[]): HfmChartCandle[] {
       receiveTimestamp:
         typeof r.receiveTimestamp === "string" ? r.receiveTimestamp : null,
       lastTickTime: typeof r.lastTickTime === "number" ? r.lastTickTime : null,
-    });
+    };
+    if (closed !== undefined) bar.closed = closed;
+    out.push(bar);
   }
   return out;
 }
@@ -154,9 +167,9 @@ export async function fetchHfmChartsCandles(opts: {
     throw new HfmMwApiError("PROVIDER_MISMATCH", `Unexpected provider: ${String(body.provider)}`);
   }
   const rawBars = Array.isArray(body.bars) ? body.bars : [];
-  const bars = normalizeBars(rawBars);
+  const bars = normalizeHfmChartBars(rawBars);
   const forming = body.currentCandle && typeof body.currentCandle === "object"
-    ? normalizeBars([body.currentCandle])[0] ?? null
+    ? normalizeHfmChartBars([body.currentCandle])[0] ?? null
     : null;
   if (forming) forming.closed = false;
   return {
@@ -216,7 +229,7 @@ export async function fetchHfmLiveCandle(
   try {
     const { status, body } = await requestJson<Record<string, unknown>>(path, { signal });
     if (status >= 400 || !body.currentCandle) return null;
-    const bars = normalizeBars([body.currentCandle]);
+    const bars = normalizeHfmChartBars([body.currentCandle]);
     if (!bars[0]) return null;
     bars[0].closed = false;
     return bars[0];

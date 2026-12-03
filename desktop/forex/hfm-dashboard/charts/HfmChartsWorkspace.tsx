@@ -279,7 +279,7 @@ export function HfmChartsWorkspace() {
       tickVolume: b.tickVolume,
       realVolume: b.realVolume,
       spread: b.spread,
-      closed: b.closed !== false,
+      closed: b.closed === true ? true : b.closed === false ? false : undefined,
       provenance: b.closed === false ? "live_aggregate" : "native",
       brokerOpenTime: b.brokerOpenTime ?? b.time,
       openTimeUtc: b.openTimeUtc ?? null,
