@@ -8,6 +8,7 @@
  */
 export * from "./adapter/mif-to-structure-candle.js";
 export * from "./quality/assessment-quality-gate.js";
+export * from "./quality/structure-confirmed-anchors.js";
 export * from "./fibonacci/index.js";
 export * from "./patterns/index.js";
 export * from "./unified/index.js";

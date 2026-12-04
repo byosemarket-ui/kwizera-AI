@@ -22,6 +22,10 @@ import {
   type MifQualityGateSource,
 } from "../quality/assessment-quality-gate.js";
 import {
+  MIF_STRUCTURE_CONFIRMED_ANCHOR_STATUSES,
+  resolveStructureConfirmedAnchorGate,
+} from "../quality/structure-confirmed-anchors.js";
+import {
   MIF_MARKET_STRUCTURE_CONTRACT_ID,
   MIF_MARKET_STRUCTURE_CONTRACT_VERSION,
   MIF_MARKET_STRUCTURE_ENGINE_ID,
@@ -81,7 +85,7 @@ export function assessMifMarketStructure(
 
   const gate = evaluateMifAnalyticalQualityGate({
     quality: input.quality as MifQualityGateSource | null,
-    allowedStatusesForConfirmedAnchors: ["VALID", "WARNING"],
+    allowedStatusesForConfirmedAnchors: MIF_STRUCTURE_CONFIRMED_ANCHOR_STATUSES,
   });
 
   const qualityRef = {
@@ -138,8 +142,13 @@ export function assessMifMarketStructure(
   if (!providerSymbol || !timeframe) {
     return empty("BLOCKED", "providerSymbol and timeframe required");
   }
-  if (!gate.present || gate.qualityStatus === "BLOCKED" || gate.qualityStatus === "MISSING") {
-    return empty("BLOCKED", `quality gate ${gate.qualityStatus}`);
+  // MS-003: confirmed publication only when gate allows VALID|WARNING anchors.
+  const anchorGate = resolveStructureConfirmedAnchorGate(gate);
+  if (anchorGate.kind === "fail_closed") {
+    return empty(anchorGate.status, anchorGate.reason);
+  }
+  if (anchorGate.kind === "withhold_confirmed") {
+    return empty(anchorGate.status, anchorGate.reason);
   }
 
   const adapted = mifCandlesToStructureCandles({

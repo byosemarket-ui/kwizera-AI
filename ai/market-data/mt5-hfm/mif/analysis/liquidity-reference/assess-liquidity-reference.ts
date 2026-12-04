@@ -17,6 +17,10 @@ import {
   evaluateMifAnalyticalQualityGate,
   type MifQualityGateSource,
 } from "../quality/assessment-quality-gate.js";
+import {
+  MIF_STRUCTURE_CONFIRMED_ANCHOR_STATUSES,
+  resolveStructureConfirmedAnchorGate,
+} from "../quality/structure-confirmed-anchors.js";
 import type { MifMarketStructureAssessment } from "../market-structure/types.js";
 import {
   MIF_LIQUIDITY_REFERENCE_CONTRACT_ID,
@@ -109,7 +113,7 @@ export function assessMifLiquidityReference(
 
   const gate = evaluateMifAnalyticalQualityGate({
     quality: input.quality as MifQualityGateSource | null,
-    allowedStatusesForConfirmedAnchors: ["VALID", "WARNING"],
+    allowedStatusesForConfirmedAnchors: MIF_STRUCTURE_CONFIRMED_ANCHOR_STATUSES,
   });
   const qualityRef = {
     sourceKind: gate.sourceKind,
@@ -154,8 +158,13 @@ export function assessMifLiquidityReference(
   };
 
   if (!providerSymbol || !timeframe) return empty("BLOCKED", "identity required");
-  if (!gate.present || gate.qualityStatus === "BLOCKED" || gate.qualityStatus === "MISSING") {
-    return empty("BLOCKED", `quality ${gate.qualityStatus}`);
+  // MS-003: skip confirmed reference publication when DEGRADED / fail-closed.
+  const anchorGate = resolveStructureConfirmedAnchorGate(gate);
+  if (anchorGate.kind === "fail_closed") {
+    return empty(anchorGate.status, anchorGate.reason);
+  }
+  if (anchorGate.kind === "withhold_confirmed") {
+    return empty(anchorGate.status, anchorGate.reason);
   }
 
   const adapted = mifCandlesToStructureCandles({
