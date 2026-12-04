@@ -23,6 +23,7 @@ export {
   adaptExternalMarketIntelligenceToEvidence,
   adaptStrategyResearchToEvidence,
   adaptResearchReliabilityToEvidence,
+  unixSecondsToIsoUtc,
 } from "./from-structure.js";
 
 export {

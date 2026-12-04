@@ -21,6 +21,20 @@ import { buildUnifiedEvidence, mapBuySellToDirection } from "./common.js";
 
 const MAX_STRUCTURE_EVENTS = 16;
 
+/**
+ * MS-004 — Convert HFM/MIF structure candle times to ISO-8601 UTC.
+ * Source fields named *TimeSec / breakOpenTimeSec are Unix **seconds** (not ms).
+ * Does not apply magnitude heuristics; invalid/non-finite inputs yield null.
+ */
+export function unixSecondsToIsoUtc(unixSec: number | null | undefined): string | null {
+  if (typeof unixSec !== "number" || !Number.isFinite(unixSec)) return null;
+  // Explicit seconds → milliseconds for Date; field contract is Unix seconds.
+  const millis = unixSec * 1000;
+  const date = new Date(millis);
+  if (Number.isNaN(date.getTime())) return null;
+  return date.toISOString();
+}
+
 function mapStructureBiasToDirection(bias: MifStructureBias): MifEvidenceDirection {
   if (bias === "BULLISH" || bias === "BEARISH") return bias;
   return "NEUTRAL";
@@ -39,12 +53,102 @@ function mapDisplacementKindToDirection(kind: MifPriceDisplacementKind): MifEvid
   return "NEUTRAL";
 }
 
+/**
+ * Resolve confirmation occurrence time from the level swing on the assessment.
+ * Uses confirmedAtOpenTimeSec only when present — never fabricates from indexes alone.
+ */
+function resolveStructureEventConfirmationIso(
+  assessment: MifMarketStructureAssessment,
+  event: MifStructureEventRef,
+): string | null {
+  const swingId = event.priorLevelSwingId;
+  if (!swingId) return null;
+  const swing = assessment.swings.find((s) => s.swingId === swingId);
+  if (!swing || swing.status !== "CONFIRMED") return null;
+  if (typeof swing.confirmedAtOpenTimeSec !== "number") return null;
+  return unixSecondsToIsoUtc(swing.confirmedAtOpenTimeSec);
+}
+
 function buildStructureEventEvidence(
   assessment: MifMarketStructureAssessment,
   event: MifStructureEventRef,
   opts?: { analysisId?: string | null; runId?: string | null; snapshotId?: string | null },
 ): MifUnifiedMarketEvidence {
   const direction = mapBuySellToDirection(event.direction);
+  // Occurrence = break candle open time (Unix seconds → ISO UTC). Never invent from assessment wall clock.
+  const occurrenceIso = unixSecondsToIsoUtc(event.breakOpenTimeSec);
+  const confirmationIso = resolveStructureEventConfirmationIso(assessment, event);
+  const measurements = [
+    { id: "eventType", name: "eventType", value: event.type, unit: null, note: null },
+    { id: "status", name: "status", value: event.status, unit: null, note: null },
+    {
+      id: "breakCandleIndex",
+      name: "breakCandleIndex",
+      value: event.breakCandleIndex,
+      unit: null,
+      note: null,
+    },
+    {
+      id: "breakOpenTimeSec",
+      name: "breakOpenTimeSec",
+      value: Number.isFinite(event.breakOpenTimeSec) ? event.breakOpenTimeSec : null,
+      unit: "unix_seconds",
+      note: "STRUCTURE_EVENT occurrence source (Unix seconds)",
+    },
+  ];
+  if (confirmationIso != null) {
+    measurements.push({
+      id: "confirmationTime",
+      name: "confirmationTime",
+      value: confirmationIso,
+      unit: "iso8601_utc",
+      note: "Level swing confirmedAtOpenTimeSec (Unix seconds → ISO); distinct from eventTime/observedAt",
+    });
+  }
+  if (event.levelSwingConfirmedAtIndex != null) {
+    measurements.push({
+      id: "levelSwingConfirmedAtIndex",
+      name: "levelSwingConfirmedAtIndex",
+      value: event.levelSwingConfirmedAtIndex,
+      unit: null,
+      note: null,
+    });
+  }
+  if (event.levelSwingPivotIndex != null) {
+    measurements.push({
+      id: "levelSwingPivotIndex",
+      name: "levelSwingPivotIndex",
+      value: event.levelSwingPivotIndex,
+      unit: null,
+      note: null,
+    });
+  }
+  if (event.trendStateAtEvent != null) {
+    measurements.push({
+      id: "trendStateAtEvent",
+      name: "trendStateAtEvent",
+      value: event.trendStateAtEvent,
+      unit: null,
+      note: null,
+    });
+  }
+  if (event.causalRuleId != null) {
+    measurements.push({
+      id: "causalRuleId",
+      name: "causalRuleId",
+      value: event.causalRuleId,
+      unit: null,
+      note: null,
+    });
+  }
+
+  const warnings: string[] = [];
+  if (occurrenceIso == null) {
+    warnings.push(
+      "STRUCTURE_EVENT occurrence time unavailable: breakOpenTimeSec missing or invalid (Unix seconds)",
+    );
+  }
+
   return buildUnifiedEvidence({
     sourceEngine: assessment.engineId,
     engineVersion: assessment.engineVersion,
@@ -53,11 +157,15 @@ function buildStructureEventEvidence(
     timeframe: assessment.timeframe,
     instrument: assessment.instrument,
     direction,
-    eventTime: assessment.assessmentTimestamp,
+    // MS-004: eventTime = market occurrence; observedAt = assessment observation.
+    eventTime: occurrenceIso,
     observedAt: assessment.assessmentTimestamp,
     candleStatus: null,
-    warnings: [],
-    limitations: ["Structure event — analytical only"],
+    warnings,
+    limitations: [
+      "Structure event — analytical only",
+      "eventTime=breakOpenTimeSec(Unix seconds→ISO UTC); observedAt=assessmentTimestamp; confirmationTime=level swing confirmedAtOpenTimeSec when available",
+    ],
     levels: [
       {
         id: event.eventId,
@@ -67,17 +175,7 @@ function buildStructureEventEvidence(
         note: event.eventKey,
       },
     ],
-    measurements: [
-      { id: "eventType", name: "eventType", value: event.type, unit: null, note: null },
-      { id: "status", name: "status", value: event.status, unit: null, note: null },
-      {
-        id: "breakCandleIndex",
-        name: "breakCandleIndex",
-        value: event.breakCandleIndex,
-        unit: null,
-        note: null,
-      },
-    ],
+    measurements,
     score: {
       confidenceType: "STRUCTURE_CONFIDENCE",
       value: null,
