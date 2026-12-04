@@ -38,8 +38,20 @@ export {
 } from "./validate.js";
 
 export { detectSwings } from "./swings.js";
+export type { DetectSwingsOptions } from "./swings.js";
 export { classifyConfirmedSwings, resolveTrendState } from "./classify.js";
 export { detectStructureEvents } from "./events.js";
+export {
+  CAUSAL_STRUCTURE_RULE_ID,
+  detectStructureEventsCausal,
+  publishCausalEventDecisions,
+  publishCausalSwingConfirms,
+} from "./events-causal.js";
+export type {
+  CausalEventDecision,
+  CausalStructureEventsResult,
+  CausalSwingConfirmDecision,
+} from "./events-causal.js";
 export { buildStructureZones } from "./zones.js";
 
 export { detectMarketStructure, fromUnifiedCandles } from "./detect.js";

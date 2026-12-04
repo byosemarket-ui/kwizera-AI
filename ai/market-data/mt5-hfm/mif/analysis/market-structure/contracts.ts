@@ -1,7 +1,10 @@
-/** Phase 5D.6 — dedicated Market Structure Assessment contracts. */
+/** Phase 5D.6 — dedicated Market Structure Assessment contracts (HFM_MT5). */
 export const MIF_MARKET_STRUCTURE_CONTRACT_ID = "kwizera.mif.market-structure.v1" as const;
-export const MIF_MARKET_STRUCTURE_CONTRACT_VERSION = "1.0.0" as const;
+/** 1.1.0 — additive confirmedAtIndex + causal event semantics (P2 MS-001). */
+export const MIF_MARKET_STRUCTURE_CONTRACT_VERSION = "1.1.0" as const;
 export const MIF_MARKET_STRUCTURE_ENGINE_ID = "mif-market-structure" as const;
-export const MIF_MARKET_STRUCTURE_ENGINE_VERSION = "1.0.0" as const;
+export const MIF_MARKET_STRUCTURE_ENGINE_VERSION = "1.1.0" as const;
 export const MIF_MARKET_STRUCTURE_POLICY_ID = "mif-hfm-market-structure" as const;
-export const MIF_MARKET_STRUCTURE_POLICY_VERSION = "1.0.0" as const;
+export const MIF_MARKET_STRUCTURE_POLICY_VERSION = "1.1.0" as const;
+/** HFM-only causal BOS/CHoCH rule id (does not change shared legacy RULE_VERSION). */
+export const MIF_MARKET_STRUCTURE_CAUSAL_RULE_ID = "market-structure-causal-v1" as const;

@@ -74,8 +74,17 @@ export interface StructureSwing {
   kind: SwingKind;
   price: number;
   time: number;
+  /** Pivot index — where the swing HIGH/LOW printed (0-based structure array). */
   index: number;
   status: SwingStatus;
+  /**
+   * First structure-array index at which the swing became knowable.
+   * Set only when status=CONFIRMED: pivotIndex + swingRight with a fully closed right window.
+   * Null/undefined when provisional or unconfirmed.
+   */
+  confirmedAtIndex?: number | null;
+  /** candles[confirmedAtIndex].time when confirmed; otherwise null/undefined. */
+  confirmedAtTime?: number | null;
   evidence: string[];
 }
 
@@ -103,6 +112,14 @@ export interface StructureEvent {
   evidence: string[];
   /** Dedup key: `${type}:${direction}:${levelTime}:${breakCandleTime}` */
   eventKey: string;
+  /** Present on HFM causal events only — trend used at the event boundary. */
+  trendStateAtEvent?: TrendState;
+  /** Present on HFM causal events only — pivot index of the level swing. */
+  levelSwingPivotIndex?: number;
+  /** Present on HFM causal events only — confirmation index of the level swing. */
+  levelSwingConfirmedAtIndex?: number | null;
+  /** Present on HFM causal events only — causal rule identity. */
+  causalRuleId?: string;
 }
 
 export interface StructureZone {

@@ -47,15 +47,29 @@ function isSwingLowAt(
   return true;
 }
 
+export interface DetectSwingsOptions {
+  /**
+   * When true, skip the published maxSwings truncation.
+   * Used by HFM causal analysis so internal classification retains full series history.
+   * Default false — preserves legacy publication behavior for all existing callers.
+   */
+  skipMaxSwingsCap?: boolean;
+}
+
 /**
  * Detect fractal swings on a candle series (ascending, unique times).
  * `closedCount` = number of leading closed candles; indices >= closedCount are forming.
+ *
+ * Additive confirmation metadata (behavior-preserving for status geometry):
+ * - CONFIRMED ⇒ confirmedAtIndex = pivotIndex + swingRight (full closed right window).
+ * - PROVISIONAL ⇒ confirmedAtIndex = null.
  */
 export function detectSwings(
   candles: StructureCandle[],
   closedCount: number,
   params: StructureRuleParams,
   includeForming: boolean,
+  options?: DetectSwingsOptions,
 ): StructureSwing[] {
   const left = Math.max(1, Math.floor(params.swingLeft));
   const right = Math.max(1, Math.floor(params.swingRight));
@@ -81,57 +95,42 @@ export function detectSwings(
     }
     const pivotIsForming = i >= closedCount || !isStructureCandleClosed(candles[i]!);
 
-    // Geometry uses full right when available; partial/empty right → provisional candidate.
-    if (!isSwingHighAt(candles, i, left, effectiveRight)) {
-      // not a high
-    } else {
+    const pushSwing = (kind: SwingKind, price: number): void => {
       const status =
         rightComplete && !rightIncludesForming && !pivotIsForming
           ? "CONFIRMED"
           : "PROVISIONAL";
       const candle = candles[i]!;
+      const confirmedAtIndex = status === "CONFIRMED" ? i + right : null;
+      const confirmedAtTime =
+        confirmedAtIndex != null ? candles[confirmedAtIndex]!.time : null;
       swings.push({
-        id: swingId("HIGH", candle.time, i),
-        kind: "HIGH",
-        price: candle.high,
+        id: swingId(kind, candle.time, i),
+        kind,
+        price,
         time: candle.time,
         index: i,
         status,
+        confirmedAtIndex,
+        confirmedAtTime,
         evidence: [
-          `Fractal HIGH at index ${i} (L=${left}, R=${right})`,
-          `price=${candle.high} time=${candle.time}`,
+          `Fractal ${kind} at index ${i} (L=${left}, R=${right})`,
+          `price=${price} time=${candle.time}`,
           status === "CONFIRMED"
-            ? "Right window fully closed — CONFIRMED"
+            ? `Right window fully closed — CONFIRMED at index ${confirmedAtIndex}`
             : rightIncludesForming || pivotIsForming
               ? "Forming candle in window or pivot — PROVISIONAL"
               : "Right confirmation window incomplete — PROVISIONAL",
         ],
       });
-    }
+    };
 
+    // Geometry uses full right when available; partial/empty right → provisional candidate.
+    if (isSwingHighAt(candles, i, left, effectiveRight)) {
+      pushSwing("HIGH", candles[i]!.high);
+    }
     if (isSwingLowAt(candles, i, left, effectiveRight)) {
-      const status =
-        rightComplete && !rightIncludesForming && !pivotIsForming
-          ? "CONFIRMED"
-          : "PROVISIONAL";
-      const candle = candles[i]!;
-      swings.push({
-        id: swingId("LOW", candle.time, i),
-        kind: "LOW",
-        price: candle.low,
-        time: candle.time,
-        index: i,
-        status,
-        evidence: [
-          `Fractal LOW at index ${i} (L=${left}, R=${right})`,
-          `price=${candle.low} time=${candle.time}`,
-          status === "CONFIRMED"
-            ? "Right window fully closed — CONFIRMED"
-            : rightIncludesForming || pivotIsForming
-              ? "Forming candle in window or pivot — PROVISIONAL"
-              : "Right confirmation window incomplete — PROVISIONAL",
-        ],
-      });
+      pushSwing("LOW", candles[i]!.low);
     }
   }
 
@@ -140,7 +139,7 @@ export function detectSwings(
     return a.kind.localeCompare(b.kind);
   });
 
-  if (swings.length > params.maxSwings) {
+  if (!options?.skipMaxSwingsCap && swings.length > params.maxSwings) {
     return swings.slice(swings.length - params.maxSwings);
   }
   return swings;

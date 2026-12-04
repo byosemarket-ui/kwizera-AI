@@ -1,10 +1,12 @@
 /**
- * Phase 5D.6 — Market Structure Assessment types.
+ * Phase 5D.6 — Market Structure Assessment types (HFM_MT5).
  * Wraps forex-structure swings/events without look-ahead or fabrication.
+ * P2 MS-001: additive confirmedAtIndex + causal event metadata.
  */
 import type { MifCanonicalInstrument } from "../../canonical/instrument.js";
 import type { MifProviderId, MifSafetyFlags } from "../../canonical/types.js";
 import type {
+  MIF_MARKET_STRUCTURE_CAUSAL_RULE_ID,
   MIF_MARKET_STRUCTURE_CONTRACT_ID,
   MIF_MARKET_STRUCTURE_CONTRACT_VERSION,
 } from "./contracts.js";
@@ -29,7 +31,15 @@ export interface MifStructureSwingRef {
   status: "CONFIRMED" | "PROVISIONAL" | "UNCONFIRMED";
   price: number;
   openTimeSec: number;
+  /** Pivot index in the adapted structure candle array. */
   candleIndex: number;
+  /**
+   * Index at which the swing became knowable (pivotIndex + swingRight when CONFIRMED).
+   * Null when provisional / unconfirmed.
+   */
+  confirmedAtIndex: number | null;
+  /** openTimeSec of the confirming candle; null when not confirmed. */
+  confirmedAtOpenTimeSec: number | null;
   classification: "HH" | "HL" | "LH" | "LL" | "EQUAL_HIGH" | "EQUAL_LOW" | null;
   priorSwingId: string | null;
 }
@@ -44,6 +54,14 @@ export interface MifStructureEventRef {
   priorLevelSwingId: string | null;
   breakOpenTimeSec: number;
   breakCandleIndex: number;
+  /** Causal trend used at the event boundary. */
+  trendStateAtEvent: "BULLISH" | "BEARISH" | "RANGE" | "UNKNOWN" | null;
+  /** Pivot index of the level swing. */
+  levelSwingPivotIndex: number | null;
+  /** Confirmation index of the level swing. */
+  levelSwingConfirmedAtIndex: number | null;
+  /** Causal rule identity. */
+  causalRuleId: typeof MIF_MARKET_STRUCTURE_CAUSAL_RULE_ID | string | null;
 }
 
 export interface MifMarketStructureAssessment extends MifSafetyFlags {
@@ -63,6 +81,8 @@ export interface MifMarketStructureAssessment extends MifSafetyFlags {
   assessmentTimestamp: string;
   status: MifMarketStructureStatus;
   bias: MifStructureBias;
+  /** HFM causal rule id when causal analysis ran; null on empty/gate paths. */
+  causalRuleId: typeof MIF_MARKET_STRUCTURE_CAUSAL_RULE_ID | string | null;
   confirmedSwingCount: number;
   provisionalSwingCount: number;
   swings: readonly MifStructureSwingRef[];

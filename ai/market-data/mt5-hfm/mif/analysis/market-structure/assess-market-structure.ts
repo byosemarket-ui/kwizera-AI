@@ -1,13 +1,18 @@
 /**
- * Phase 5D.6 — assessMifMarketStructure.
- * Reuses forex-structure swings/classify/events. No look-ahead. No fabrication.
+ * Phase 5D.6 — assessMifMarketStructure (HFM_MT5).
+ * P2 MS-001: causal BOS/CHoCH via detectStructureEventsCausal.
+ * Reuses forex-structure swings/classify. No look-ahead. No fabrication.
+ * Legacy detectStructureEvents / detectMarketStructure are NOT used here.
  */
 import { createHash } from "node:crypto";
 import {
   classifyConfirmedSwings,
   resolveTrendState,
 } from "../../../../../forex-structure/classify.js";
-import { detectStructureEvents } from "../../../../../forex-structure/events.js";
+import {
+  CAUSAL_STRUCTURE_RULE_ID,
+  detectStructureEventsCausal,
+} from "../../../../../forex-structure/events-causal.js";
 import { DEFAULT_STRUCTURE_PARAMS, mergeStructureParams } from "../../../../../forex-structure/params.js";
 import { detectSwings } from "../../../../../forex-structure/swings.js";
 import type { StructureRuleParams } from "../../../../../forex-structure/types.js";
@@ -26,6 +31,7 @@ import {
   resolveStructureConfirmedAnchorGate,
 } from "../quality/structure-confirmed-anchors.js";
 import {
+  MIF_MARKET_STRUCTURE_CAUSAL_RULE_ID,
   MIF_MARKET_STRUCTURE_CONTRACT_ID,
   MIF_MARKET_STRUCTURE_CONTRACT_VERSION,
   MIF_MARKET_STRUCTURE_ENGINE_ID,
@@ -101,6 +107,7 @@ export function assessMifMarketStructure(
   ): MifMarketStructureAssessment => {
     const id = inputIdentity({
       contractId: MIF_MARKET_STRUCTURE_CONTRACT_ID,
+      contractVersion: MIF_MARKET_STRUCTURE_CONTRACT_VERSION,
       providerSymbol,
       timeframe,
       status,
@@ -124,6 +131,7 @@ export function assessMifMarketStructure(
       assessmentTimestamp,
       status,
       bias: "UNKNOWN",
+      causalRuleId: null,
       confirmedSwingCount: 0,
       provisionalSwingCount: 0,
       swings: [],
@@ -163,24 +171,33 @@ export function assessMifMarketStructure(
     );
   }
 
-  const swingsRaw = detectSwings(
+  // Internal: retain full swing history for causal classification (publish cap applied later).
+  const swingsInternal = detectSwings(
     adapted.structureCandles,
     adapted.closedCount,
     params,
     false, // never confirm with forming
+    { skipMaxSwingsCap: true },
   );
-  const classifications = classifyConfirmedSwings(swingsRaw, params);
+  const classifications = classifyConfirmedSwings(swingsInternal, params);
   const classById = new Map(classifications.map((c) => [c.swingId, c]));
-  const confirmedSwingCount = swingsRaw.filter((s) => s.status === "CONFIRMED").length;
-  const trendState = resolveTrendState(confirmedSwingCount, classifications, params);
-  const eventsRaw = detectStructureEvents(
+  const confirmedInternal = swingsInternal.filter((s) => s.status === "CONFIRMED");
+  const tipTrendState = resolveTrendState(confirmedInternal.length, classifications, params);
+
+  // P2 MS-001: causal events — never pass terminal tipTrendState into historical scan.
+  const causal = detectStructureEventsCausal(
     adapted.structureCandles,
     adapted.closedCount,
-    swingsRaw,
-    trendState,
+    swingsInternal,
     params,
     false,
   );
+
+  // Publication retention: maxSwings / maxEvents (events already capped in causal API).
+  const swingsRaw =
+    swingsInternal.length > params.maxSwings
+      ? swingsInternal.slice(swingsInternal.length - params.maxSwings)
+      : swingsInternal;
 
   const swings: MifStructureSwingRef[] = swingsRaw.map((s) => {
     const cls = classById.get(s.id);
@@ -190,6 +207,10 @@ export function assessMifMarketStructure(
         : s.status === "PROVISIONAL"
           ? "PROVISIONAL"
           : "UNCONFIRMED";
+    const confirmedAtIndex =
+      typeof s.confirmedAtIndex === "number" ? s.confirmedAtIndex : null;
+    const confirmedAtOpenTimeSec =
+      typeof s.confirmedAtTime === "number" ? s.confirmedAtTime : null;
     return {
       swingId: s.id,
       kind: s.kind,
@@ -197,12 +218,14 @@ export function assessMifMarketStructure(
       price: s.price,
       openTimeSec: s.time,
       candleIndex: s.index,
+      confirmedAtIndex: status === "CONFIRMED" ? confirmedAtIndex : null,
+      confirmedAtOpenTimeSec: status === "CONFIRMED" ? confirmedAtOpenTimeSec : null,
       classification: (cls?.label as MifStructureSwingRef["classification"]) ?? null,
       priorSwingId: cls?.priorSwingId ?? null,
     };
   });
 
-  const events: MifStructureEventRef[] = eventsRaw.map((e) => ({
+  const events: MifStructureEventRef[] = causal.events.map((e) => ({
     eventId: e.id,
     eventKey: e.eventKey,
     type: e.type === "CHOCH" ? "CHOCH" : "BOS",
@@ -212,6 +235,12 @@ export function assessMifMarketStructure(
     priorLevelSwingId: e.levelSwingId ?? null,
     breakOpenTimeSec: e.breakCandleTime,
     breakCandleIndex: e.breakCandleIndex,
+    trendStateAtEvent: e.trendStateAtEvent ?? null,
+    levelSwingPivotIndex:
+      typeof e.levelSwingPivotIndex === "number" ? e.levelSwingPivotIndex : null,
+    levelSwingConfirmedAtIndex:
+      typeof e.levelSwingConfirmedAtIndex === "number" ? e.levelSwingConfirmedAtIndex : null,
+    causalRuleId: e.causalRuleId ?? MIF_MARKET_STRUCTURE_CAUSAL_RULE_ID,
   }));
 
   const confirmed = swings.filter((s) => s.status === "CONFIRMED");
@@ -231,16 +260,16 @@ export function assessMifMarketStructure(
   }
 
   let status: MifMarketStructureStatus = "VALID";
-  if (confirmed.length < params.minConfirmedSwingsForTrend) {
+  if (confirmedInternal.length < params.minConfirmedSwingsForTrend) {
     status = "INSUFFICIENT_DATA";
   } else if (gate.qualityStatus === "WARNING" || gate.qualityStatus === "DEGRADED") {
     status = gate.qualityStatus === "DEGRADED" ? "DEGRADED" : "WARNING";
-  } else if (trendState === "UNKNOWN") {
+  } else if (tipTrendState === "UNKNOWN") {
     status = "WARNING";
   }
 
-  // Structural transition signal when latest event is CHOCH
-  let bias = mapBias(trendState);
+  // Tip bias from tip/terminal classification (TRANSITION quirk deferred — unchanged).
+  let bias = mapBias(tipTrendState);
   const lastEvt = events.length ? events[events.length - 1] : null;
   if (lastEvt?.type === "CHOCH" && lastEvt.status === "CONFIRMED") {
     bias = "TRANSITION";
@@ -253,6 +282,7 @@ export function assessMifMarketStructure(
     engineVersion: MIF_MARKET_STRUCTURE_ENGINE_VERSION,
     policyId: MIF_MARKET_STRUCTURE_POLICY_ID,
     policyVersion: MIF_MARKET_STRUCTURE_POLICY_VERSION,
+    causalRuleId: CAUSAL_STRUCTURE_RULE_ID,
     providerSymbol,
     timeframe,
     closedCount: adapted.closedCount,
@@ -278,6 +308,7 @@ export function assessMifMarketStructure(
     assessmentTimestamp,
     status,
     bias,
+    causalRuleId: MIF_MARKET_STRUCTURE_CAUSAL_RULE_ID,
     confirmedSwingCount: confirmed.length,
     provisionalSwingCount: provisional.length,
     swings,
@@ -286,6 +317,7 @@ export function assessMifMarketStructure(
     qualityRef,
     diagnosticsSummary:
       `bias=${bias}; confirmed=${confirmed.length}; provisional=${provisional.length}; events=${events.length}`
+      + `; causal=${CAUSAL_STRUCTURE_RULE_ID}`
       + `; formingExcluded=${adapted.issues.filter((i) => i.code === "FORMING_EXCLUDED").length}`,
     placesOrders: false,
     mutatesBroker: false,
