@@ -154,13 +154,21 @@ function appendStructureEventTimestampProvenance(
       "MS-004 assessment observation time (not market occurrence)",
     ),
   );
-  for (const ev of events.slice(-4)) {
+  // MS-007 newest-first ledger — sample the tip (newest) events, not the oldest.
+  for (const ev of events.slice(0, 4)) {
     const eventTime = unixSecondsToIsoUtc(ev.breakOpenTimeSec);
     const confSwingId = ev.priorLevelSwingId;
     let confirmationTime: string | null = null;
     if (confSwingId) {
+      const published = Array.isArray(ms.swings) ? ms.swings : [];
+      const graphSwings =
+        ms.canonicalSwingGraph && Array.isArray(ms.canonicalSwingGraph.swings)
+          ? ms.canonicalSwingGraph.swings
+          : [];
+      // Exact swingId match; published first, then uncapped graph (MS-008 pattern).
       const swing =
-        (Array.isArray(ms.swings) ? ms.swings : []).find((s) => s.swingId === confSwingId)
+        published.find((s) => s.swingId === confSwingId)
+        ?? graphSwings.find((s) => s.swingId === confSwingId)
         ?? null;
       if (
         swing

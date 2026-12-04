@@ -63,7 +63,16 @@ function resolveStructureEventConfirmationIso(
 ): string | null {
   const swingId = event.priorLevelSwingId;
   if (!swingId) return null;
-  const swing = assessment.swings.find((s) => s.swingId === swingId);
+  const published = Array.isArray(assessment.swings) ? assessment.swings : [];
+  const graphSwings =
+    assessment.canonicalSwingGraph && Array.isArray(assessment.canonicalSwingGraph.swings)
+      ? assessment.canonicalSwingGraph.swings
+      : [];
+  // Exact swingId; published retention window first, then uncapped canonical graph.
+  const swing =
+    published.find((s) => s.swingId === swingId)
+    ?? graphSwings.find((s) => s.swingId === swingId)
+    ?? null;
   if (!swing || swing.status !== "CONFIRMED") return null;
   if (typeof swing.confirmedAtOpenTimeSec !== "number") return null;
   return unixSecondsToIsoUtc(swing.confirmedAtOpenTimeSec);

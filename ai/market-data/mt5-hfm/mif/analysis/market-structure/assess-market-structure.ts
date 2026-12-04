@@ -330,10 +330,11 @@ export function assessMifMarketStructure(
     status = "WARNING";
   }
 
-  // Tip bias from tip/terminal classification (TRANSITION quirk deferred — unchanged).
+  // Tip bias from tip/terminal classification.
+  // MS-007 publishes events newest-first — tip CHOCH is index 0, not length-1.
   let bias = mapBias(tipTrendState);
-  const lastEvt = events.length ? events[events.length - 1] : null;
-  if (lastEvt?.type === "CHOCH" && lastEvt.status === "CONFIRMED") {
+  const tipEvt = events.length ? events[0] : null;
+  if (tipEvt?.type === "CHOCH" && tipEvt.status === "CONFIRMED") {
     bias = "TRANSITION";
   }
 
