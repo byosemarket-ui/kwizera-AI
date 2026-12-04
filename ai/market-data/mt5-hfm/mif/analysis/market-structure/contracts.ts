@@ -1,4 +1,12 @@
-/** Phase 5D.6 — dedicated Market Structure Assessment contracts (HFM_MT5). */
+/**
+ * Phase 5D.6 — dedicated Market Structure Assessment contracts (HFM_MT5).
+ *
+ * Policy notes (Step 10 Design V2):
+ * - MS-006: MIF vs Charts are dual-purpose products; equality requires equalized
+ *   closed window + params + includeForming (see forex-structure/params.ts).
+ * - MS-007: events remain an occurrence ledger (CONFIRMED|CANDIDATE) with
+ *   newest-first maxEvents retention — no supersession FSM fields.
+ */
 export const MIF_MARKET_STRUCTURE_CONTRACT_ID = "kwizera.mif.market-structure.v1" as const;
 /**
  * 1.2.0 — additive swing evidence / classification provenance (MS-008).

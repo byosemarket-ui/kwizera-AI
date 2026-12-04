@@ -1,6 +1,12 @@
 /**
  * Deterministic market structure detection engine — Phase 38D.
  * Swings → classifications → trend → BOS/CHoCH → zones.
+ *
+ * Step 10 / MS-006: This Charts/shared entry slices closed history to
+ * `params.scanBars` before detection. HFM MIF Market Structure uses a separate
+ * orchestration path (`assessMifMarketStructure` + causal events) and must not
+ * be assumed identical unless windows/params/includeForming are equalized.
+ * Do not merge Charts UX into the HFM MIF path.
  */
 
 import { classifyConfirmedSwings, resolveTrendState } from "./classify.js";

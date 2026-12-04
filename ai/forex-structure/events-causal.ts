@@ -382,8 +382,10 @@ export function detectStructureEventsCausal(
     evaluateBreaks(i, candle, isClosed, isForming, trendState, lastHigh, lastLow);
   }
 
-  // Newest first; cap published events (retention unchanged).
-  // eventDecisions remains the full ascending causal log for prefix-invariance tests.
+  // MS-007 occurrence ledger: newest-first publication; truncate at maxEvents only.
+  // Distinct occurrence keys are retained until the tip retention cap — never
+  // deleted because a later break "supersedes" them. eventDecisions remains the
+  // full ascending causal log for prefix-invariance tests.
   events.sort((a, b) => {
     if (a.breakCandleTime !== b.breakCandleTime) return b.breakCandleTime - a.breakCandleTime;
     return a.eventKey.localeCompare(b.eventKey);

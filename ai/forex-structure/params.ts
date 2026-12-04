@@ -19,6 +19,24 @@
  * - Fewer than minConfirmedSwingsForTrend confirmed swings → UNKNOWN
  *
  * BOS/CHoCH only when trend is BULLISH or BEARISH (not UNKNOWN/RANGE).
+ *
+ * ---------------------------------------------------------------------------
+ * Step 10 / MS-006 — MIF vs Charts dual-window policy (Design V2 D6)
+ * ---------------------------------------------------------------------------
+ * Charts `detectMarketStructure` analyzes the trailing `scanBars` closed window
+ * (optional forming tip). HFM MIF Market Structure may receive a longer series
+ * for swings / canonical graph, while causal event scan still respects
+ * `scanBars`. Numerical inequality across products is expected unless inputs,
+ * params, includeForming, and closed window length are equalized. Limits below
+ * (maxSwings/maxEvents/scanBars) are intentional and unchanged (Design V2 D7).
+ *
+ * ---------------------------------------------------------------------------
+ * Step 10 / MS-007 — Structure event occurrence ledger (Design V2 D5)
+ * ---------------------------------------------------------------------------
+ * BOS/CHoCH entries are historical occurrences (CONFIRMED|CANDIDATE), not
+ * stateful level claims. Identity is the occurrence key; newer distinct breaks
+ * do not invalidate older ones. Publication retains newest-first up to
+ * `maxEvents` (default 20). There is no ACTIVE/INVALIDATED/SUPERSEDED FSM.
  */
 
 import type { StructureRuleParams } from "./types.js";

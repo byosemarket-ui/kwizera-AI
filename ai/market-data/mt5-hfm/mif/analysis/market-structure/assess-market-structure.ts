@@ -3,6 +3,13 @@
  * P2 MS-001: causal BOS/CHoCH via detectStructureEventsCausal.
  * Reuses forex-structure swings/classify. No look-ahead. No fabrication.
  * Legacy detectStructureEvents / detectMarketStructure are NOT used here.
+ *
+ * Step 10 / MS-006: HFM MIF path is intentionally separate from Charts
+ * `detectMarketStructure` windowing (trailing scanBars + optional forming).
+ * Compare products only under equalized inputs/params/window (parity tests).
+ *
+ * Step 10 / MS-007: Published MS events are an occurrence ledger (retention
+ * capped); they are not a supersession lifecycle over structure levels.
  */
 import { createHash } from "node:crypto";
 import {
