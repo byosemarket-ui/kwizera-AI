@@ -6,6 +6,7 @@ import type { MifMtfDirectionalRelation } from "../../analysis/mtf-relationships
 import type { MifRegimeDirection, MifRegimeStructure, MifRegimeVolatility } from "../../analysis/regime/types.js";
 import type {
   MifDetectionEvidenceRef,
+  MifMarketStructureEvidenceClass,
   MifOpportunityDetectionContext,
 } from "../types.js";
 import type { MifEvidenceFamily } from "../../strategy-intelligence/types.js";
@@ -167,6 +168,53 @@ export function isPresentUsable(e: MifDetectionEvidenceRef | undefined): boolean
   if (e.presence !== "PRESENT") return false;
   if (e.qualityStatus === "BLOCKED" || e.qualityStatus === "MISSING") return false;
   return true;
+}
+
+/**
+ * MS-005 — resolve Market Structure evidence class (dedicated vs regime projection).
+ * Additive field preferred; legacy PARTIAL-projection notes inferred for stored refs.
+ */
+export function resolveMarketStructureEvidenceClass(
+  e: MifDetectionEvidenceRef | undefined | null,
+): MifMarketStructureEvidenceClass | null {
+  if (!e || e.family !== "MARKET_STRUCTURE") return null;
+  if (
+    e.evidenceClass === "DIRECT_PRIMARY"
+    || e.evidenceClass === "DIRECT_EVENTS_ONLY"
+    || e.evidenceClass === "REGIME_PROJECTION"
+  ) {
+    return e.evidenceClass;
+  }
+  const notes = e.notes ?? "";
+  if (
+    /evidenceClass\s*=\s*REGIME_PROJECTION/i.test(notes)
+    || /PARTIAL\s+projection/i.test(notes)
+    || /notDedicatedMarketStructure\s*=\s*TRUE/i.test(notes)
+  ) {
+    return "REGIME_PROJECTION";
+  }
+  if (/evidenceClass\s*=\s*DIRECT_EVENTS_ONLY/i.test(notes)) {
+    return "DIRECT_EVENTS_ONLY";
+  }
+  if (/evidenceClass\s*=\s*DIRECT_PRIMARY/i.test(notes)) {
+    return "DIRECT_PRIMARY";
+  }
+  if (e.presence === "PRESENT" && e.sourceEngine === "mif-market-structure") {
+    return "DIRECT_PRIMARY";
+  }
+  if (e.presence === "PRESENT" && typeof e.sourceEngine === "string" && /regime/i.test(e.sourceEngine)) {
+    return "REGIME_PROJECTION";
+  }
+  return null;
+}
+
+/** True only for dedicated Market Structure evidence (not regime projections). */
+export function isDedicatedMarketStructureEvidence(
+  e: MifDetectionEvidenceRef | undefined | null,
+): boolean {
+  if (!isPresentUsable(e ?? undefined)) return false;
+  const cls = resolveMarketStructureEvidenceClass(e);
+  return cls === "DIRECT_PRIMARY" || cls === "DIRECT_EVENTS_ONLY";
 }
 
 export function resolveRegimeView(ctx: MifOpportunityDetectionContext): ResolvedRegimeView {

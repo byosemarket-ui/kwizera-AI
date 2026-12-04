@@ -65,6 +65,16 @@ export interface MifDetectionEvidenceLevel {
   note: string | null;
 }
 
+/**
+ * MS-005 — additive Market Structure evidence classification.
+ * Distinguishes dedicated MS evidence from regime-derived projections.
+ * Optional for backward compatibility with stored/legacy refs.
+ */
+export type MifMarketStructureEvidenceClass =
+  | "DIRECT_PRIMARY"
+  | "DIRECT_EVENTS_ONLY"
+  | "REGIME_PROJECTION";
+
 export interface MifDetectionEvidenceRef {
   evidenceId: string;
   family: MifEvidenceFamily;
@@ -81,6 +91,11 @@ export interface MifDetectionEvidenceRef {
   qualityStatus: "VALID" | "WARNING" | "DEGRADED" | "BLOCKED" | "MISSING" | "UNKNOWN";
   candleState: MifCandleState | null;
   notes?: string;
+  /**
+   * Additive MS-005 class for MARKET_STRUCTURE family refs.
+   * Absent/undefined on non-structure families and on legacy serialized refs.
+   */
+  evidenceClass?: MifMarketStructureEvidenceClass | null;
   /** Structured numerics / provenance — preferred over notes-only for AI delivery. */
   measurements?: readonly MifDetectionEvidenceMeasurement[];
   /** Source-backed prices for scenario/AI grounding. */

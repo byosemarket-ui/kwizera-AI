@@ -30,6 +30,7 @@ import type {
   MifDetectionEvidenceLevel,
   MifDetectionEvidenceMeasurement,
   MifDetectionEvidenceRef,
+  MifMarketStructureEvidenceClass,
 } from "../opportunity-detection/types.js";
 import {
   classifyRegimeDtiStructureConflict,
@@ -37,6 +38,11 @@ import {
 } from "./engine-conflict.js";
 
 type QualityStatus = MifDetectionEvidenceRef["qualityStatus"];
+
+/** MS-005: dedicated Market Structure evidence only on VALID|WARNING (MS-003 aligned). */
+function dedicatedStructureQuality(q: QualityStatus): boolean {
+  return q === "VALID" || q === "WARNING";
+}
 
 function meas(
   id: string,
@@ -117,6 +123,7 @@ function ref(partial: {
   assessmentTimestamp: string | null;
   candleState: MifCandleState | null;
   notes?: string;
+  evidenceClass?: MifMarketStructureEvidenceClass | null;
   measurements?: readonly MifDetectionEvidenceMeasurement[];
   levels?: readonly MifDetectionEvidenceLevel[];
 }): MifDetectionEvidenceRef {
@@ -136,6 +143,7 @@ function ref(partial: {
     qualityStatus: partial.qualityStatus,
     candleState: partial.candleState,
     ...(partial.notes ? { notes: partial.notes } : {}),
+    ...(partial.evidenceClass != null ? { evidenceClass: partial.evidenceClass } : {}),
     ...(partial.measurements?.length ? { measurements: partial.measurements } : {}),
     ...(partial.levels?.length ? { levels: partial.levels } : {}),
   };
@@ -208,10 +216,16 @@ export function buildProductionEvidenceRefs(
       : input.priceDisplacement?.status,
   );
 
-  const structureEnginePresent =
+  // MS-005: dedicated MS presence — VALID|WARNING only (never DEGRADED/BLOCKED/MISSING/UNKNOWN).
+  const structureDirectPrimary =
     !!input.marketStructure
-    && usableQuality(structureQ)
+    && dedicatedStructureQuality(structureQ)
     && input.marketStructure.primaryRef != null;
+  const structureDirectEventsOnly =
+    !!input.marketStructure
+    && dedicatedStructureQuality(structureQ)
+    && input.marketStructure.primaryRef == null
+    && (input.marketStructure.events?.length ?? 0) > 0;
   const srEnginePresent =
     !!input.supportResistance
     && usableQuality(srQ)
@@ -311,6 +325,7 @@ export function buildProductionEvidenceRefs(
     let sourceInputIdentity: string | null = null;
     let candleState: MifCandleState | null = closedOrTip;
     let notes: string | undefined;
+    let evidenceClass: MifMarketStructureEvidenceClass | null | undefined;
     let measurements: MifDetectionEvidenceMeasurement[] = [];
     let levels: MifDetectionEvidenceLevel[] = [];
 
@@ -491,11 +506,14 @@ export function buildProductionEvidenceRefs(
           break;
         }
         case "MARKET_STRUCTURE": {
-          if (structureEnginePresent) {
+          // MS-005 classification: DIRECT_PRIMARY | DIRECT_EVENTS_ONLY | REGIME_PROJECTION | absent.
+          // DEGRADED MS never becomes dedicated PRESENT via regime fallback.
+          if (structureDirectPrimary) {
             const ms = input.marketStructure!;
             const pref = ms.primaryRef!;
             presence = "PRESENT";
             qualityStatus = structureQ;
+            evidenceClass = "DIRECT_PRIMARY";
             sourceEngine = ms.engineId;
             sourceContractId = ms.contractId;
             sourceContractVersion = ms.contractVersion;
@@ -503,6 +521,7 @@ export function buildProductionEvidenceRefs(
             sourceAssessmentId = ms.assessmentId;
             sourceInputIdentity = ms.inputIdentity;
             notes = [
+              `evidenceClass=DIRECT_PRIMARY`,
               `refId=${pref.refId}`,
               `refType=${pref.refType}`,
               `refSide=${pref.refSide}`,
@@ -520,6 +539,7 @@ export function buildProductionEvidenceRefs(
               `confirmed=TRUE;bias=${ms.bias};engine=${ms.engineId}`,
             ));
             measurements.push(
+              meas("evidenceClass", "DIRECT_PRIMARY", null, "MS-005 dedicated primary Market Structure"),
               meas("symbol", ms.providerSymbol, null, null),
               meas("timeframe", ms.timeframe, null, null),
               meas("bias", ms.bias, null, null),
@@ -535,20 +555,100 @@ export function buildProductionEvidenceRefs(
                 `type=${ev.type};status=${ev.status}`,
               ));
             }
+          } else if (structureDirectEventsOnly) {
+            const ms = input.marketStructure!;
+            const events = ms.events ?? [];
+            presence = "PRESENT";
+            qualityStatus = structureQ;
+            evidenceClass = "DIRECT_EVENTS_ONLY";
+            sourceEngine = ms.engineId;
+            sourceContractId = ms.contractId;
+            sourceContractVersion = ms.contractVersion;
+            sourcePolicyVersion = ms.policyVersion;
+            sourceAssessmentId = ms.assessmentId;
+            sourceInputIdentity = ms.inputIdentity;
+            notes = [
+              `evidenceClass=DIRECT_EVENTS_ONLY`,
+              `primaryRef=ABSENT`,
+              `eventCount=${events.length}`,
+              `bias=${ms.bias}`,
+              `notInventedPrimaryRef=TRUE`,
+            ].join("; ");
+            measurements.push(
+              meas("evidenceClass", "DIRECT_EVENTS_ONLY", null, "MS-005 direct events without primaryRef"),
+              meas("symbol", ms.providerSymbol, null, null),
+              meas("timeframe", ms.timeframe, null, null),
+              meas("bias", ms.bias, null, null),
+              meas("eventCount", events.length, null, null),
+              meas("calculationStatus", ms.status, null, null),
+              meas("dataQualityStatus", structureQ, null, null),
+            );
+            for (const ev of events.slice(-4)) {
+              measurements.push(meas(
+                `event_${ev.type}_${ev.status}`,
+                ev.priceLevel ?? null,
+                "price",
+                `type=${ev.type};status=${ev.status};eventKey=${ev.eventKey}`,
+              ));
+            }
           } else if (structurePartialPresent) {
+            // Regime-only projection — never dedicated MS; preserve regime provenance.
+            const msStatus = input.marketStructure
+              ? mapAssessmentStatus(input.marketStructure.status)
+              : null;
             presence = "PRESENT";
             qualityStatus = regimeQ;
+            evidenceClass = "REGIME_PROJECTION";
             sourceEngine = input.regime!.engineId;
             sourceContractId = input.regime!.contractId;
             sourceContractVersion = input.regime!.contractVersion;
             sourcePolicyVersion = input.regime!.policyVersion;
             sourceAssessmentId = input.regime!.assessmentId;
             sourceInputIdentity = input.regime!.inputIdentity;
-            notes = `PARTIAL projection from regime.structure=${input.regime!.structure}; dedicated structure engine unavailable`;
+            notes = [
+              `evidenceClass=REGIME_PROJECTION`,
+              `PARTIAL projection from regime.structure=${input.regime!.structure}`,
+              `notDedicatedMarketStructure=TRUE`,
+              `dedicatedStructureEngineUnavailable=TRUE`,
+              msStatus != null ? `marketStructureStatus=${msStatus}` : null,
+              msStatus === "DEGRADED"
+                ? `degradedMsNotPromoted=TRUE`
+                : null,
+            ].filter(Boolean).join("; ");
+            measurements.push(
+              meas(
+                "evidenceClass",
+                "REGIME_PROJECTION",
+                null,
+                "MS-005 regime projection — not dedicated Market Structure",
+              ),
+              meas("regimeStructure", input.regime!.structure, null, null),
+              meas("notDedicatedMarketStructure", true, null, null),
+              ...(msStatus != null
+                ? [meas("marketStructureStatus", msStatus, null, "withheld or unusable dedicated MS")]
+                : []),
+            );
           } else {
             presence = "ABSENT";
-            qualityStatus = "MISSING";
-            notes = "MARKET_STRUCTURE — no dedicated or regime projection available";
+            qualityStatus =
+              input.marketStructure != null
+                && (structureQ === "BLOCKED"
+                  || structureQ === "MISSING"
+                  || structureQ === "UNKNOWN"
+                  || structureQ === "DEGRADED")
+                ? structureQ === "DEGRADED"
+                  ? "DEGRADED"
+                  : structureQ === "UNKNOWN"
+                    ? "MISSING"
+                    : structureQ
+                : "MISSING";
+            evidenceClass = null;
+            notes = [
+              "MARKET_STRUCTURE — no dedicated or regime projection available",
+              input.marketStructure
+                ? `marketStructureStatus=${structureQ}`
+                : "marketStructure=ABSENT",
+            ].join("; ");
           }
           break;
         }
@@ -1046,6 +1146,7 @@ export function buildProductionEvidenceRefs(
         assessmentTimestamp: ts,
         candleState,
         notes,
+        evidenceClass: family === "MARKET_STRUCTURE" ? evidenceClass ?? null : undefined,
         measurements,
         levels,
       }),
