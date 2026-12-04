@@ -13,6 +13,7 @@ import {
   MIF_QI_MTF_SKEW_THRESHOLD_UNSET,
   MIF_QI_MTF_SKEW_EXCEEDED,
   MIF_QI_TIMEBASE_MIXED,
+  MIF_QI_TIMEBASE_UNCERTAIN,
   MIF_QI_TIMEFRAME_UNSUPPORTED,
   type MifCanonicalCandle,
 } from "../../../../ai/market-data/mt5-hfm/mif/index";
@@ -246,6 +247,48 @@ describe("Phase 5B.2 Step2 — skew & clock domains", () => {
     expect(r.alignment).toBe("incomparable");
     expect(r.findings.some((f) => f.code === MIF_QI_TIMEBASE_MIXED)).toBe(true);
     expect(r.status).toBe("BLOCKED");
+  });
+
+  it("S5-005: consistent BROKER_SERVER tips remain comparable; UNKNOWN tips stay uncertain", () => {
+    const aligned = assessMifMultiTimeframeQuality({
+      providerSymbol: "XAUUSD",
+      seriesByTimeframe: {
+        H1: [candle({ openTimeSec: 1_700_000_000, timeframe: "H1", timebase: "BROKER_SERVER" })],
+        M15: [
+          candle({
+            openTimeSec: 1_700_000_000,
+            timeframe: "M15",
+            timebase: "BROKER_SERVER",
+            sourceDialect: "unified.candle",
+          }),
+        ],
+      },
+      requirement: {
+        consumerId: "s5-005-aligned",
+        requiredTimeframes: ["H1", "M15"],
+        candleStatePolicy: { mode: "closed_only" },
+        maxTipSkewSec: 3600,
+      },
+    });
+    expect(aligned.alignment).not.toBe("incomparable");
+    expect(aligned.findings.some((f) => f.code === MIF_QI_TIMEBASE_MIXED)).toBe(false);
+    expect(aligned.timebase).toBe("BROKER_SERVER");
+    expect(aligned.findings.some((f) => f.code === MIF_QI_MTF_SKEW_MEASURED)).toBe(true);
+
+    const unknown = assessMifMultiTimeframeQuality({
+      providerSymbol: "XAUUSD",
+      seriesByTimeframe: {
+        H1: [candle({ openTimeSec: 1_700_000_000, timeframe: "H1", timebase: "UNKNOWN" })],
+        M15: [candle({ openTimeSec: 1_700_000_000, timeframe: "M15", timebase: "UNKNOWN" })],
+      },
+      requirement: {
+        consumerId: "s5-005-unknown",
+        requiredTimeframes: ["H1", "M15"],
+        candleStatePolicy: { mode: "closed_only" },
+      },
+    });
+    expect(unknown.timebase).toBe("UNKNOWN");
+    expect(unknown.findings.some((f) => f.code === MIF_QI_TIMEBASE_UNCERTAIN)).toBe(true);
   });
 
   it("deterministic identity ignores assessmentTimestamp", () => {

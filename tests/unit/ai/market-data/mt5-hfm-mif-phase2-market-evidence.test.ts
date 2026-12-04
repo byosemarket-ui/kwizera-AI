@@ -193,17 +193,20 @@ describe("Phase 2 — adapters", () => {
       timeframe: "H1",
       sourceDialect: "unified.candle",
       volumeType: "unknown_collapsed",
-      timebase: "UNKNOWN",
+      timebase: "BROKER_SERVER",
       observedAt: "2024-01-15T12:00:00.000Z",
       candleCount: 120,
     });
     expect(ev.evidenceType).toBe("DIALECT_LIMITATION");
     expect(ev.warnings.some((w) => w.includes("B10"))).toBe(true);
+    expect(ev.warnings).toContain("B10:unknown_collapsed_volume");
+    expect(ev.warnings).toContain("B10:timebase_broker_server_no_offset");
     expect(ev.limitations.some((l) => l.includes("Prefer hfm.historical-bar"))).toBe(true);
+    expect(ev.limitations.some((l) => l.includes("BROKER_SERVER"))).toBe(true);
     expect(ev.measurements.find((m) => m.name === "volumeType")?.value).toBe(
       "unknown_collapsed",
     );
-    expect(ev.measurements.find((m) => m.name === "timebase")?.value).toBe("UNKNOWN");
+    expect(ev.measurements.find((m) => m.name === "timebase")?.value).toBe("BROKER_SERVER");
     expect(ev.score.confidenceType).toBe("NONE");
   });
 

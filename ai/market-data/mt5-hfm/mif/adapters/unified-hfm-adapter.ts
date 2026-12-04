@@ -92,10 +92,11 @@ export function adaptUnifiedHfmHistoricalCandle(
     displaySymbol: candle.displaySymbol,
   });
 
-  // UnifiedCandle JSDoc claims UTC; HFM CopyRates are broker-server. Preserve uncertainty:
-  // timebase UNKNOWN (not silent UTC), offset null.
-  // Collapsed volume lives in collapsedVolume only — tickVolume/realVolume stay null
-  // so consumers never mistake ambiguity for true tick/real source fields.
+  // S5-005 / Option A: after HFM + HISTORICAL + isClosed===true gates above, the
+  // numeric open is HFM CopyRates broker-server domain (unifyHfmMt5Historical does
+  // not convert to UTC). Claim BROKER_SERVER; never invent timezoneOffsetSec.
+  // B10 volume: collapsed volume stays ambiguous — tickVolume/realVolume remain null.
+  // Prefer hfm.historical-bar / hfm.forming-candle when offset/volume provenance matter.
   const mapped = baseCanonicalCandle({
     providerSymbol: symbol,
     timeframe: String(candle.timeframe),
@@ -105,8 +106,7 @@ export function adaptUnifiedHfmHistoricalCandle(
     high: candle.high,
     low: candle.low,
     close: candle.close,
-    // B10: unified dialect never invents tick vs real volume or broker timebase.
-    // Prefer hfm.historical-bar / hfm.forming-candle for volume/timebase-critical paths.
+    // B10: unified dialect never invents tick vs real volume.
     tickVolume: null,
     realVolume: null,
     collapsedVolume: collapsed,
@@ -114,7 +114,7 @@ export function adaptUnifiedHfmHistoricalCandle(
     spread: null,
     candleState: "CLOSED",
     priceBasis: "unspecified",
-    timebase: "UNKNOWN",
+    timebase: "BROKER_SERVER",
     timezoneOffsetSec: null,
     brokerTimestampSec: openTimeSec,
     receivedAt: null,

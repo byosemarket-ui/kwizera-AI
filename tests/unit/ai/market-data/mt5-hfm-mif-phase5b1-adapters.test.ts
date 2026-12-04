@@ -284,13 +284,30 @@ describe("Phase 5B.1 MIF — unified HFM historical adapter", () => {
     if (!open.ok) expect(open.error.code).toBe("UNSUPPORTED_SOURCE_SEMANTICS");
   });
 
-  it("series ignores forming; timebase UNKNOWN; no UTC assumption", () => {
+  it("S5-005: HFM HISTORICAL closed → BROKER_SERVER; offset null; volume B10 preserved", () => {
     const r = adaptUnifiedHfmHistoricalCandle(unified());
     expect(r.ok).toBe(true);
     if (!r.ok) return;
-    expect(r.value.timebase).toBe("UNKNOWN");
+    expect(r.value.timebase).toBe("BROKER_SERVER");
     expect(r.value.timezoneOffsetSec).toBeNull();
+    expect(r.value.volumeType).toBe("unknown_collapsed");
+    expect(r.value.collapsedVolume).toBe(42);
+    expect(r.value.tickVolume).toBeNull();
+    expect(r.value.realVolume).toBeNull();
+    expect(r.value.sourceDialect).toBe("unified.candle");
+  });
 
+  it("S5-005: missing/null/invalid isClosed do not receive BROKER_SERVER guarantee", () => {
+    for (const bad of [undefined, null, "true", 1, {}] as unknown[]) {
+      const r = adaptUnifiedHfmHistoricalCandle(
+        unified({ isClosed: bad as boolean }),
+      );
+      expect(r.ok).toBe(false);
+      if (!r.ok) expect(r.error.code).toBe("UNSUPPORTED_SOURCE_SEMANTICS");
+    }
+  });
+
+  it("series ignores forming; adapted candles claim BROKER_SERVER without inventing offset", () => {
     const series: UnifiedCandleSeries = {
       identity: {
         provider: "HFM_MT5",
@@ -318,6 +335,8 @@ describe("Phase 5B.1 MIF — unified HFM historical adapter", () => {
     expect(s.ok).toBe(true);
     if (!s.ok) return;
     expect(s.value.candles.length).toBe(2);
+    expect(s.value.candles.every((c) => c.timebase === "BROKER_SERVER")).toBe(true);
+    expect(s.value.candles.every((c) => c.timezoneOffsetSec === null)).toBe(true);
     expect(s.value.claimsLiveSubscription).toBe(false);
     expect(s.value.note).toMatch(/forming ignored/i);
   });

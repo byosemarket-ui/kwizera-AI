@@ -1183,6 +1183,13 @@ export function canonicalTimeframeToHfmMt5(tf: CanonicalTimeframeId): string {
   }
 }
 
+/**
+ * Map HFM_MT5 historical candles into the cross-provider UnifiedCandleSeries shape.
+ *
+ * Timestamp domain: `candle.time` remains HFM broker-server CopyRates open seconds.
+ * This function does not convert those values to UTC and does not attach Engine 3
+ * provenance fields (brokerOpenTime / openTimeUtc / offset / normalization status).
+ */
 function unifyHfmMt5Historical(
   result: HfmMt5CandleResult,
   timeframe: CanonicalTimeframeId,

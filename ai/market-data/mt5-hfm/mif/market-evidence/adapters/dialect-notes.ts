@@ -5,7 +5,9 @@ import { buildUnifiedEvidence } from "./common.js";
 
 /**
  * Documented Phase 5B.1 limitation set for unified.candle dialect paths (B10).
- * Prefer hfm.historical-bar / hfm.forming-candle adapters for volume/timebase-critical analysis.
+ * S5-005: HFM HISTORICAL closed candles may report timebase BROKER_SERVER after adapter gates;
+ * volume remains unknown_collapsed. Prefer hfm.historical-bar / hfm.forming-candle when
+ * richer volume, offset, or Engine 3 normalization provenance is required.
  */
 export interface MifUnifiedDialectLimitations {
   limitationId?: string;
@@ -14,7 +16,12 @@ export interface MifUnifiedDialectLimitations {
   sourceDialect: Extract<MifSourceDialect, "unified.candle">;
   /** Observed volume classification on canonical candles from unified path. */
   volumeType: Extract<MifVolumeType, "unknown_collapsed">;
-  timebase: Extract<MifTimebase, "UNKNOWN">;
+  /**
+   * Observed timebase on the unified path.
+   * HFM HISTORICAL closed (post S5-005 gates) → BROKER_SERVER; otherwise UNKNOWN when
+   * provenance is insufficient (unsupported cases remain fail-closed upstream).
+   */
+  timebase: Extract<MifTimebase, "BROKER_SERVER" | "UNKNOWN">;
   observedAt: string;
   candleCount?: number | null;
   notes?: readonly string[];
@@ -38,12 +45,14 @@ export function adaptUnifiedDialectLimitationsToEvidence(
     candleStatus: null,
     warnings: [
       "B10:unknown_collapsed_volume",
-      "B10:timebase_UNKNOWN",
+      input.timebase === "UNKNOWN" ? "B10:timebase_UNKNOWN" : "B10:timebase_broker_server_no_offset",
     ],
     limitations: [
       "B10 — unified.candle collapses tick vs real volume into unknown_collapsed",
-      "B10 — broker timebase remains UNKNOWN on unified historical path",
-      "Prefer hfm.historical-bar / hfm.forming-candle dialect adapters for critical paths",
+      input.timebase === "BROKER_SERVER"
+        ? "B10/S5-005 — HFM HISTORICAL closed unified path may claim BROKER_SERVER; timezoneOffsetSec stays null (no invented offset)"
+        : "B10 — unified path timebase UNKNOWN when HFM HISTORICAL closed provenance is not established",
+      "Prefer hfm.historical-bar / hfm.forming-candle dialect adapters for volume detail, broker offset, and Engine 3 normalization metadata",
       ...(input.notes ?? []),
     ],
     measurements: [
