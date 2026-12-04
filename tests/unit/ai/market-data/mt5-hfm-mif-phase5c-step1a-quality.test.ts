@@ -1,12 +1,17 @@
 /**
  * Phase 5C Step 1A — analytical quality gate.
+ * S6-002: documents/tests downstream BLOCKED enforcement (qualityGate remains pass-through).
  */
 import { describe, it, expect } from "vitest";
 import {
   assessMifDataIntegrity,
   baseCanonicalCandle,
   evaluateMifAnalyticalQualityGate,
+  getDefaultMifStrategyIntelligenceRegistry,
+  MIF_QI_UNSUPPORTED_CANDLE_STATE,
+  validateDetectorEvidence,
   type MifCanonicalCandle,
+  type MifOpportunityDetectionContext,
 } from "../../../../ai/market-data/mt5-hfm/mif/index";
 
 function candle(openTimeSec: number): MifCanonicalCandle {
@@ -150,5 +155,89 @@ describe("Phase 5C Step1A — analytical quality gate", () => {
     });
     expect(integrity.doesNotApproveAiReasoning).toBe(true);
     expect((integrity as { approvedForAiReasoning?: boolean }).approvedForAiReasoning).toBeUndefined();
+  });
+
+  it("S6-002: naturally BLOCKED Step1 integrity cannot allow confirmed analytical anchors", () => {
+    // Production engines typically allow VALID|WARNING only — never BLOCKED.
+    const integrity = assessMifDataIntegrity({
+      candles: [
+        baseCanonicalCandle({
+          providerSymbol: "XAUUSD",
+          timeframe: "H1",
+          openTimeSec: 1_700_000_000,
+          closeTimeSec: 1_700_003_600,
+          open: 100,
+          high: 101,
+          low: 99,
+          close: 100.5,
+          tickVolume: 1,
+          realVolume: null,
+          collapsedVolume: null,
+          volumeType: "tick",
+          spread: null,
+          candleState: "INVALID",
+          priceBasis: "bid",
+          timebase: "BROKER_SERVER",
+          timezoneOffsetSec: null,
+          brokerTimestampSec: 1_700_000_000,
+          receivedAt: null,
+          availableAt: null,
+          availabilityStatus: "KNOWN",
+          sourceDialect: "hfm.historical-bar",
+          sourceProvenance: "test",
+          sourceMode: "HISTORICAL",
+          sourceDataQuality: "ok",
+          validation: { status: "ok", errors: [], warnings: [] },
+          instrument: null,
+        }),
+      ],
+      providerSymbol: "XAUUSD",
+      timeframe: "H1",
+      assessmentTimestamp: "2024-01-01T00:00:00.000Z",
+    });
+    expect(integrity.status).toBe("BLOCKED");
+    expect(integrity.blockingCodes).toContain(MIF_QI_UNSUPPORTED_CANDLE_STATE);
+
+    const productionLikeAllow = ["VALID", "WARNING"] as const;
+    const gate = evaluateMifAnalyticalQualityGate({
+      quality: { kind: "step1-data-integrity", assessment: integrity },
+      allowedStatusesForConfirmedAnchors: productionLikeAllow,
+    });
+    expect(gate.allowsConfirmedAnchors).toBe(false);
+    expect(gate.reasonCode).toBe("QUALITY_BLOCKED");
+    expect(gate.analyticalStatusHint).toBe("BLOCKED");
+    expect(gate.doesNotApproveAiReasoning).toBe(true);
+  });
+
+  it("S6-002: BLOCKED dataQualityStatus cannot pass OD evidence validation as confirmed opportunity", () => {
+    const strategy = getDefaultMifStrategyIntelligenceRegistry().getStrategy("RANGE");
+    expect(strategy).toBeTruthy();
+    const context = {
+      contextVersion: "1.0.0",
+      providerId: "HFM_MT5",
+      providerSymbol: "XAUUSD",
+      instrument: null,
+      assessmentTimestamp: "2024-01-01T00:00:00.000Z",
+      timebase: "BROKER_SERVER",
+      dataQualityStatus: "BLOCKED",
+      availableTimeframeRoles: ["INTERMEDIATE_STRUCTURE"],
+      evidence: [],
+      regime: null,
+      harmonic: null,
+      fibonacci: null,
+      chartPatterns: null,
+      unified: null,
+      mtfRelationships: null,
+      placesOrders: false,
+      mutatesBroker: false,
+      acceptsForExecution: false,
+      doesNotApproveAiReasoning: true,
+      analyticalDetectionContextOnly: true,
+    } as unknown as MifOpportunityDetectionContext;
+
+    const v = validateDetectorEvidence({ strategy: strategy!, context });
+    expect(v.ok).toBe(false);
+    expect(v.reasonCodes).toContain("BLOCKED_BY_DATA_QUALITY");
+    expect(v.explanation).toMatch(/blocked by data quality BLOCKED/i);
   });
 });

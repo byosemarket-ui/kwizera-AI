@@ -51,7 +51,7 @@ function candle(over: Partial<MifCanonicalCandle> & { openTimeSec: number }): Mi
 }
 
 describe("Phase 5B.2 Step1 — coverage", () => {
-  it("empty series is degraded with EMPTY_SERIES; no universal 30 rule", () => {
+  it("empty series without explicit coverage requirement remains DEGRADED (S6-004)", () => {
     const r = assessMifDataIntegrity({
       candles: [],
       providerSymbol: "EURUSD",
@@ -60,8 +60,44 @@ describe("Phase 5B.2 Step1 — coverage", () => {
     expect(r.coverage.observedCandleCount).toBe(0);
     expect(r.coverage.satisfiesExplicitRequirement).toBeNull();
     expect(r.coverage.requiredMinValidCandles).toBeNull();
-    expect(r.findings.some((f) => f.code === MIF_QI_EMPTY_SERIES)).toBe(true);
+    const empty = r.findings.find((f) => f.code === MIF_QI_EMPTY_SERIES);
+    expect(empty).toBeTruthy();
+    expect(empty!.severity).toBe("degraded");
     expect(r.findings.some((f) => f.code === MIF_QI_COVERAGE_OBSERVED_RANGE_ONLY)).toBe(true);
+    expect(r.status).toBe("DEGRADED");
+    expect(r.blockingCodes).not.toContain(MIF_QI_EMPTY_SERIES);
+  });
+
+  it("empty series with explicit coverage requirement is BLOCKED (S6-004)", () => {
+    const r = assessMifDataIntegrity({
+      candles: [],
+      providerSymbol: "EURUSD",
+      timeframe: "M15",
+      coverageRequirement: { consumerId: "phase2-ai-reference", minValidCandles: 30 },
+    });
+    expect(r.coverage.observedCandleCount).toBe(0);
+    expect(r.coverage.satisfiesExplicitRequirement).toBe(false);
+    expect(r.coverage.requiredMinValidCandles).toBe(30);
+    const empty = r.findings.find((f) => f.code === MIF_QI_EMPTY_SERIES);
+    expect(empty).toBeTruthy();
+    expect(empty!.severity).toBe("blocking");
+    expect(r.status).toBe("BLOCKED");
+    expect(r.blockingCodes).toContain(MIF_QI_EMPTY_SERIES);
+    // Unrelated coverage findings preserved when requirement unmet.
+    expect(r.findings.some((f) => f.code === MIF_QI_COVERAGE_BELOW_REQUIREMENT)).toBe(true);
+    expect(r.findings.some((f) => f.code === MIF_QI_INSUFFICIENT_HISTORY)).toBe(true);
+    expect(r.doesNotApproveAiReasoning).toBe(true);
+  });
+
+  it("does not invent a coverage requirement for empty series", () => {
+    const r = assessMifDataIntegrity({
+      candles: [],
+      providerSymbol: "EURUSD",
+      timeframe: "M15",
+      coverageRequirement: null,
+    });
+    expect(r.coverage.consumerId).toBeNull();
+    expect(r.coverage.requiredMinValidCandles).toBeNull();
     expect(r.status).toBe("DEGRADED");
   });
 
@@ -74,9 +110,10 @@ describe("Phase 5B.2 Step1 — coverage", () => {
     expect(r.coverage.validCandleCount).toBe(1);
     expect(r.coverage.observedRangeOnly).toBe(true);
     expect(r.coverage.satisfiesExplicitRequirement).toBeNull();
+    expect(r.findings.some((f) => f.code === MIF_QI_EMPTY_SERIES)).toBe(false);
   });
 
-  it("explicit consumer requirement met / unmet", () => {
+  it("explicit consumer requirement met / unmet (non-empty regression)", () => {
     const candles = Array.from({ length: 5 }, (_, i) =>
       candle({ openTimeSec: 1_700_000_000 + i * 900 }),
     );
@@ -88,6 +125,7 @@ describe("Phase 5B.2 Step1 — coverage", () => {
     });
     expect(met.coverage.satisfiesExplicitRequirement).toBe(true);
     expect(met.findings.some((f) => f.code === MIF_QI_COVERAGE_MET)).toBe(true);
+    expect(met.findings.some((f) => f.code === MIF_QI_EMPTY_SERIES)).toBe(false);
 
     const unmet = assessMifDataIntegrity({
       candles,
@@ -100,6 +138,7 @@ describe("Phase 5B.2 Step1 — coverage", () => {
     expect(unmet.findings.some((f) => f.code === MIF_QI_COVERAGE_BELOW_REQUIREMENT)).toBe(true);
     expect(unmet.findings.some((f) => f.code === MIF_QI_INSUFFICIENT_HISTORY)).toBe(true);
     expect(unmet.status).toBe("DEGRADED");
+    expect(unmet.blockingCodes).not.toContain(MIF_QI_EMPTY_SERIES);
     // Still must not approve AI via this assessment.
     expect(unmet.doesNotApproveAiReasoning).toBe(true);
   });

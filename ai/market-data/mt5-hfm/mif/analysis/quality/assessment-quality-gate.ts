@@ -2,6 +2,13 @@
  * Phase 5C Step 1A — reusable quality gate for MIF analytical assessments.
  * Preserves original quality assessment meaning. Never mutates Phase 2.
  * Does not invent universal freshness / candle-count / 6h sync thresholds.
+ *
+ * S6-002 — this is the real analytical fail-closed gate used by MIF engines.
+ * Production `qualityGate` in run-pipeline is an identity pass-through; BLOCKED
+ * Step 1 integrity reaches engines via this function and cannot allow confirmed
+ * anchors unless a caller explicitly lists "BLOCKED" in
+ * `allowedStatusesForConfirmedAnchors` (no production engine does).
+ * OD aggregation additionally refuses BLOCKED/MISSING `dataQualityStatus`.
  */
 import type { MifStep1DataIntegrityAssessment } from "../../quality/types.js";
 import type { MifUnifiedQualityAssessment } from "../../quality/unified/types.js";

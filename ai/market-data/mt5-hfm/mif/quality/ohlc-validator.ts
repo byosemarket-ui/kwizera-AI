@@ -1,6 +1,13 @@
 /**
  * Phase 5B.2 Step 1 — pure OHLC + numeric integrity for MifCanonicalCandle.
  * Does not round, repair, or coerce prices.
+ *
+ * S6-001 (Master Plan 3 Phase 2 Step 6) — approved contract:
+ * - MIF Step 1 does NOT impose a universal price > 0 rule.
+ * - Zero-price candles remain acceptable when OHLC geometry satisfies this
+ *   contract (finite numbers; high/low envelope open/close).
+ * - Acquisition-layer positivity validation (if any) is out of scope here and
+ *   must not be altered by Step 1 integrity remediation.
  */
 import type { MifCanonicalCandle } from "../canonical/candle.js";
 import { MIF_PROVIDER_ID } from "../canonical/types.js";
@@ -20,8 +27,9 @@ function fieldTypeOk(v: unknown): v is number {
 
 /**
  * Validate a single candle's numeric OHLC geometry and provider identity.
- * Does NOT impose a universal positive-price rule (canonical contract allows
- * instrument-specific domains). Prices must be finite numbers only.
+ * Does NOT impose a universal positive-price rule (S6-001 KEEP). Canonical
+ * contract allows instrument-specific domains including zero prices when
+ * geometry is valid. Prices must be finite numbers only.
  */
 export function validateCandleOhlcIntegrity(
   candle: MifCanonicalCandle,

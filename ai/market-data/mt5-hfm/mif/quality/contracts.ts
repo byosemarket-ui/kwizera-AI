@@ -1,6 +1,13 @@
 /**
  * Phase 5B.2 Step 1 — MIF quality contract identifiers (additive; HFM_MT5 only).
  * Separate from kwizera.mif.market-data.v1.
+ *
+ * Master Plan 3 Phase 2 Step 6 (data integrity) locked decisions:
+ * - S6-001 KEEP: no universal price > 0 in Step 1; zero-price OHLC geometry WAD.
+ * - S6-002 DOCUMENT: production `qualityGate` remains identity/pass-through;
+ *   BLOCKED enforcement is downstream (analytical quality gate + OD aggregation).
+ * - S6-004 CONDITIONAL: empty series + explicit coverage requirement → BLOCKED;
+ *   empty series without explicit requirement → DEGRADED.
  */
 
 export const MIF_QUALITY_CONTRACT_ID = "kwizera.mif.quality.v1" as const;

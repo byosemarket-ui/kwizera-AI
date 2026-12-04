@@ -1,5 +1,10 @@
 /**
  * Phase 5B.2 Step 1 — observed coverage (no universal minCandles=30).
+ *
+ * S6-004 (Master Plan 3 Phase 2 Step 6): EMPTY_SERIES severity is conditional.
+ * - Zero candles + explicit `MifCoverageRequirement` → severity "blocking" (assessment BLOCKED).
+ * - Zero candles + no explicit requirement → severity "degraded" (assessment DEGRADED).
+ * Coverage requirements are never invented or inferred from callers.
  */
 import type { MifCanonicalCandle } from "../canonical/candle.js";
 import {
@@ -64,10 +69,14 @@ export function assessCandleCoverage(input: {
   const req = input.requirement ?? null;
 
   if (observed === 0) {
+    // S6-004: explicit coverage requirement elevates EMPTY_SERIES to blocking.
     findings.push({
       code: MIF_QI_EMPTY_SERIES,
-      severity: "degraded",
+      severity: req ? "blocking" : "degraded",
       message: "empty candle series",
+      evidence: req
+        ? { consumerId: req.consumerId, minValidCandles: req.minValidCandles, explicitCoverageRequirement: true }
+        : { explicitCoverageRequirement: false },
     });
   }
 

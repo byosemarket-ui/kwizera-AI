@@ -132,8 +132,9 @@ describe("Phase 5B.2 Step1 — OHLC integrity", () => {
     expect(r.findings.some((f) => f.code === MIF_QI_UNSUPPORTED_CANDLE_STATE)).toBe(true);
   });
 
-  it("does not apply universal positive-price rule (zero geometry-valid candle)", () => {
-    // Canonical contract does not require price > 0; zero with valid geometry is not INVALID_OHLC.
+  it("S6-001: does not apply universal positive-price rule (zero geometry-valid candle)", () => {
+    // Approved KEEP: Step 1 does not impose price > 0; zero OHLC geometry WAD.
+    // Acquisition-layer positivity (if any) is intentionally not altered here.
     const r = assessMifDataIntegrity({
       candles: [
         candle({ openTimeSec: 1_700_000_000, open: 0, high: 0, low: 0, close: 0 }),
@@ -142,6 +143,7 @@ describe("Phase 5B.2 Step1 — OHLC integrity", () => {
       timeframe: "H1",
     });
     expect(r.findings.some((f) => f.code === MIF_QI_INVALID_OHLC)).toBe(false);
+    expect(r.blockingCodes).not.toContain(MIF_QI_INVALID_OHLC);
   });
 });
 

@@ -77,7 +77,11 @@ export interface MifExpectedIntervalAuthority {
   ): number[] | "unsupported";
 }
 
-/** Explicit consumer coverage requirement — never implied as universal MIF rule. */
+/**
+ * Explicit consumer coverage requirement — never implied as universal MIF rule.
+ * S6-004: when supplied with an empty candle series, EMPTY_SERIES is blocking;
+ * absence of this object preserves EMPTY_SERIES as degraded.
+ */
 export interface MifCoverageRequirement {
   consumerId: string;
   minValidCandles: number;

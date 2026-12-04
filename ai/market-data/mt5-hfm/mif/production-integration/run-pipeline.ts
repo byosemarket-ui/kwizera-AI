@@ -177,6 +177,23 @@ function normalizeTf(tf: string): string {
   return String(tf || "").trim().toUpperCase();
 }
 
+/**
+ * S6-002 KEEP/DOCUMENT — identity pass-through (not a hard-refuse gate).
+ *
+ * Enforcement path for Step 1 BLOCKED integrity (do not replace this with a
+ * hard refuse without separate owner authorization):
+ * 1. `assessOneTf` passes the Step 1 assessment through unchanged.
+ * 2. Analytical engines call `evaluateMifAnalyticalQualityGate` — BLOCKED yields
+ *    `QUALITY_BLOCKED` / `allowsConfirmedAnchors=false` (no confirmed anchors).
+ * 3. Pipeline `deriveDataQualityStatus` rolls any TF BLOCKED → context
+ *    `dataQualityStatus: "BLOCKED"` and may push failureCodes `QUALITY_BLOCKED`.
+ * 4. Opportunity detection `validateDetectorEvidence` refuses when
+ *    `dataQualityStatus` is BLOCKED/MISSING (`BLOCKED_BY_DATA_QUALITY`).
+ *
+ * Limitation: this helper itself never refuses; DEGRADED empty series without an
+ * explicit coverage requirement still flows into analytical/OD stages under
+ * their own allow-lists. Do not invent a silent hard guard here.
+ */
 function qualityGate(input: {
   quality: { kind: "step1-data-integrity"; assessment: ReturnType<typeof assessMifDataIntegrity> };
 }) {
