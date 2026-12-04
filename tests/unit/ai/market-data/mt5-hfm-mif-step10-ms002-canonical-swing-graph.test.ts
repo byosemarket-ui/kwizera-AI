@@ -18,6 +18,7 @@ import {
   type MifCanonicalCandle,
   type MifStep1DataIntegrityAssessment,
 } from "../../../../ai/market-data/mt5-hfm/mif/index";
+import { buildProductionEvidenceRefs } from "../../../../ai/market-data/mt5-hfm/mif/production-integration/build-evidence.js";
 import {
   MIF_MARKET_STRUCTURE_CAUSAL_RULE_ID,
   MIF_MARKET_STRUCTURE_CONTRACT_VERSION,
@@ -774,5 +775,134 @@ describe("Step10 MS-002 — payload size observation", () => {
     expect(parsed.swings.length).toBeLessThanOrEqual(40);
     // Soft observation — graph must not be dropped; size reported via expect below.
     expect(Buffer.byteLength(json, "utf8")).toBeGreaterThan(0);
+  });
+});
+
+describe("Step10 MS-002 — OD S/R and Liquidity graph lineage measurements", () => {
+  function familyMeas(
+    refs: ReturnType<typeof buildProductionEvidenceRefs>,
+    family: "SUPPORT_RESISTANCE" | "LIQUIDITY_REFERENCE" | "MARKET_STRUCTURE",
+  ) {
+    const rows = refs.filter((r) => r.family === family && r.presence === "PRESENT");
+    const m = new Map<string, unknown>();
+    for (const r of rows) {
+      for (const x of r.measurements ?? []) m.set(x.id, x.value);
+    }
+    return { rows, m };
+  }
+
+  it("exposes derivationMode + matching graph identities for dedicated S/R and Liquidity", () => {
+    const series = upTrendSeries(80);
+    const q = quality(series);
+    const ms = assessMifMarketStructure({
+      candles: series,
+      providerSymbol: "XAUUSD",
+      timeframe: "H1",
+      quality: q,
+      assessmentTimestamp: TS,
+    });
+    const sr = assessMifSupportResistance({
+      candles: series,
+      providerSymbol: "XAUUSD",
+      timeframe: "H1",
+      quality: q,
+      marketStructure: ms,
+      requireCanonicalGraph: true,
+      assessmentTimestamp: TS,
+    });
+    const lr = assessMifLiquidityReference({
+      candles: series,
+      providerSymbol: "XAUUSD",
+      timeframe: "H1",
+      quality: q,
+      marketStructure: ms,
+      requireCanonicalGraph: true,
+      assessmentTimestamp: TS,
+    });
+    expect(sr.derivationMode).toBe("CANONICAL_GRAPH");
+    expect(lr.derivationMode).toBe("CANONICAL_GRAPH");
+    expect(sr.primaryBoundary).toBeTruthy();
+    expect(lr.primaryReference).toBeTruthy();
+
+    const refs = buildProductionEvidenceRefs({
+      primaryTimeframe: "H1",
+      assessmentTimestamp: TS,
+      dataQualityStatus: "VALID",
+      integrity: null,
+      regime: null,
+      fibonacci: null,
+      chartPatterns: null,
+      harmonic: null,
+      mtf: null,
+      marketStructure: ms,
+      supportResistance: sr,
+      liquidityReference: lr,
+      primaryCandles: series,
+    });
+
+    const msMeas = familyMeas(refs, "MARKET_STRUCTURE");
+    const srMeas = familyMeas(refs, "SUPPORT_RESISTANCE");
+    const lrMeas = familyMeas(refs, "LIQUIDITY_REFERENCE");
+
+    expect(srMeas.m.get("derivationMode")).toBe("CANONICAL_GRAPH");
+    expect(lrMeas.m.get("derivationMode")).toBe("CANONICAL_GRAPH");
+    expect(srMeas.m.get("canonicalGraphIdentity")).toBe(ms.canonicalSwingGraph!.graphIdentity);
+    expect(lrMeas.m.get("canonicalGraphIdentity")).toBe(ms.canonicalSwingGraph!.graphIdentity);
+    expect(srMeas.m.get("sourceMarketStructureAssessmentId")).toBe(ms.assessmentId);
+    expect(lrMeas.m.get("sourceMarketStructureAssessmentId")).toBe(ms.assessmentId);
+    expect(srMeas.m.get("graphMatchesMarketStructure")).toBe(true);
+    expect(lrMeas.m.get("graphMatchesMarketStructure")).toBe(true);
+    expect(srMeas.m.get("assessmentMatchesMarketStructure")).toBe(true);
+    expect(lrMeas.m.get("assessmentMatchesMarketStructure")).toBe(true);
+    // Cross-family: MS OD identity equals consumer identities (reuse proof on wire).
+    expect(msMeas.m.get("canonicalGraphIdentity")).toBe(srMeas.m.get("canonicalGraphIdentity"));
+    expect(msMeas.m.get("canonicalGraphIdentity")).toBe(lrMeas.m.get("canonicalGraphIdentity"));
+    expect(String(srMeas.rows[0]?.notes ?? "")).toContain("derivationMode=CANONICAL_GRAPH");
+    expect(String(lrMeas.rows[0]?.notes ?? "")).toContain("derivationMode=CANONICAL_GRAPH");
+  });
+
+  it("marks RECOMPUTED_FALLBACK on OD when standalone S/R/Liquidity allowed", () => {
+    const series = upTrendSeries(80);
+    const q = quality(series);
+    const sr = assessMifSupportResistance({
+      candles: series,
+      providerSymbol: "XAUUSD",
+      timeframe: "H1",
+      quality: q,
+      assessmentTimestamp: TS,
+    });
+    const lr = assessMifLiquidityReference({
+      candles: series,
+      providerSymbol: "XAUUSD",
+      timeframe: "H1",
+      quality: q,
+      assessmentTimestamp: TS,
+    });
+    expect(sr.derivationMode).toBe("RECOMPUTED_FALLBACK");
+    expect(lr.derivationMode).toBe("RECOMPUTED_FALLBACK");
+    if (!sr.primaryBoundary || !lr.primaryReference) return;
+
+    const refs = buildProductionEvidenceRefs({
+      primaryTimeframe: "H1",
+      assessmentTimestamp: TS,
+      dataQualityStatus: "VALID",
+      integrity: null,
+      regime: null,
+      fibonacci: null,
+      chartPatterns: null,
+      harmonic: null,
+      mtf: null,
+      marketStructure: null,
+      supportResistance: sr,
+      liquidityReference: lr,
+      primaryCandles: series,
+    });
+    const srMeas = familyMeas(refs, "SUPPORT_RESISTANCE");
+    const lrMeas = familyMeas(refs, "LIQUIDITY_REFERENCE");
+    expect(srMeas.m.get("derivationMode")).toBe("RECOMPUTED_FALLBACK");
+    expect(lrMeas.m.get("derivationMode")).toBe("RECOMPUTED_FALLBACK");
+    expect(srMeas.m.has("canonicalGraphIdentity")).toBe(false);
+    expect(lrMeas.m.has("canonicalGraphIdentity")).toBe(false);
+    expect(srMeas.m.has("graphMatchesMarketStructure")).toBe(false);
   });
 });

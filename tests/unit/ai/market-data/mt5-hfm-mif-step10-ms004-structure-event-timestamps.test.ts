@@ -255,3 +255,75 @@ describe("MS-004 STRUCTURE_EVENT timestamp lineage", () => {
     expect(agg.observedAt).toBe(ASSESSMENT_TS);
   });
 });
+
+describe("MS-004 OD path — STRUCTURE_EVENT timestamp measurements", () => {
+  it("exposes eventTime and confirmationTime on dedicated MARKET_STRUCTURE OD refs", async () => {
+    const { buildProductionEvidenceRefs } = await import(
+      "../../../../ai/market-data/mt5-hfm/mif/production-integration/build-evidence.js"
+    );
+    const { baseCanonicalCandle } = await import(
+      "../../../../ai/market-data/mt5-hfm/mif/index"
+    );
+    const ms = baseAssessment();
+    expect(ms.primaryRef).toBeTruthy();
+    expect(ms.events.length).toBeGreaterThan(0);
+    const candles = Array.from({ length: 20 }, (_, i) =>
+      baseCanonicalCandle({
+        providerSymbol: "XAUUSD",
+        timeframe: "H1",
+        openTimeSec: BREAK_SEC - (20 - i) * 3600,
+        closeTimeSec: BREAK_SEC - (19 - i) * 3600,
+        open: 1900,
+        high: 1905,
+        low: 1895,
+        close: 1902,
+        tickVolume: 1,
+        realVolume: null,
+        collapsedVolume: null,
+        volumeType: "tick",
+        spread: null,
+        candleState: "CLOSED",
+        priceBasis: "bid",
+        timebase: "BROKER_SERVER",
+        timezoneOffsetSec: null,
+        brokerTimestampSec: BREAK_SEC - (20 - i) * 3600,
+        receivedAt: null,
+        availableAt: null,
+        availabilityStatus: "KNOWN",
+        sourceDialect: "hfm.historical-bar",
+        sourceProvenance: "test",
+        sourceMode: "HISTORICAL",
+        sourceDataQuality: "ok",
+        validation: { status: "ok", errors: [], warnings: [] },
+        instrument: null,
+      }),
+    );
+    const refs = buildProductionEvidenceRefs({
+      primaryTimeframe: "H1",
+      assessmentTimestamp: ASSESSMENT_TS,
+      dataQualityStatus: "VALID",
+      integrity: null,
+      regime: null,
+      fibonacci: null,
+      chartPatterns: null,
+      harmonic: null,
+      mtf: null,
+      marketStructure: ms,
+      primaryCandles: candles,
+    });
+    const struct = refs.filter((r) => r.family === "MARKET_STRUCTURE" && r.presence === "PRESENT");
+    expect(struct.length).toBeGreaterThan(0);
+    const m = new Map<string, unknown>();
+    for (const r of struct) {
+      for (const x of r.measurements ?? []) m.set(x.id, x.value);
+    }
+    expect(m.get("observedAt")).toBe(ASSESSMENT_TS);
+    const ev = ms.events[0]!;
+    const expectedEventTime = unixSecondsToIsoUtc(ev.breakOpenTimeSec);
+    expect(m.get(`eventTime_${ev.eventKey}`)).toBe(expectedEventTime);
+    expect(m.get(`confirmationTime_${ev.eventKey}`)).toBe(
+      unixSecondsToIsoUtc(CONFIRM_SEC),
+    );
+    expect(m.get(`eventTime_${ev.eventKey}`)).not.toBe(ASSESSMENT_TS);
+  });
+});

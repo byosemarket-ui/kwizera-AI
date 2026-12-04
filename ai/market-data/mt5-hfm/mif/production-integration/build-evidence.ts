@@ -36,6 +36,9 @@ import {
   classifyRegimeDtiStructureConflict,
   formatConflictNotes,
 } from "./engine-conflict.js";
+import { unixSecondsToIsoUtc } from "../market-evidence/adapters/from-structure.js";
+import type { MifStructureEventRef } from "../analysis/market-structure/types.js";
+import type { MifStructureDerivationMode } from "../analysis/market-structure/swing-graph.js";
 
 type QualityStatus = MifDetectionEvidenceRef["qualityStatus"];
 
@@ -51,6 +54,160 @@ function meas(
   note: string | null = null,
 ): MifDetectionEvidenceMeasurement {
   return { id, name: id, value, unit, note };
+}
+
+/**
+ * MS-002 — OD wire provenance for S/R and Liquidity canonical-graph consumers.
+ * Proves derivationMode + graph identity match without dumping the graph.
+ */
+function appendCanonicalGraphConsumerProvenance(
+  measurements: MifDetectionEvidenceMeasurement[],
+  consumer: {
+    derivationMode: MifStructureDerivationMode | null;
+    canonicalGraphRef: {
+      graphIdentity: string;
+      assessmentId: string;
+      inputIdentity?: string | null;
+    } | null;
+  },
+  ms: MifMarketStructureAssessment | null | undefined,
+): void {
+  const mode = consumer.derivationMode;
+  if (mode != null) {
+    measurements.push(
+      meas(
+        "derivationMode",
+        mode,
+        null,
+        "MS-002 consumer swing-input mode",
+      ),
+    );
+  }
+  const ref = consumer.canonicalGraphRef;
+  if (ref && typeof ref.graphIdentity === "string" && ref.graphIdentity) {
+    measurements.push(
+      meas(
+        "canonicalGraphIdentity",
+        ref.graphIdentity,
+        null,
+        "MS-002 consumer canonicalGraphRef.graphIdentity",
+      ),
+    );
+  }
+  if (ref && typeof ref.assessmentId === "string" && ref.assessmentId) {
+    measurements.push(
+      meas(
+        "sourceMarketStructureAssessmentId",
+        ref.assessmentId,
+        null,
+        "MS-002 consumer canonicalGraphRef.assessmentId",
+      ),
+    );
+  }
+  if (ref && typeof ref.inputIdentity === "string" && ref.inputIdentity) {
+    measurements.push(
+      meas(
+        "canonicalGraphInputIdentity",
+        ref.inputIdentity,
+        null,
+        "MS-002 consumer canonicalGraphRef.inputIdentity",
+      ),
+    );
+  }
+  const msGraphId = ms?.canonicalSwingGraph?.graphIdentity ?? null;
+  if (ref?.graphIdentity && msGraphId) {
+    measurements.push(
+      meas(
+        "graphMatchesMarketStructure",
+        ref.graphIdentity === msGraphId,
+        null,
+        "MS-002 live reuse proof — consumer graphIdentity vs MS canonicalSwingGraph",
+      ),
+    );
+  }
+  if (ref?.assessmentId && ms?.assessmentId) {
+    measurements.push(
+      meas(
+        "assessmentMatchesMarketStructure",
+        ref.assessmentId === ms.assessmentId,
+        null,
+        "MS-002 live reuse proof — consumer assessmentId vs MS assessmentId",
+      ),
+    );
+  }
+}
+
+/**
+ * MS-004 — OD STRUCTURE_EVENT timestamp lineage (additive; no UME dump).
+ * eventTime from breakOpenTimeSec; confirmationTime from level swing when available.
+ */
+function appendStructureEventTimestampProvenance(
+  measurements: MifDetectionEvidenceMeasurement[],
+  ms: MifMarketStructureAssessment,
+  events: readonly MifStructureEventRef[],
+): void {
+  measurements.push(
+    meas(
+      "observedAt",
+      ms.assessmentTimestamp,
+      "iso8601_utc",
+      "MS-004 assessment observation time (not market occurrence)",
+    ),
+  );
+  for (const ev of events.slice(-4)) {
+    const eventTime = unixSecondsToIsoUtc(ev.breakOpenTimeSec);
+    const confSwingId = ev.priorLevelSwingId;
+    let confirmationTime: string | null = null;
+    if (confSwingId) {
+      const swing =
+        (Array.isArray(ms.swings) ? ms.swings : []).find((s) => s.swingId === confSwingId)
+        ?? null;
+      if (
+        swing
+        && swing.status === "CONFIRMED"
+        && typeof swing.confirmedAtOpenTimeSec === "number"
+      ) {
+        confirmationTime = unixSecondsToIsoUtc(swing.confirmedAtOpenTimeSec);
+      }
+    }
+    measurements.push(
+      meas(
+        `event_${ev.type}_${ev.status}`,
+        ev.priceLevel ?? null,
+        "price",
+        [
+          `type=${ev.type}`,
+          `status=${ev.status}`,
+          `eventKey=${ev.eventKey}`,
+          eventTime != null ? `eventTime=${eventTime}` : "eventTime=UNAVAILABLE",
+          confirmationTime != null
+            ? `confirmationTime=${confirmationTime}`
+            : "confirmationTime=UNAVAILABLE",
+          `breakOpenTimeSec=${Number.isFinite(ev.breakOpenTimeSec) ? ev.breakOpenTimeSec : "invalid"}`,
+        ].join(";"),
+      ),
+    );
+    if (eventTime != null) {
+      measurements.push(
+        meas(
+          `eventTime_${ev.eventKey}`,
+          eventTime,
+          "iso8601_utc",
+          "MS-004 eventTime=breakOpenTimeSec→ISO UTC",
+        ),
+      );
+    }
+    if (confirmationTime != null) {
+      measurements.push(
+        meas(
+          `confirmationTime_${ev.eventKey}`,
+          confirmationTime,
+          "iso8601_utc",
+          "MS-004 confirmationTime=level swing confirmedAtOpenTimeSec→ISO UTC",
+        ),
+      );
+    }
+  }
 }
 
 /**
@@ -643,14 +800,8 @@ export function buildProductionEvidenceRefs(
             );
             // MS-008: primary-only swing provenance + optional graph lineage.
             appendDedicatedMsPrimaryProvenance(measurements, ms, { requirePrimaryRef: true });
-            for (const ev of (ms.events ?? []).slice(-4)) {
-              measurements.push(meas(
-                `event_${ev.type}_${ev.status}`,
-                ev.priceLevel ?? null,
-                "price",
-                `type=${ev.type};status=${ev.status}`,
-              ));
-            }
+            // MS-004: eventTime/confirmationTime on OD wire (capped).
+            appendStructureEventTimestampProvenance(measurements, ms, ms.events ?? []);
           } else if (structureDirectEventsOnly) {
             const ms = input.marketStructure!;
             const events = ms.events ?? [];
@@ -681,14 +832,8 @@ export function buildProductionEvidenceRefs(
             );
             // Graph lineage only — no primary swing provenance without primaryRef.
             appendDedicatedMsPrimaryProvenance(measurements, ms, { requirePrimaryRef: false });
-            for (const ev of events.slice(-4)) {
-              measurements.push(meas(
-                `event_${ev.type}_${ev.status}`,
-                ev.priceLevel ?? null,
-                "price",
-                `type=${ev.type};status=${ev.status};eventKey=${ev.eventKey}`,
-              ));
-            }
+            // MS-004: eventTime/confirmationTime on OD wire (capped).
+            appendStructureEventTimestampProvenance(measurements, ms, events);
           } else if (structurePartialPresent) {
             // Regime-only projection — never dedicated MS; preserve regime provenance.
             const msStatus = input.marketStructure
@@ -951,6 +1096,9 @@ export function buildProductionEvidenceRefs(
               bestResistance ? `resistanceMid=${bestResistance.mid}` : null,
               `lifecycle=${b.lifecycle}`,
               `touchCount=${b.touchCount}`,
+              input.supportResistance!.derivationMode
+                ? `derivationMode=${input.supportResistance!.derivationMode}`
+                : null,
             ].filter(Boolean).join("; ");
             levels.push(lvl(
               b.boundaryId,
@@ -984,6 +1132,12 @@ export function buildProductionEvidenceRefs(
               meas("resistanceMid", bestResistance?.mid ?? null, "price", null),
               meas("primaryMid", b.mid, "price", `kind=${b.kind}`),
               meas("calculationStatus", input.supportResistance!.status, null, null),
+            );
+            // MS-002: prove S/R consumed the MS canonical graph (or explicit fallback).
+            appendCanonicalGraphConsumerProvenance(
+              measurements,
+              input.supportResistance!,
+              input.marketStructure,
             );
           } else if (boundaryPresent) {
             presence = "PRESENT";
@@ -1044,7 +1198,10 @@ export function buildProductionEvidenceRefs(
               `confirmed=TRUE`,
               `lifecycle=${r.lifecycle}`,
               `doesNotClaimRestingOrders=TRUE`,
-            ].join("; ");
+              input.liquidityReference!.derivationMode
+                ? `derivationMode=${input.liquidityReference!.derivationMode}`
+                : null,
+            ].filter(Boolean).join("; ");
             levels.push(lvl(
               r.referenceId,
               r.refType || "LIQUIDITY_REF",
@@ -1055,6 +1212,12 @@ export function buildProductionEvidenceRefs(
             measurements.push(
               meas("liquidityPrice", r.price, "price", `refId=${r.referenceId}`),
               meas("timeframe", input.liquidityReference!.timeframe, null, null),
+            );
+            // MS-002: prove Liquidity consumed the MS canonical graph (or explicit fallback).
+            appendCanonicalGraphConsumerProvenance(
+              measurements,
+              input.liquidityReference!,
+              input.marketStructure,
             );
           } else {
             presence = "ABSENT";
