@@ -10,6 +10,7 @@ import type {
   MIF_MARKET_STRUCTURE_CONTRACT_ID,
   MIF_MARKET_STRUCTURE_CONTRACT_VERSION,
 } from "./contracts.js";
+import type { MifMarketStructureSwingGraph } from "./swing-graph.js";
 
 export type MifMarketStructureStatus =
   | "VALID"
@@ -87,6 +88,12 @@ export interface MifMarketStructureAssessment extends MifSafetyFlags {
   provisionalSwingCount: number;
   swings: readonly MifStructureSwingRef[];
   events: readonly MifStructureEventRef[];
+  /**
+   * MS-002 — full internal uncapped swing graph for S/R and Liquidity reuse.
+   * Null on gate/empty paths. Does not replace published `swings` (maxSwings retention).
+   * Absent on pre-MS-002 serialized assessments (backward compatible).
+   */
+  canonicalSwingGraph?: MifMarketStructureSwingGraph | null;
   /** Primary structure reference for detectors (latest confirmed swing). */
   primaryRef: {
     refId: string;

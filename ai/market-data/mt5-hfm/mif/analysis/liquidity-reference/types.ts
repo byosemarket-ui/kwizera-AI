@@ -1,6 +1,10 @@
 import type { MifCanonicalInstrument } from "../../canonical/instrument.js";
 import type { MifProviderId, MifSafetyFlags } from "../../canonical/types.js";
 import type {
+  MifCanonicalGraphRef,
+  MifStructureDerivationMode,
+} from "../market-structure/swing-graph.js";
+import type {
   MIF_LIQUIDITY_REFERENCE_CONTRACT_ID,
   MIF_LIQUIDITY_REFERENCE_CONTRACT_VERSION,
 } from "./contracts.js";
@@ -66,6 +70,10 @@ export interface MifLiquidityReferenceAssessment extends MifSafetyFlags {
     closeState: "CLOSED" | "FORMING" | "UNKNOWN";
     againstReferenceId: string | null;
   } | null;
+  /** MS-002 — how swing inputs were obtained. Null on fail-closed empty paths. */
+  derivationMode: MifStructureDerivationMode | null;
+  /** MS-002 — provenance when derivationMode=CANONICAL_GRAPH. */
+  canonicalGraphRef: MifCanonicalGraphRef | null;
   qualityRef: {
     sourceKind: string | null;
     status: string;

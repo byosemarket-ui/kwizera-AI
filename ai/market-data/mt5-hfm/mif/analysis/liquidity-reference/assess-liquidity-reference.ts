@@ -1,5 +1,7 @@
 /**
  * Phase 5D.6 — Liquidity Reference from confirmed swings / equal highs-lows.
+ * MS-002: prefers canonical Market Structure swing graph; no silent redetect
+ * when a graph is required or supplied invalid.
  * Price-structure only. Never claims resting stop orders or institutional pools.
  */
 import { createHash } from "node:crypto";
@@ -21,7 +23,12 @@ import {
   MIF_STRUCTURE_CONFIRMED_ANCHOR_STATUSES,
   resolveStructureConfirmedAnchorGate,
 } from "../quality/structure-confirmed-anchors.js";
-import type { MifMarketStructureAssessment } from "../market-structure/types.js";
+import type { MifMarketStructureAssessment, MifStructureSwingRef } from "../market-structure/types.js";
+import {
+  validateCanonicalSwingGraphForConsumer,
+  type MifCanonicalGraphRef,
+  type MifStructureDerivationMode,
+} from "../market-structure/swing-graph.js";
 import {
   MIF_LIQUIDITY_REFERENCE_CONTRACT_ID,
   MIF_LIQUIDITY_REFERENCE_CONTRACT_VERSION,
@@ -48,6 +55,11 @@ export interface AssessMifLiquidityReferenceInput {
     | { kind: "step1-data-integrity"; assessment: MifStep1DataIntegrityAssessment }
     | null;
   marketStructure?: MifMarketStructureAssessment | null;
+  /**
+   * MS-002 production flag: require a valid canonicalSwingGraph from marketStructure.
+   * When true, missing/invalid graph fails closed (no silent redetect).
+   */
+  requireCanonicalGraph?: boolean;
   structureParams?: Partial<StructureRuleParams>;
   assessmentTimestamp?: string;
   assessmentId?: string;
@@ -102,6 +114,56 @@ function observeTip(
   };
 }
 
+function buildReferencesFromGraphSwings(
+  swings: readonly MifStructureSwingRef[],
+  tipIndex: number,
+  tipCandle: MifCanonicalCandle | undefined,
+): MifLiquidityReference[] {
+  const references: MifLiquidityReference[] = [];
+  for (const s of swings) {
+    if (s.status !== "CONFIRMED") continue;
+    let refType: MifLiquidityReference["refType"] =
+      s.kind === "HIGH" ? "SWING_HIGH" : "SWING_LOW";
+    if (s.classification === "EQUAL_HIGH") refType = "EQUAL_HIGH";
+    if (s.classification === "EQUAL_LOW") refType = "EQUAL_LOW";
+
+    const freshnessBars = tipIndex >= 0 ? Math.max(0, tipIndex - s.candleIndex) : 0;
+    let lifecycle: MifLiquidityLifecycle = freshnessBars > STALE_BARS ? "STALE" : "ACTIVE";
+
+    if (tipCandle && lifecycle === "ACTIVE") {
+      const obs = observeTip(tipCandle, {
+        referenceId: s.swingId,
+        refType,
+        refSide: s.kind === "HIGH" ? "BUY_SIDE" : "SELL_SIDE",
+        price: s.price,
+        sourceSwingIds: [s.swingId],
+        confirmed: true,
+        lifecycle: "ACTIVE",
+        detectionOpenTimeSec: s.openTimeSec,
+        freshnessBars,
+        notes: "",
+      });
+      if (obs.accepted) lifecycle = "ACCEPTED_THROUGH";
+      else if (obs.excursion === "BEYOND" && obs.reclaim === "YES") lifecycle = "RECLAIMED";
+      else if (obs.excursion === "BEYOND") lifecycle = "SWEPT";
+    }
+
+    references.push({
+      referenceId: s.swingId,
+      refType,
+      refSide: s.kind === "HIGH" ? "BUY_SIDE" : "SELL_SIDE",
+      price: s.price,
+      sourceSwingIds: [s.swingId],
+      confirmed: true,
+      lifecycle,
+      detectionOpenTimeSec: s.openTimeSec,
+      freshnessBars,
+      notes: "price-structure reference only; doesNotClaimRestingOrders=true",
+    });
+  }
+  return references;
+}
+
 export function assessMifLiquidityReference(
   input: AssessMifLiquidityReferenceInput,
 ): MifLiquidityReferenceAssessment {
@@ -125,6 +187,8 @@ export function assessMifLiquidityReference(
   const empty = (
     status: MifLiquidityReferenceStatus,
     reason: string,
+    derivationMode: MifStructureDerivationMode | null = null,
+    canonicalGraphRef: MifCanonicalGraphRef | null = null,
   ): MifLiquidityReferenceAssessment => {
     const id = idHash({ providerSymbol, timeframe, status, reason });
     return {
@@ -146,6 +210,8 @@ export function assessMifLiquidityReference(
       references: [],
       primaryReference: null,
       tipObservation: null,
+      derivationMode,
+      canonicalGraphRef,
       qualityRef,
       diagnosticsSummary: reason,
       placesOrders: false,
@@ -176,66 +242,101 @@ export function assessMifLiquidityReference(
     return empty("INSUFFICIENT_DATA", adapted.issues[0]?.message ?? "adapter blocked");
   }
 
-  const swings = detectSwings(
-    adapted.structureCandles,
-    adapted.closedCount,
-    params,
-    false,
-  );
-  const classifications = classifyConfirmedSwings(swings, params);
-  const classById = new Map(classifications.map((c) => [c.swingId, c]));
   const tipIndex = adapted.closedCount - 1;
   const tipCandle = input.candles.length
     ? input.candles[input.candles.length - 1]
     : undefined;
 
-  const references: MifLiquidityReference[] = [];
-  for (const s of swings) {
-    if (s.status !== "CONFIRMED") continue;
-    const cls = classById.get(s.id);
-    let refType: MifLiquidityReference["refType"] =
-      s.kind === "HIGH" ? "SWING_HIGH" : "SWING_LOW";
-    if (cls?.label === "EQUAL_HIGH") refType = "EQUAL_HIGH";
-    if (cls?.label === "EQUAL_LOW") refType = "EQUAL_LOW";
+  const suppliedGraph = input.marketStructure?.canonicalSwingGraph ?? null;
+  const requireGraph = input.requireCanonicalGraph === true;
+  let derivationMode: MifStructureDerivationMode;
+  let canonicalGraphRef: MifCanonicalGraphRef | null = null;
+  let references: MifLiquidityReference[];
 
-    const freshnessBars = tipIndex >= 0 ? Math.max(0, tipIndex - s.index) : 0;
-    let lifecycle: MifLiquidityLifecycle = freshnessBars > STALE_BARS ? "STALE" : "ACTIVE";
+  if (suppliedGraph || requireGraph) {
+    const validated = validateCanonicalSwingGraphForConsumer({
+      graph: suppliedGraph,
+      providerSymbol,
+      timeframe,
+      closedCount: adapted.closedCount,
+      candles: input.candles,
+      structureParams: params,
+      qualityInputIdentity: gate.qualityInputIdentity,
+      requireQualityEligible: true,
+    });
+    if (!validated.ok) {
+      return empty("BLOCKED", validated.reason);
+    }
+    references = buildReferencesFromGraphSwings(validated.graph.swings, tipIndex, tipCandle);
+    derivationMode = "CANONICAL_GRAPH";
+    canonicalGraphRef = {
+      graphIdentity: validated.graph.graphIdentity,
+      assessmentId: input.marketStructure?.assessmentId ?? "",
+    };
+  } else {
+    // Standalone compatibility: recompute with existing capped detectSwings path.
+    const swings = detectSwings(
+      adapted.structureCandles,
+      adapted.closedCount,
+      params,
+      false,
+    );
+    const classifications = classifyConfirmedSwings(swings, params);
+    const classById = new Map(classifications.map((c) => [c.swingId, c]));
+    references = [];
+    for (const s of swings) {
+      if (s.status !== "CONFIRMED") continue;
+      const cls = classById.get(s.id);
+      let refType: MifLiquidityReference["refType"] =
+        s.kind === "HIGH" ? "SWING_HIGH" : "SWING_LOW";
+      if (cls?.label === "EQUAL_HIGH") refType = "EQUAL_HIGH";
+      if (cls?.label === "EQUAL_LOW") refType = "EQUAL_LOW";
 
-    // Lifecycle vs tip (descriptive price behavior only)
-    if (tipCandle && lifecycle === "ACTIVE") {
-      const obs = observeTip(tipCandle, {
+      const freshnessBars = tipIndex >= 0 ? Math.max(0, tipIndex - s.index) : 0;
+      let lifecycle: MifLiquidityLifecycle = freshnessBars > STALE_BARS ? "STALE" : "ACTIVE";
+
+      if (tipCandle && lifecycle === "ACTIVE") {
+        const obs = observeTip(tipCandle, {
+          referenceId: s.id,
+          refType,
+          refSide: s.kind === "HIGH" ? "BUY_SIDE" : "SELL_SIDE",
+          price: s.price,
+          sourceSwingIds: [s.id],
+          confirmed: true,
+          lifecycle: "ACTIVE",
+          detectionOpenTimeSec: s.time,
+          freshnessBars,
+          notes: "",
+        });
+        if (obs.accepted) lifecycle = "ACCEPTED_THROUGH";
+        else if (obs.excursion === "BEYOND" && obs.reclaim === "YES") lifecycle = "RECLAIMED";
+        else if (obs.excursion === "BEYOND") lifecycle = "SWEPT";
+      }
+
+      references.push({
         referenceId: s.id,
         refType,
         refSide: s.kind === "HIGH" ? "BUY_SIDE" : "SELL_SIDE",
         price: s.price,
         sourceSwingIds: [s.id],
         confirmed: true,
-        lifecycle: "ACTIVE",
+        lifecycle,
         detectionOpenTimeSec: s.time,
         freshnessBars,
-        notes: "",
+        notes: "price-structure reference only; doesNotClaimRestingOrders=true",
       });
-      if (obs.accepted) lifecycle = "ACCEPTED_THROUGH";
-      else if (obs.excursion === "BEYOND" && obs.reclaim === "YES") lifecycle = "RECLAIMED";
-      else if (obs.excursion === "BEYOND") lifecycle = "SWEPT";
     }
-
-    references.push({
-      referenceId: s.id,
-      refType,
-      refSide: s.kind === "HIGH" ? "BUY_SIDE" : "SELL_SIDE",
-      price: s.price,
-      sourceSwingIds: [s.id],
-      confirmed: true,
-      lifecycle,
-      detectionOpenTimeSec: s.time,
-      freshnessBars,
-      notes: "price-structure reference only; doesNotClaimRestingOrders=true",
-    });
+    derivationMode = "RECOMPUTED_FALLBACK";
+    canonicalGraphRef = null;
   }
 
   if (!references.length) {
-    return empty("INSUFFICIENT_DATA", "no confirmed swing liquidity references");
+    return empty(
+      "INSUFFICIENT_DATA",
+      "no confirmed swing liquidity references",
+      derivationMode,
+      canonicalGraphRef,
+    );
   }
 
   // Prefer recent ACTIVE / RECLAIMED / SWEPT over STALE
@@ -260,6 +361,8 @@ export function assessMifLiquidityReference(
     timeframe,
     refs: references.map((r) => r.referenceId),
     structureRef: input.marketStructure?.assessmentId ?? null,
+    derivationMode,
+    graphIdentity: canonicalGraphRef?.graphIdentity ?? null,
   });
 
   return {
@@ -281,8 +384,11 @@ export function assessMifLiquidityReference(
     references,
     primaryReference,
     tipObservation,
+    derivationMode,
+    canonicalGraphRef,
     qualityRef,
-    diagnosticsSummary: `refs=${references.length}; primary=${primaryReference.referenceId}; lifecycle=${primaryReference.lifecycle}`,
+    diagnosticsSummary:
+      `refs=${references.length}; primary=${primaryReference.referenceId}; lifecycle=${primaryReference.lifecycle}; derivation=${derivationMode}`,
     placesOrders: false,
     mutatesBroker: false,
     acceptsForExecution: false,

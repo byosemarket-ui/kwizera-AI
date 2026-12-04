@@ -1,12 +1,14 @@
 /**
  * Phase 5D.6 — Support/Resistance from confirmed structure zones.
+ * MS-002: prefers canonical Market Structure swing graph; no silent redetect
+ * when a graph is required or supplied invalid.
  * Reuses buildStructureZones. Does not invent institutional order blocks.
  */
 import { createHash } from "node:crypto";
 import { DEFAULT_STRUCTURE_PARAMS, mergeStructureParams } from "../../../../../forex-structure/params.js";
 import { detectSwings } from "../../../../../forex-structure/swings.js";
 import { buildStructureZones } from "../../../../../forex-structure/zones.js";
-import type { StructureRuleParams } from "../../../../../forex-structure/types.js";
+import type { StructureRuleParams, StructureSwing } from "../../../../../forex-structure/types.js";
 import type { MifCanonicalCandle } from "../../canonical/candle.js";
 import type { MifCanonicalInstrument } from "../../canonical/instrument.js";
 import { MIF_PROVIDER_ID } from "../../canonical/types.js";
@@ -22,6 +24,12 @@ import {
   resolveStructureConfirmedAnchorGate,
 } from "../quality/structure-confirmed-anchors.js";
 import type { MifMarketStructureAssessment } from "../market-structure/types.js";
+import {
+  graphSwingsToStructureSwings,
+  validateCanonicalSwingGraphForConsumer,
+  type MifCanonicalGraphRef,
+  type MifStructureDerivationMode,
+} from "../market-structure/swing-graph.js";
 import {
   MIF_SUPPORT_RESISTANCE_CONTRACT_ID,
   MIF_SUPPORT_RESISTANCE_CONTRACT_VERSION,
@@ -46,6 +54,11 @@ export interface AssessMifSupportResistanceInput {
     | null;
   /** Optional prior structure assessment — referenced, not mutated. */
   marketStructure?: MifMarketStructureAssessment | null;
+  /**
+   * MS-002 production flag: require a valid canonicalSwingGraph from marketStructure.
+   * When true, missing/invalid graph fails closed (no silent redetect).
+   */
+  requireCanonicalGraph?: boolean;
   structureParams?: Partial<StructureRuleParams>;
   assessmentTimestamp?: string;
   assessmentId?: string;
@@ -78,6 +91,8 @@ export function assessMifSupportResistance(
   const empty = (
     status: MifSupportResistanceStatus,
     reason: string,
+    derivationMode: MifStructureDerivationMode | null = null,
+    canonicalGraphRef: MifCanonicalGraphRef | null = null,
   ): MifSupportResistanceAssessment => {
     const id = idHash({ providerSymbol, timeframe, status, reason });
     return {
@@ -98,6 +113,8 @@ export function assessMifSupportResistance(
       status,
       boundaries: [],
       primaryBoundary: null,
+      derivationMode,
+      canonicalGraphRef,
       qualityRef,
       diagnosticsSummary: reason,
       placesOrders: false,
@@ -127,21 +144,59 @@ export function assessMifSupportResistance(
     return empty("INSUFFICIENT_DATA", adapted.issues[0]?.message ?? "adapter blocked");
   }
 
-  const swings = detectSwings(
-    adapted.structureCandles,
-    adapted.closedCount,
-    params,
-    false,
-  );
+  const suppliedGraph = input.marketStructure?.canonicalSwingGraph ?? null;
+  const requireGraph = input.requireCanonicalGraph === true;
+  let derivationMode: MifStructureDerivationMode;
+  let canonicalGraphRef: MifCanonicalGraphRef | null = null;
+  let structureSwings: StructureSwing[];
+
+  if (suppliedGraph || requireGraph) {
+    const validated = validateCanonicalSwingGraphForConsumer({
+      graph: suppliedGraph,
+      providerSymbol,
+      timeframe,
+      closedCount: adapted.closedCount,
+      candles: input.candles,
+      structureParams: params,
+      qualityInputIdentity: gate.qualityInputIdentity,
+      requireQualityEligible: true,
+    });
+    if (!validated.ok) {
+      // Invalid/missing graph: fail closed — never silent redetect.
+      return empty("BLOCKED", validated.reason);
+    }
+    structureSwings = graphSwingsToStructureSwings(validated.graph.swings);
+    derivationMode = "CANONICAL_GRAPH";
+    canonicalGraphRef = {
+      graphIdentity: validated.graph.graphIdentity,
+      assessmentId: input.marketStructure?.assessmentId ?? "",
+    };
+  } else {
+    // Standalone compatibility: recompute with existing capped detectSwings path.
+    structureSwings = detectSwings(
+      adapted.structureCandles,
+      adapted.closedCount,
+      params,
+      false,
+    );
+    derivationMode = "RECOMPUTED_FALLBACK";
+    canonicalGraphRef = null;
+  }
+
   const zones = buildStructureZones(
     adapted.structureCandles,
     adapted.closedCount,
-    swings,
+    structureSwings,
     params,
   );
 
   if (zones.length === 0) {
-    return empty("INSUFFICIENT_DATA", "fewer than 2 confirmed swings for zone clustering");
+    return empty(
+      "INSUFFICIENT_DATA",
+      "fewer than 2 confirmed swings for zone clustering",
+      derivationMode,
+      canonicalGraphRef,
+    );
   }
 
   const boundaries: MifBoundaryLevel[] = zones.map((z) => ({
@@ -177,6 +232,8 @@ export function assessMifSupportResistance(
     timeframe,
     boundaryIds: boundaries.map((b) => b.boundaryId),
     structureRef: input.marketStructure?.assessmentId ?? null,
+    derivationMode,
+    graphIdentity: canonicalGraphRef?.graphIdentity ?? null,
   });
 
   return {
@@ -197,8 +254,11 @@ export function assessMifSupportResistance(
     status,
     boundaries,
     primaryBoundary,
+    derivationMode,
+    canonicalGraphRef,
     qualityRef,
-    diagnosticsSummary: `boundaries=${boundaries.length}; active=${active.length}`,
+    diagnosticsSummary:
+      `boundaries=${boundaries.length}; active=${active.length}; derivation=${derivationMode}`,
     placesOrders: false,
     mutatesBroker: false,
     acceptsForExecution: false,

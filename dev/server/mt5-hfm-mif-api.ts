@@ -4226,10 +4226,12 @@ export async function handleMt5HfmMifApi(
           candles, providerSymbol: symbol, timeframe: tf, quality, assessmentTimestamp,
         });
         const supportResistance = assessMifSupportResistance({
-          candles, providerSymbol: symbol, timeframe: tf, quality, marketStructure, assessmentTimestamp,
+          candles, providerSymbol: symbol, timeframe: tf, quality, marketStructure,
+          requireCanonicalGraph: true, assessmentTimestamp,
         });
         const liquidityReference = assessMifLiquidityReference({
-          candles, providerSymbol: symbol, timeframe: tf, quality, marketStructure, assessmentTimestamp,
+          candles, providerSymbol: symbol, timeframe: tf, quality, marketStructure,
+          requireCanonicalGraph: true, assessmentTimestamp,
         });
         const momentum = assessMifMomentum({
           candles, providerSymbol: symbol, timeframe: tf, quality, assessmentTimestamp,

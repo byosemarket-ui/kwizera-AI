@@ -39,6 +39,7 @@ import {
   MIF_MARKET_STRUCTURE_POLICY_ID,
   MIF_MARKET_STRUCTURE_POLICY_VERSION,
 } from "./contracts.js";
+import { buildCanonicalSwingGraph } from "./swing-graph.js";
 import type {
   MifMarketStructureAssessment,
   MifMarketStructureStatus,
@@ -136,6 +137,7 @@ export function assessMifMarketStructure(
       provisionalSwingCount: 0,
       swings: [],
       events: [],
+      canonicalSwingGraph: null,
       primaryRef: null,
       qualityRef,
       diagnosticsSummary: reason,
@@ -193,13 +195,7 @@ export function assessMifMarketStructure(
     false,
   );
 
-  // Publication retention: maxSwings / maxEvents (events already capped in causal API).
-  const swingsRaw =
-    swingsInternal.length > params.maxSwings
-      ? swingsInternal.slice(swingsInternal.length - params.maxSwings)
-      : swingsInternal;
-
-  const swings: MifStructureSwingRef[] = swingsRaw.map((s) => {
+  const mapSwingRef = (s: (typeof swingsInternal)[number]): MifStructureSwingRef => {
     const cls = classById.get(s.id);
     const status =
       s.status === "CONFIRMED"
@@ -223,6 +219,27 @@ export function assessMifMarketStructure(
       classification: (cls?.label as MifStructureSwingRef["classification"]) ?? null,
       priorSwingId: cls?.priorSwingId ?? null,
     };
+  };
+
+  // MS-002: full internal uncapped collection for canonical graph (before publish cap).
+  const swingsFull: MifStructureSwingRef[] = swingsInternal.map(mapSwingRef);
+
+  // Publication retention: maxSwings / maxEvents (events already capped in causal API).
+  const swingsRaw =
+    swingsInternal.length > params.maxSwings
+      ? swingsInternal.slice(swingsInternal.length - params.maxSwings)
+      : swingsInternal;
+
+  const swings: MifStructureSwingRef[] = swingsRaw.map(mapSwingRef);
+
+  const canonicalSwingGraph = buildCanonicalSwingGraph({
+    providerSymbol,
+    timeframe,
+    closedCount: adapted.closedCount,
+    candles: input.candles,
+    structureParams: params,
+    qualityRef,
+    swingsFull,
   });
 
   const events: MifStructureEventRef[] = causal.events.map((e) => ({
@@ -313,11 +330,13 @@ export function assessMifMarketStructure(
     provisionalSwingCount: provisional.length,
     swings,
     events,
+    canonicalSwingGraph,
     primaryRef,
     qualityRef,
     diagnosticsSummary:
       `bias=${bias}; confirmed=${confirmed.length}; provisional=${provisional.length}; events=${events.length}`
       + `; causal=${CAUSAL_STRUCTURE_RULE_ID}`
+      + `; graphSwings=${canonicalSwingGraph.swings.length}`
       + `; formingExcluded=${adapted.issues.filter((i) => i.code === "FORMING_EXCLUDED").length}`,
     placesOrders: false,
     mutatesBroker: false,

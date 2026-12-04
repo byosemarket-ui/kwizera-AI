@@ -245,6 +245,7 @@ function assessOneTf(input: {
     timeframe: input.timeframe,
     quality,
     marketStructure,
+    requireCanonicalGraph: true,
     assessmentTimestamp: input.assessmentTimestamp,
   });
   const liquidityReference = assessMifLiquidityReference({
@@ -253,6 +254,7 @@ function assessOneTf(input: {
     timeframe: input.timeframe,
     quality,
     marketStructure,
+    requireCanonicalGraph: true,
     assessmentTimestamp: input.assessmentTimestamp,
   });
   const momentum = assessMifMomentum({
