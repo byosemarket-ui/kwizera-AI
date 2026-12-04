@@ -53,6 +53,100 @@ function meas(
   return { id, name: id, value, unit, note };
 }
 
+/**
+ * MS-008 — additive primary-swing provenance for dedicated MARKET_STRUCTURE evidence.
+ * Resolves primary by exact swingId; never substitutes another swing.
+ * Does not attach to REGIME_PROJECTION. Does not dump full evidence strings or full graph.
+ */
+function appendDedicatedMsPrimaryProvenance(
+  measurements: MifDetectionEvidenceMeasurement[],
+  ms: MifMarketStructureAssessment,
+  opts: { requirePrimaryRef: boolean },
+): void {
+  const graph = ms.canonicalSwingGraph ?? null;
+  if (graph && typeof graph.graphIdentity === "string" && graph.graphIdentity) {
+    measurements.push(
+      meas(
+        "canonicalGraphIdentity",
+        graph.graphIdentity,
+        null,
+        "MS-008 lineage metadata — not a reuse proof by itself",
+      ),
+    );
+  }
+  if (graph && typeof graph.inputIdentity === "string" && graph.inputIdentity) {
+    measurements.push(
+      meas(
+        "canonicalGraphInputIdentity",
+        graph.inputIdentity,
+        null,
+        "MS-008 lineage metadata — not a reuse proof by itself",
+      ),
+    );
+  }
+
+  if (!opts.requirePrimaryRef) return;
+  const pref = ms.primaryRef;
+  if (!pref?.refId) {
+    measurements.push(
+      meas(
+        "primarySwingUnresolved",
+        true,
+        null,
+        "MS-008 primaryRef missing — primary swing provenance omitted",
+      ),
+    );
+    return;
+  }
+
+  // Exact identity match across published swings then full graph (same identities).
+  const published = Array.isArray(ms.swings) ? ms.swings : [];
+  const graphSwings = graph && Array.isArray(graph.swings) ? graph.swings : [];
+  const primary =
+    published.find((s) => s.swingId === pref.refId)
+    ?? graphSwings.find((s) => s.swingId === pref.refId)
+    ?? null;
+
+  if (!primary) {
+    measurements.push(
+      meas(
+        "primarySwingUnresolved",
+        true,
+        null,
+        `MS-008 primaryRef=${pref.refId} unmatched — provenance omitted; no substitute`,
+      ),
+    );
+    return;
+  }
+
+  measurements.push(
+    meas(
+      "primaryConfirmedAtIndex",
+      primary.confirmedAtIndex,
+      null,
+      `swingId=${primary.swingId}`,
+    ),
+    meas(
+      "primaryClassification",
+      primary.classification,
+      null,
+      primary.classification == null ? "legitimate_null_or_absent" : null,
+    ),
+    meas(
+      "primaryPriorSwingId",
+      primary.priorSwingId,
+      null,
+      primary.priorSwingId == null ? "no_prior_same_kind" : null,
+    ),
+    meas(
+      "primaryPriorPrice",
+      primary.priorPrice ?? null,
+      "price",
+      primary.priorPrice == null ? "no_prior_same_kind" : null,
+    ),
+  );
+}
+
 function lvl(
   id: string,
   kind: string,
@@ -547,6 +641,8 @@ export function buildProductionEvidenceRefs(
               meas("calculationStatus", ms.status, null, null),
               meas("dataQualityStatus", structureQ, null, null),
             );
+            // MS-008: primary-only swing provenance + optional graph lineage.
+            appendDedicatedMsPrimaryProvenance(measurements, ms, { requirePrimaryRef: true });
             for (const ev of (ms.events ?? []).slice(-4)) {
               measurements.push(meas(
                 `event_${ev.type}_${ev.status}`,
@@ -583,6 +679,8 @@ export function buildProductionEvidenceRefs(
               meas("calculationStatus", ms.status, null, null),
               meas("dataQualityStatus", structureQ, null, null),
             );
+            // Graph lineage only — no primary swing provenance without primaryRef.
+            appendDedicatedMsPrimaryProvenance(measurements, ms, { requirePrimaryRef: false });
             for (const ev of events.slice(-4)) {
               measurements.push(meas(
                 `event_${ev.type}_${ev.status}`,

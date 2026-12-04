@@ -1,7 +1,8 @@
 /**
- * MS-002 — Canonical HFM Market Structure Swing Graph.
+ * MS-002 / MS-008 — Canonical HFM Market Structure Swing Graph.
  * Full internal uncapped swing set for S/R and Liquidity reuse.
  * Does not replace published assessment.swings (maxSwings retention).
+ * MS-008: preserves swing evidence arrays through graph conversion.
  */
 import { createHash } from "node:crypto";
 import { paramsRecord } from "../../../../../forex-structure/params.js";
@@ -13,6 +14,8 @@ import { MIF_MARKET_STRUCTURE_CAUSAL_RULE_ID } from "./contracts.js";
 import {
   MIF_MARKET_STRUCTURE_SWING_GRAPH_CONTRACT_ID,
   MIF_MARKET_STRUCTURE_SWING_GRAPH_CONTRACT_VERSION,
+  MIF_MARKET_STRUCTURE_SWING_GRAPH_IDENTITY_CONTRACT_VERSION,
+  MIF_MARKET_STRUCTURE_SWING_GRAPH_SUPPORTED_CONTRACT_VERSIONS,
 } from "./swing-graph-contracts.js";
 import type { MifStructureSwingRef } from "./types.js";
 
@@ -27,7 +30,8 @@ export interface MifCanonicalSwingGraphQualityRef {
 
 export interface MifMarketStructureSwingGraph {
   contractId: typeof MIF_MARKET_STRUCTURE_SWING_GRAPH_CONTRACT_ID;
-  contractVersion: typeof MIF_MARKET_STRUCTURE_SWING_GRAPH_CONTRACT_VERSION;
+  /** Written as 1.1.0; 1.0.0 remains readable. */
+  contractVersion: (typeof MIF_MARKET_STRUCTURE_SWING_GRAPH_SUPPORTED_CONTRACT_VERSIONS)[number];
   graphIdentity: string;
   /** Candle/params/quality input identity — distinct from MS assessment inputIdentity. */
   inputIdentity: string;
@@ -104,9 +108,10 @@ export function computeSwingGraphIdentity(input: {
   causalRuleId: string;
   swingIds: readonly string[];
 }): string {
+  // Identity formula pinned to MS-002 baseline version (additive bumps must not churn).
   return sha256({
     contractId: MIF_MARKET_STRUCTURE_SWING_GRAPH_CONTRACT_ID,
-    contractVersion: MIF_MARKET_STRUCTURE_SWING_GRAPH_CONTRACT_VERSION,
+    contractVersion: MIF_MARKET_STRUCTURE_SWING_GRAPH_IDENTITY_CONTRACT_VERSION,
     inputIdentity: input.inputIdentity,
     causalRuleId: input.causalRuleId,
     swingIds: [...input.swingIds],
@@ -188,7 +193,10 @@ export function validateCanonicalSwingGraphForConsumer(input: {
   if (graph.contractId !== MIF_MARKET_STRUCTURE_SWING_GRAPH_CONTRACT_ID) {
     return { ok: false, reason: "CANONICAL_GRAPH_CONTRACT_ID_MISMATCH" };
   }
-  if (graph.contractVersion !== MIF_MARKET_STRUCTURE_SWING_GRAPH_CONTRACT_VERSION) {
+  if (
+    !(MIF_MARKET_STRUCTURE_SWING_GRAPH_SUPPORTED_CONTRACT_VERSIONS as readonly string[])
+      .includes(String(graph.contractVersion || ""))
+  ) {
     return { ok: false, reason: "CANONICAL_GRAPH_CONTRACT_VERSION_MISMATCH" };
   }
   if (graph.providerId !== MIF_PROVIDER_ID) {
@@ -253,6 +261,9 @@ export function graphSwingsToStructureSwings(
         : s.status === "PROVISIONAL"
           ? "PROVISIONAL"
           : "PROVISIONAL";
+    // MS-008: pass through original evidence; do not wipe to [].
+    // Legacy graph swings without evidence → empty array (absent, not fabricated).
+    const evidence = Array.isArray(s.evidence) ? [...s.evidence] : [];
     return {
       id: s.swingId,
       kind: s.kind,
@@ -262,7 +273,7 @@ export function graphSwingsToStructureSwings(
       status,
       confirmedAtIndex: s.confirmedAtIndex,
       confirmedAtTime: s.confirmedAtOpenTimeSec,
-      evidence: [],
+      evidence,
     };
   });
 }

@@ -2,6 +2,7 @@
  * Phase 5D.6 — Market Structure Assessment types (HFM_MT5).
  * Wraps forex-structure swings/events without look-ahead or fabrication.
  * P2 MS-001: additive confirmedAtIndex + causal event metadata.
+ * MS-008: additive swing evidence / classification provenance fields.
  */
 import type { MifCanonicalInstrument } from "../../canonical/instrument.js";
 import type { MifProviderId, MifSafetyFlags } from "../../canonical/types.js";
@@ -43,6 +44,21 @@ export interface MifStructureSwingRef {
   confirmedAtOpenTimeSec: number | null;
   classification: "HH" | "HL" | "LH" | "LL" | "EQUAL_HIGH" | "EQUAL_LOW" | null;
   priorSwingId: string | null;
+  /**
+   * MS-008 — verbatim fractal evidence from StructureSwing.evidence.
+   * Absent on pre-MS-008 serialized assessments (backward compatible).
+   */
+  evidence?: readonly string[];
+  /**
+   * MS-008 — verbatim SwingClassification.evidence when classification exists.
+   * Null when classification is null. Absent on pre-MS-008 assessments.
+   */
+  classificationEvidence?: readonly string[] | null;
+  /**
+   * MS-008 — prior same-kind confirmed swing price from classification.
+   * Null when no valid prior classification relationship.
+   */
+  priorPrice?: number | null;
 }
 
 export interface MifStructureEventRef {
@@ -110,6 +126,12 @@ export interface MifMarketStructureAssessment extends MifSafetyFlags {
     assessmentId: string | null;
   };
   diagnosticsSummary: string;
+  /**
+   * MS-008 — diagnostic-only provenance inconsistency codes.
+   * Does not change assessment status or quality gates.
+   * Absent/empty on clean or pre-MS-008 assessments.
+   */
+  provenanceDiagnostics?: readonly string[];
   doesNotApproveAiReasoning: true;
   analyticalStructureInformationOnly: true;
 }

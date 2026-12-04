@@ -401,7 +401,7 @@ describe("Step10 P2 MS-001 — prefix invariance & retention", () => {
 describe("Step10 P2 MS-001 — HFM assessor wiring & P1 gates", () => {
   const ts = "2024-01-01T00:00:00.000Z";
 
-  it("HFM assessor uses causal rule and contract 1.1.0; exposes confirmedAtIndex", () => {
+  it("HFM assessor uses causal rule and current MS contract; exposes confirmedAtIndex", () => {
     const series = toMif(bullishSeries("bos"));
     const q = { kind: "step1-data-integrity" as const, assessment: integrityWithStatus(series, "VALID") };
     const ms = assessMifMarketStructure({

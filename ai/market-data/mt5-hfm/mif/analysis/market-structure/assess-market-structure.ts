@@ -207,6 +207,14 @@ export function assessMifMarketStructure(
       typeof s.confirmedAtIndex === "number" ? s.confirmedAtIndex : null;
     const confirmedAtOpenTimeSec =
       typeof s.confirmedAtTime === "number" ? s.confirmedAtTime : null;
+    const classification = (cls?.label as MifStructureSwingRef["classification"]) ?? null;
+    const priorSwingId = cls?.priorSwingId ?? null;
+    const priorPrice =
+      cls && typeof cls.priorPrice === "number" ? cls.priorPrice : null;
+    const classificationEvidence =
+      classification != null && Array.isArray(cls?.evidence)
+        ? [...cls!.evidence]
+        : null;
     return {
       swingId: s.id,
       kind: s.kind,
@@ -216,8 +224,12 @@ export function assessMifMarketStructure(
       candleIndex: s.index,
       confirmedAtIndex: status === "CONFIRMED" ? confirmedAtIndex : null,
       confirmedAtOpenTimeSec: status === "CONFIRMED" ? confirmedAtOpenTimeSec : null,
-      classification: (cls?.label as MifStructureSwingRef["classification"]) ?? null,
-      priorSwingId: cls?.priorSwingId ?? null,
+      classification,
+      priorSwingId,
+      // MS-008: verbatim fractal evidence — never invent/rewrite labels.
+      evidence: Array.isArray(s.evidence) ? [...s.evidence] : [],
+      classificationEvidence,
+      priorPrice,
     };
   };
 
@@ -262,6 +274,32 @@ export function assessMifMarketStructure(
 
   const confirmed = swings.filter((s) => s.status === "CONFIRMED");
   const provisional = swings.filter((s) => s.status === "PROVISIONAL");
+
+  // MS-008: diagnostic-only provenance inconsistency checks (do not change status).
+  const provenanceDiagnostics: string[] = [];
+  const swingIdSet = new Set(swingsFull.map((s) => s.swingId));
+  for (const s of swingsFull) {
+    if (s.classification != null && !s.priorSwingId) {
+      provenanceDiagnostics.push(
+        `PROVENANCE_CLASSIFICATION_WITHOUT_PRIOR:${s.swingId}`,
+      );
+    }
+    if (s.classification != null && (s.priorPrice == null || !Number.isFinite(s.priorPrice))) {
+      provenanceDiagnostics.push(
+        `PROVENANCE_CLASSIFICATION_WITHOUT_PRIOR_PRICE:${s.swingId}`,
+      );
+    }
+    if (s.status !== "CONFIRMED" && s.classification != null) {
+      provenanceDiagnostics.push(
+        `PROVENANCE_PROVISIONAL_WITH_CLASSIFICATION:${s.swingId}`,
+      );
+    }
+    if (s.classification != null && s.priorSwingId && !swingIdSet.has(s.priorSwingId)) {
+      provenanceDiagnostics.push(
+        `PROVENANCE_PRIOR_SWING_UNMATCHED:${s.swingId}->${s.priorSwingId}`,
+      );
+    }
+  }
 
   let primaryRef: MifMarketStructureAssessment["primaryRef"] = null;
   if (confirmed.length) {
@@ -308,6 +346,15 @@ export function assessMifMarketStructure(
     bias,
   });
 
+  const diagBase =
+    `bias=${bias}; confirmed=${confirmed.length}; provisional=${provisional.length}; events=${events.length}`
+    + `; causal=${CAUSAL_STRUCTURE_RULE_ID}`
+    + `; graphSwings=${canonicalSwingGraph.swings.length}`
+    + `; formingExcluded=${adapted.issues.filter((i) => i.code === "FORMING_EXCLUDED").length}`;
+  const diagnosticsSummary = provenanceDiagnostics.length
+    ? `${diagBase}; provenanceDiagnostics=${provenanceDiagnostics.join(",")}`
+    : diagBase;
+
   return {
     contractId: MIF_MARKET_STRUCTURE_CONTRACT_ID,
     contractVersion: MIF_MARKET_STRUCTURE_CONTRACT_VERSION,
@@ -333,11 +380,8 @@ export function assessMifMarketStructure(
     canonicalSwingGraph,
     primaryRef,
     qualityRef,
-    diagnosticsSummary:
-      `bias=${bias}; confirmed=${confirmed.length}; provisional=${provisional.length}; events=${events.length}`
-      + `; causal=${CAUSAL_STRUCTURE_RULE_ID}`
-      + `; graphSwings=${canonicalSwingGraph.swings.length}`
-      + `; formingExcluded=${adapted.issues.filter((i) => i.code === "FORMING_EXCLUDED").length}`,
+    diagnosticsSummary,
+    provenanceDiagnostics,
     placesOrders: false,
     mutatesBroker: false,
     acceptsForExecution: false,
