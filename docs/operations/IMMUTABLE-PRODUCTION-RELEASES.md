@@ -33,6 +33,20 @@ For an activation failure the transaction switches to the captured predecessor a
 
 The historical updater, bootstrap, online provider checks and restart tools remain in source for operator reference. They predate the new production gate. Audit and retire any live permissions or workflow routes that still invoke them before certifying migration. Do not use them as fallbacks for missing host trust or an unverified predecessor.
 
+## Fixture fault matrix
+
+Isolated regression coverage for release transactions must never target `kwizera-ai.service`, `/opt/kwizera-releases`, `/var/lib/kwizera-release`, or live storage. Set `KWIZERA_RELEASE_FIXTURE=1` with a root-owned/fixture `.fixture-mode` marker and non-production path overrides. Run:
+
+```bash
+node --test \
+  tests/deploy/immutable-release.test.mjs \
+  tests/deploy/ci-release-authorization.test.mjs \
+  tests/deploy/release-smoke-safety.test.mjs \
+  tests/deploy/release-transaction-fault.test.mjs
+```
+
+The fault suite exercises dependency/build/static failures, authorization replay, superseded tips, lock contention, activation/HFM mismatches, no-op verification and legacy-pointer rollback without rebuilding. Production defaults remain unchanged when fixture mode is unset.
+
 ## CI authorization and legacy gates
 
 The deploy receiver verifies the signature of the short-lived Actions OIDC proof. It binds repository, workflow, main push, SHA, run and attempt, then independently checks the validation and deploy jobs in GitHub. The host stores only a root-owned one-use receipt. Repository and CI bearer tokens are never saved.

@@ -1,5 +1,5 @@
 import { createPublicKey, verify } from "node:crypto";
-import { writeFileSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
 const issuer = "https://token.actions.githubusercontent.com";
@@ -53,7 +53,14 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       check(r.ok);
       return r.json();
     });
-    writeFileSync("/var/lib/kwizera-release/attempts/" + run + "-" + attempt + "-authorized",
+    const stateRoot = process.env.KWIZERA_RELEASE_STATE &&
+      process.env.KWIZERA_RELEASE_FIXTURE === "1"
+      ? process.env.KWIZERA_RELEASE_STATE
+      : "/var/lib/kwizera-release";
+    if (stateRoot !== "/var/lib/kwizera-release" && !existsSync(stateRoot + "/.fixture-mode")) {
+      throw new Error("CI authorization rejected");
+    }
+    writeFileSync(stateRoot + "/attempts/" + run + "-" + attempt + "-authorized",
       sha + "\n", { flag: "wx", mode: 0o600 });
   } catch {
     console.error("CI authorization rejected");

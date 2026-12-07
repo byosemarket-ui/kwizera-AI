@@ -52,3 +52,16 @@ test("failed attempts preserve last verified state and malformed requests cannot
   assert.equal(fs.readFileSync(last, "utf8"), verified);
   assert.equal(fs.readdirSync(path.join(base, "attempts")).filter((file) => !file.endsWith("-latest.json")).length, 2);
 });
+
+test("interrupted temporary record files do not replace last verified state", () => {
+  const write = (...args) => run("release-record.mjs", base, ...args);
+  assert.equal(write("200-1", sha, "ACTIVE_VERIFIED", "certification", sha, "c".repeat(64)).status, 0);
+  const last = path.join(base, "last-verified.json");
+  const verified = fs.readFileSync(last, "utf8");
+  const orphan = path.join(base, "last-verified.json." + "deadbeef" + ".tmp");
+  fs.writeFileSync(orphan, "{\"status\":\"ACTIVE_VERIFIED\",\"corrupted\":true}\n");
+  assert.equal(write("201-1", tree, "FAILED", "readiness").status, 0);
+  assert.equal(fs.readFileSync(last, "utf8"), verified);
+  assert.equal(fs.existsSync(orphan), true);
+  assert.notEqual(fs.readFileSync(last, "utf8").includes("corrupted"), true);
+});

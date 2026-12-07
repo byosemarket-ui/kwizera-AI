@@ -1,20 +1,36 @@
 #!/usr/bin/env bash
 set -u -o pipefail
 umask 022
-PATH=/usr/sbin:/usr/bin:/sbin:/bin
-export PATH
 root=/opt/kwizera-releases
 state=/var/lib/kwizera-release
 trusted=/usr/local/lib/kwizera-release
 legacy=/opt/kwizera-ai
 service=kwizera-ai.service
+fixture=0
+if [[ ${KWIZERA_RELEASE_FIXTURE:-0} == 1 ]]; then
+  fixture=1
+  root=${KWIZERA_RELEASE_ROOT:?}
+  state=${KWIZERA_RELEASE_STATE:?}
+  trusted=${KWIZERA_RELEASE_TRUSTED:?}
+  legacy=${KWIZERA_RELEASE_LEGACY:?}
+  service=${KWIZERA_RELEASE_SERVICE:?}
+  [[ -f $state/.fixture-mode ]] || exit 64
+  [[ $root == /opt/kwizera-releases || $state == /var/lib/kwizera-release || $trusted == /usr/local/lib/kwizera-release || $legacy == /opt/kwizera-ai || $service == kwizera-ai.service ]] && {
+    echo "Fixture mode refused production paths" >&2
+    exit 64
+  }
+  PATH=${KWIZERA_RELEASE_FIXTURE_PATH:?}:/usr/sbin:/usr/bin:/sbin:/bin
+else
+  PATH=/usr/sbin:/usr/bin:/sbin:/bin
+fi
+export PATH
 sha=${1:-}
 run=${2:-}
 attempt=${3:-}
 [[ $# == 3 && $sha =~ ^[0-9a-f]{40}$ && $run =~ ^[0-9]+$ && $attempt =~ ^[0-9]+$ ]] || exit 64
-[[ $EUID == 0 ]] || exit 77
+[[ $fixture == 1 || $EUID == 0 ]] || exit 77
 exec 9>>"$state/activation.lock" || exit 73
-flock -w 1800 9 || exit 75
+flock -w "${KWIZERA_RELEASE_LOCK_WAIT:-1800}" 9 || exit 75
 set -e
 id="$run-$attempt"
 authorization="$state/attempts/$id-authorized"
@@ -31,12 +47,17 @@ switched=0
 predecessor=
 baseline=
 baseline_services=
+smoke_helper=${KWIZERA_RELEASE_SMOKE:-$trusted/release-smoke.mjs}
 health() {
   local token
   token=$(/usr/bin/node "$trusted/read-smoke-token.mjs" "$legacy/.env") || return 1
-  KWIZERA_ADMIN_API_TOKEN="$token" /usr/bin/node "$trusted/release-smoke.mjs" "$@"
+  KWIZERA_ADMIN_API_TOKEN="$token" /usr/bin/node "$smoke_helper" "$@"
 }
 services() {
+  if [[ $fixture == 1 && -n ${KWIZERA_RELEASE_SERVICES:-} ]]; then
+    printf '%s\n' "$KWIZERA_RELEASE_SERVICES"
+    return 0
+  fi
   for unit in kwizera-forexconnect.service kwizera-mt5-hfm-agent.service kwizera-mt5-hfm-demo.service kwizera-mt5-xvfb.service; do
     systemctl show "$unit" -p ActiveState --value || return 1
   done
@@ -46,10 +67,10 @@ select_release() {
     mv -Tf -- "$root/.current-$id" "$root/current"
 }
 await_health() {
-  local end=$((SECONDS + 600))
+  local end=$((SECONDS + ${KWIZERA_RELEASE_READY_SECONDS:-600}))
   while (( SECONDS < end )); do
     systemctl is-active --quiet "$service" && health "$@" && return 0
-    sleep 5
+    sleep "${KWIZERA_RELEASE_READY_POLL:-5}"
   done
   return 1
 }
@@ -64,12 +85,15 @@ on_failure() {
     if [[ -n $predecessor && $predecessor != "$candidate" ]] &&
         select_release "$predecessor" &&
         systemctl restart "$service"; then
+      local recovery_rc=1
       if [[ $predecessor == "$legacy" ]]; then
         await_health "" "" recovery "$baseline"
+        recovery_rc=$?
       else
         await_health "${predecessor##*/}" "$previous_digest" verify "$baseline"
+        recovery_rc=$?
       fi
-      if [[ $? == 0 && $(services) == "$baseline_services" ]]; then
+      if [[ $recovery_rc == 0 && $(services) == "$baseline_services" ]]; then
         if [[ $predecessor == "$legacy" ]]; then
           record ROLLED_BACK "$stage"
         else
@@ -92,18 +116,25 @@ stage_root="$root/staging/$id"
 [[ -x "$trusted/start-release" && -d $source_repo && -f "$state/legacy-artifacts.sha256" ]]
 test "$(node --version)" = v22.22.1
 test "$(npm --version)" = 9.2.0
-awk '/^MemAvailable:/ { exit !($2 >= 786432) }' /proc/meminfo
+if [[ $fixture != 1 ]]; then
+  awk '/^MemAvailable:/ { exit !($2 >= 786432) }' /proc/meminfo
+fi
 # Confirm service configuration and retained predecessor before any production action.
-test "$(systemctl show "$service" -p FragmentPath --value)" = /etc/systemd/system/kwizera-ai.service
-test "$(systemctl show "$service" -p User --value)" = kwizera
-read -r free_kb < <(df -Pk "$root" | awk 'NR==2 {print $4}')
-(( free_kb >= 8388608 ))
-getent passwd kwizera-build >/dev/null
+expected_fragment=${KWIZERA_RELEASE_FRAGMENT:-/etc/systemd/system/kwizera-ai.service}
+test "$(systemctl show "$service" -p FragmentPath --value)" = "$expected_fragment"
+test "$(systemctl show "$service" -p User --value)" = "${KWIZERA_RELEASE_USER:-kwizera}"
+if [[ $fixture != 1 ]]; then
+  read -r free_kb < <(df -Pk "$root" | awk 'NR==2 {print $4}')
+  (( free_kb >= 8388608 ))
+  getent passwd kwizera-build >/dev/null
+fi
 baseline_services=$(services)
 stage=predecessor
 previous_pid=$(systemctl show "$service" -p MainPID --value)
 [[ $previous_pid =~ ^[1-9][0-9]*$ ]]
-node "$trusted/check-legacy-runtime.mjs" "$previous_pid"
+if [[ $fixture != 1 ]]; then
+  node "$trusted/check-legacy-runtime.mjs" "$previous_pid"
+fi
 predecessor=
 if [[ -L "$root/current" ]]; then predecessor=$(readlink -f "$root/current"); fi
 if [[ ! $predecessor ]]; then predecessor=$legacy; fi
@@ -113,7 +144,11 @@ if [[ $predecessor == "$legacy" ]]; then
   done
   (cd "$legacy" && sha256sum --strict --quiet -c "$state/legacy-artifacts.sha256")
 else
-  [[ $predecessor =~ ^/opt/kwizera-releases/releases/[0-9a-f]{40}$ ]]
+  if [[ $fixture == 1 ]]; then
+    [[ $predecessor =~ /releases/[0-9a-f]{40}$ ]]
+  else
+    [[ $predecessor =~ ^/opt/kwizera-releases/releases/[0-9a-f]{40}$ ]]
+  fi
   previous_digest=$(node "$trusted/release-manifest.mjs" verify "$predecessor" "${predecessor##*/}")
 fi
 systemctl is-active --quiet "$service"
@@ -142,20 +177,35 @@ tree=$(git -C "$source_repo" rev-parse "$sha^{tree}")
 record VALIDATED "$stage"
 if [[ ! -d $candidate ]]; then
   stage=extract
-  install -d -o kwizera-build -g kwizera-build -m 0700 "$stage_root"
-  git -C "$source_repo" archive "$sha" | runuser -u kwizera-build -- tar --extract --directory "$stage_root" --no-same-owner --no-same-permissions
+  if [[ $fixture == 1 ]]; then
+    install -d -m 0700 "$stage_root"
+    git -C "$source_repo" archive "$sha" | tar --extract --directory "$stage_root" --no-same-owner --no-same-permissions
+  else
+    install -d -o kwizera-build -g kwizera-build -m 0700 "$stage_root"
+    git -C "$source_repo" archive "$sha" | runuser -u kwizera-build -- tar --extract --directory "$stage_root" --no-same-owner --no-same-permissions
+  fi
   test -f "$stage_root/package-lock.json"
   test ! -e "$stage_root/.env"
   test ! -e "$stage_root/dist"
   stage=dependencies
   record BUILDING "$stage"
-  systemd-run --quiet --wait --collect -p User=kwizera-build -p Group=kwizera-build -p NoNewPrivileges=yes -p KillMode=control-group -p ProtectSystem=strict -p ProtectHome=yes -p PrivateTmp=yes -p "ReadWritePaths=$stage_root /var/cache/kwizera-build" -p "InaccessiblePaths=$legacy /var/lib/kwizera-ai-studio $state" --setenv=HOME=/var/cache/kwizera-build --setenv=PATH=/usr/sbin:/usr/bin:/sbin:/bin /usr/bin/env npm --prefix "$stage_root" ci --include=dev --no-audit --no-fund --jobs=1
-  stage=build
-  systemd-run --quiet --wait --collect -p User=kwizera-build -p Group=kwizera-build -p NoNewPrivileges=yes -p KillMode=control-group -p ProtectSystem=strict -p ProtectHome=yes -p PrivateTmp=yes -p "ReadWritePaths=$stage_root /var/cache/kwizera-build" -p "InaccessiblePaths=$legacy /var/lib/kwizera-ai-studio $state" --setenv=HOME=/var/cache/kwizera-build --setenv=PATH=/usr/sbin:/usr/bin:/sbin:/bin /usr/bin/env GOMAXPROCS=1 NODE_OPTIONS=--max-old-space-size=1536 npm --prefix "$stage_root" run build:production
-  stage=static-verification
-  systemd-run --quiet --wait --collect -p User=kwizera-build -p Group=kwizera-build -p NoNewPrivileges=yes -p KillMode=control-group -p ProtectSystem=strict -p ProtectHome=yes -p PrivateTmp=yes -p "ReadWritePaths=$stage_root /var/cache/kwizera-build" -p "InaccessiblePaths=$legacy /var/lib/kwizera-ai-studio $state" --setenv=HOME=/var/cache/kwizera-build --setenv=PATH=/usr/sbin:/usr/bin:/sbin:/bin /usr/bin/env npm --prefix "$stage_root" run verify:studio-ui
+  if [[ $fixture == 1 ]]; then
+    npm --prefix "$stage_root" ci --include=dev --no-audit --no-fund --jobs=1
+    stage=build
+    GOMAXPROCS=1 NODE_OPTIONS=--max-old-space-size=1536 npm --prefix "$stage_root" run build:production
+    stage=static-verification
+    npm --prefix "$stage_root" run verify:studio-ui
+  else
+    systemd-run --quiet --wait --collect -p User=kwizera-build -p Group=kwizera-build -p NoNewPrivileges=yes -p KillMode=control-group -p ProtectSystem=strict -p ProtectHome=yes -p PrivateTmp=yes -p "ReadWritePaths=$stage_root /var/cache/kwizera-build" -p "InaccessiblePaths=$legacy /var/lib/kwizera-ai-studio $state" --setenv=HOME=/var/cache/kwizera-build --setenv=PATH=/usr/sbin:/usr/bin:/sbin:/bin /usr/bin/env npm --prefix "$stage_root" ci --include=dev --no-audit --no-fund --jobs=1
+    stage=build
+    systemd-run --quiet --wait --collect -p User=kwizera-build -p Group=kwizera-build -p NoNewPrivileges=yes -p KillMode=control-group -p ProtectSystem=strict -p ProtectHome=yes -p PrivateTmp=yes -p "ReadWritePaths=$stage_root /var/cache/kwizera-build" -p "InaccessiblePaths=$legacy /var/lib/kwizera-ai-studio $state" --setenv=HOME=/var/cache/kwizera-build --setenv=PATH=/usr/sbin:/usr/bin:/sbin:/bin /usr/bin/env GOMAXPROCS=1 NODE_OPTIONS=--max-old-space-size=1536 npm --prefix "$stage_root" run build:production
+    stage=static-verification
+    systemd-run --quiet --wait --collect -p User=kwizera-build -p Group=kwizera-build -p NoNewPrivileges=yes -p KillMode=control-group -p ProtectSystem=strict -p ProtectHome=yes -p PrivateTmp=yes -p "ReadWritePaths=$stage_root /var/cache/kwizera-build" -p "InaccessiblePaths=$legacy /var/lib/kwizera-ai-studio $state" --setenv=HOME=/var/cache/kwizera-build --setenv=PATH=/usr/sbin:/usr/bin:/sbin:/bin /usr/bin/env npm --prefix "$stage_root" run verify:studio-ui
+  fi
   stage=manifest
-  chown -hR root:root "$stage_root"
+  if [[ $fixture != 1 ]]; then
+    chown -hR root:root "$stage_root"
+  fi
   test "$(realpath -e "$stage_root")" = "$stage_root"
   node "$trusted/release-manifest.mjs" create "$stage_root" "$sha" "$tree" "$run" "$attempt"
   chmod -R a-w,a+rX "$stage_root"
@@ -174,11 +224,12 @@ fi
 stage=activation
 test "$(systemctl show "$service" -p MainPID --value)" = "$previous_pid"
 record ACTIVATING "$stage" "" "$digest"
-if [[ ! -f /etc/systemd/system/kwizera-ai.service.d/60-release.conf ]]; then
+dropin_dir=${KWIZERA_RELEASE_DROPIN_DIR:-/etc/systemd/system/kwizera-ai.service.d}
+if [[ ! -f $dropin_dir/60-release.conf ]]; then
   [[ $predecessor == "$legacy" ]]
   select_release "$legacy"
-  install -d -m 0755 /etc/systemd/system/kwizera-ai.service.d
-  install -m 0644 "$trusted/60-release.conf" /etc/systemd/system/kwizera-ai.service.d/60-release.conf
+  install -d -m 0755 "$dropin_dir"
+  install -m 0644 "$trusted/60-release.conf" "$dropin_dir/60-release.conf"
   systemctl daemon-reload
 fi
 select_release "$candidate"
@@ -189,7 +240,7 @@ await_health "$sha" "$digest" verify "$baseline"
 pid=$(systemctl show "$service" -p MainPID --value)
 restart_count=$(systemctl show "$service" -p NRestarts --value)
 stage=stability
-sleep 12
+sleep "${KWIZERA_RELEASE_STABILITY_SECONDS:-12}"
 result=$(health "$sha" "$digest" verify "$baseline")
 test "$(node -pe 'JSON.parse(process.argv[1]).gatewayPid' "$result")" = "$pid"
 test "$(systemctl show "$service" -p MainPID --value)" = "$pid"

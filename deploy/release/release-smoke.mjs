@@ -3,11 +3,13 @@ import fs from "node:fs";
 const [sha, manifestDigest, mode = "verify", baselineFile] = process.argv.slice(2);
 const token = process.env.KWIZERA_ADMIN_API_TOKEN;
 if (!token) throw Error("Missing admin credential for release verification");
+const baseUrl = process.env.KWIZERA_RELEASE_SMOKE_BASE || "http://127.0.0.1:5173";
 const hfm = "/api/forex/providers/mt5-hfm";
 const trading = "/api/forex/automated-trading";
 async function read(route, html = false) {
-  const response = await fetch("http://127.0.0.1:5173" + route, {
-    headers: { "x-kwizera-admin-token": token }, redirect: "error", signal: AbortSignal.timeout(8000),
+  const response = await fetch(baseUrl + route, {
+    headers: { "x-kwizera-admin-token": token }, redirect: "error",
+    signal: AbortSignal.timeout(Number(process.env.KWIZERA_RELEASE_SMOKE_TIMEOUT_MS || 8000)),
   });
   if (!response.ok) throw Error(route + " HTTP " + response.status);
   return html ? response.text() : response.json();
