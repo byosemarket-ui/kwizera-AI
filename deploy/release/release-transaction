@@ -250,6 +250,12 @@ test "$(services)" = "$baseline_services"
 switched=0
 stage=certification
 record ACTIVE_VERIFIED "$stage" "$sha" "$digest"
+# Gate legacy privileged helpers once a managed release is independently verified.
+if [[ $fixture != 1 ]]; then
+  install -d -m 0755 "$state"
+  printf '%s\n' "$sha" > "$state/managed-production"
+  chmod 0644 "$state/managed-production"
+fi
 # Retain the current, predecessor and two additional recent managed releases.
 # Skip retention completely during the first cutover.
 if [[ $predecessor != "$legacy" ]]; then
