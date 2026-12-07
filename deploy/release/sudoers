@@ -1,2 +1,1 @@
-Defaults:kwizera-deploy !requiretty
-kwizera-deploy ALL=(root) NOPASSWD: /usr/local/sbin/kwizera-release-deploy
+kwizera-deploy ALL=(root) NOPASSWD: NOSETENV: /usr/local/sbin/kwizera-release-deploy
