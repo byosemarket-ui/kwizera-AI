@@ -123,3 +123,37 @@ jobs:
             -o IdentitiesOnly=yes -o BatchMode=yes -o ServerAliveInterval=15 \
             -o ServerAliveCountMax=5 -o ConnectTimeout=12 \
             "$VPS_USER@$VPS_HOST" "deploy $DEPLOY_SHA $GITHUB_RUN_ID $GITHUB_RUN_ATTEMPT"
+
+  verify-restricted-identity:
+    name: Verify restricted VPS identity without deploying
+    needs: validate
+    if: github.ref == 'refs/heads/codex/mp4-phase0-release' && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions: {}
+    steps:
+      - name: Verify host pin and forced-command rejection
+        env:
+          VPS_HOST: ${{ secrets.RELEASE_VPS_HOST }}
+          VPS_USER: ${{ secrets.RELEASE_VPS_USER }}
+          VPS_PORT: ${{ secrets.RELEASE_VPS_PORT }}
+          VPS_KNOWN_HOSTS: ${{ secrets.RELEASE_VPS_KNOWN_HOSTS }}
+          VPS_SSH_KEY: ${{ secrets.RELEASE_VPS_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          [[ "$VPS_USER" == kwizera-deploy && "$VPS_PORT" =~ ^[0-9]{1,5}$ ]]
+          [[ "$VPS_HOST" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]+$ ]]
+          umask 077
+          printf '%s\n' "$VPS_SSH_KEY" > "$RUNNER_TEMP/probe-key"
+          printf '%s\n' "$VPS_KNOWN_HOSTS" > "$RUNNER_TEMP/probe-host"
+          options=(-p "$VPS_PORT" -i "$RUNNER_TEMP/probe-key" -o GlobalKnownHostsFile=/dev/null -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=8)
+          set +e
+          ssh "${options[@]}" -o UserKnownHostsFile=/dev/null "$VPS_USER@$VPS_HOST" whoami </dev/null
+          wrong_pin=$?
+          ssh "${options[@]}" -o UserKnownHostsFile="$RUNNER_TEMP/probe-host" "$VPS_USER@$VPS_HOST" whoami </dev/null
+          forced=$?
+          ssh "${options[@]}" -o UserKnownHostsFile="$RUNNER_TEMP/probe-host" "$VPS_USER@$VPS_HOST" "deploy $GITHUB_SHA $GITHUB_RUN_ID $GITHUB_RUN_ATTEMPT" </dev/null
+          unsigned=$?
+          set -e
+          printf 'Unknown pin=%s, forced rejection=%s, missing CI proof=%s\n' "$wrong_pin" "$forced" "$unsigned"
+          test "$wrong_pin" = 255 && test "$forced" = 64 && test "$unsigned" = 77
