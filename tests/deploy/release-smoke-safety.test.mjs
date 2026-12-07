@@ -10,7 +10,9 @@ import net from "node:net";
 const smoke = fileURLToPath(new URL("../../deploy/release/release-smoke.mjs", import.meta.url));
 const sha = "a".repeat(40);
 const digest = "b".repeat(64);
-const fixtureDir = fs.mkdtempSync(path.join(os.tmpdir(), "kwizera-smoke-"));
+const fixtureRoot = path.join(process.cwd(), ".tmp-release-fixtures");
+fs.mkdirSync(fixtureRoot, { recursive: true });
+const fixtureDir = fs.mkdtempSync(path.join(fixtureRoot, "kwizera-smoke-"));
 const stateFile = path.join(fixtureDir, "state.json");
 const serverScript = path.join(fixtureDir, "mock-server.mjs");
 

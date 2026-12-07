@@ -142,7 +142,10 @@ console.log(JSON.stringify({ mode, sha: mode === "verify" ? sha : null, ready: t
 }
 
 function createWorld(label) {
-  const base = fs.mkdtempSync(path.join(os.tmpdir(), `kwizera-tx-${label}-`));
+  // Keep fixtures on the workspace filesystem so CI runners with noexec /tmp can execute stubs.
+  const rootTmp = path.join(process.cwd(), ".tmp-release-fixtures");
+  fs.mkdirSync(rootTmp, { recursive: true });
+  const base = fs.mkdtempSync(path.join(rootTmp, `kwizera-tx-${label}-`));
   const root = path.join(base, "releases-root");
   const state = path.join(base, "state");
   const trusted = path.join(base, "trusted");

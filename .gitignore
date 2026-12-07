@@ -109,6 +109,7 @@ node_modules/
 /tmp-*.py
 /tmp-*.mjs
 /tmp-*.js
+.tmp-release-fixtures/
 
 # Local Cursor/agent deploy-verify scratch (never production source)
 # Keep on disk for ops history; do not version. Includes one-off SSH/deploy helpers.
