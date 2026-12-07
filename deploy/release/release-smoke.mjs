@@ -45,7 +45,13 @@ assert(values(broker, "executionMasterEnabled").includes(false) && !values(broke
 assert(values(status, "emergencyEntryLock").includes(true) && !values(status, "emergencyEntryLock").includes(false), "emergency entry lock");
 assert(values(broker, "brokerExecution").includes("DISABLED"), "broker execution");
 assert(quote.provider === "HFM_MT5" && quote.terminalRunning === true, "HFM terminal and quote provider");
-assert(quote.feedFreshness === "LIVE" || quote.marketClosed === true, "HFM quote freshness or confirmed market closure");
+// Capture only needs proven HFM connectivity; activation verify still requires LIVE or marketClosed.
+if (mode === "capture") {
+  assert(quote.feedFreshness === "LIVE" || quote.feedFreshness === "STALE" || quote.marketClosed === true,
+    "HFM quote connectivity during capture");
+} else {
+  assert(quote.feedFreshness === "LIVE" || quote.marketClosed === true, "HFM quote freshness or confirmed market closure");
+}
 assert(od.providerId === "HFM_MT5" && dti.providerId === "HFM_MT5", "HFM analytical provider");
 const workerState = [worker, auto, lifecycle].map((body) => values(body, "enabled"));
 if (baselineFile) {

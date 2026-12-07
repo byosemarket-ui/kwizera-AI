@@ -131,9 +131,25 @@ test("market-closed quotes are accepted when freshness is not LIVE", () => {
   assert.equal(run().status, 0);
 });
 
-test("unexpected stale quotes without marketClosed are rejected", () => {
+test("unexpected stale quotes without marketClosed are rejected on verify", () => {
   setState({ quote: { feedFreshness: "STALE", marketClosed: false } });
   assert.notEqual(run().status, 0);
+});
+
+test("capture mode accepts STALE quotes when the HFM terminal is running", () => {
+  setState({ quote: { feedFreshness: "STALE", marketClosed: false } });
+  const baseline = path.join(fixtureDir, "workers.json");
+  const result = spawnSync(process.execPath, [smoke, "", "", "capture", baseline], {
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      KWIZERA_ADMIN_API_TOKEN: "fixture-token",
+      KWIZERA_RELEASE_SMOKE_BASE: `http://127.0.0.1:${port}`,
+      KWIZERA_RELEASE_SMOKE_TIMEOUT_MS: "5000",
+    },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(fs.existsSync(baseline), true);
 });
 
 for (const [label, overrides] of [

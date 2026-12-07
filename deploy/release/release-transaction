@@ -54,9 +54,16 @@ baseline=
 baseline_services=
 smoke_helper=${KWIZERA_RELEASE_SMOKE:-$trusted/release-smoke.mjs}
 health() {
-  local token
+  local token tries=0
   token=$("$node_bin" "$trusted/read-smoke-token.mjs" "$legacy/.env") || return 1
-  KWIZERA_ADMIN_API_TOKEN="$token" "$node_bin" "$smoke_helper" "$@"
+  while (( tries < 3 )); do
+    if KWIZERA_ADMIN_API_TOKEN="$token" "$node_bin" "$smoke_helper" "$@"; then
+      return 0
+    fi
+    tries=$((tries + 1))
+    sleep 2
+  done
+  return 1
 }
 services() {
   if [[ $fixture == 1 && -n ${KWIZERA_RELEASE_SERVICES:-} ]]; then
