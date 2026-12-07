@@ -32,3 +32,9 @@ The build installs the lockfile with Node 22.22.1 and npm 9.2.0. It builds with 
 For an activation failure the transaction switches to the captured predecessor and performs the necessary recovery restart. Read the failed and recovery records separately. Do not recompile a predecessor to prove recovery. A recovery failure requires operator intervention under the same lock. Older releases require an explicitly authorized recovery. The ordinary deployment path cannot activate an arbitrary older SHA. Keep the current and rollback releases and at most two additional managed releases after first cutover. Keep failed staging directories for diagnosis and review them before removal. Never prune persistent state or legacy recovery files.
 
 The historical updater, bootstrap, online provider checks and restart tools remain in source for operator reference. They predate the new production gate. Audit and retire any live permissions or workflow routes that still invoke them before certifying migration. Do not use them as fallbacks for missing host trust or an unverified predecessor.
+
+## CI authorization and legacy gates
+
+The deploy receiver verifies the signature of the short-lived Actions OIDC proof. It binds repository, workflow, main push, SHA, run and attempt, then independently checks the validation and deploy jobs in GitHub. The host stores only a root-owned one-use receipt. Repository and CI bearer tokens are never saved.
+
+The historical standalone SSH restart workflow is retired. Managed-mode legacy guard checks require the protected managed-production marker. Audit permissions and remote entrypoints from the retained legacy checkout before cutover, because old copies do not gain the source guards automatically.

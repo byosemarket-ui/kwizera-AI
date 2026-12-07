@@ -17,6 +17,9 @@ exec 9>>"$state/activation.lock" || exit 73
 flock -w 1800 9 || exit 75
 set -e
 id="$run-$attempt"
+authorization="$state/attempts/$id-authorized"
+test "$(cat "$authorization")" = "$sha"
+ln -- "$authorization" "$authorization-consumed"
 record() {
   node "$trusted/release-record.mjs" "$state" "$id" "$sha" "$@" || {
     echo "Release record write failed at $1" >&2
@@ -29,7 +32,9 @@ predecessor=
 baseline=
 baseline_services=
 health() {
-  /usr/bin/node --env-file="$legacy/.env" "$trusted/release-smoke.mjs" "$@"
+  local token
+  token=$(/usr/bin/node "$trusted/read-smoke-token.mjs" "$legacy/.env") || return 1
+  KWIZERA_ADMIN_API_TOKEN="$token" /usr/bin/node "$trusted/release-smoke.mjs" "$@"
 }
 services() {
   for unit in kwizera-forexconnect.service kwizera-mt5-hfm-agent.service kwizera-mt5-hfm-demo.service kwizera-mt5-xvfb.service; do
@@ -137,23 +142,23 @@ tree=$(git -C "$source_repo" rev-parse "$sha^{tree}")
 record VALIDATED "$stage"
 if [[ ! -d $candidate ]]; then
   stage=extract
-  mkdir -- "$stage_root"
-  git -C "$source_repo" archive "$sha" | tar --extract --directory "$stage_root" --no-same-owner
+  install -d -o kwizera-build -g kwizera-build -m 0700 "$stage_root"
+  git -C "$source_repo" archive "$sha" | runuser -u kwizera-build -- tar --extract --directory "$stage_root" --no-same-owner --no-same-permissions
   test -f "$stage_root/package-lock.json"
   test ! -e "$stage_root/.env"
   test ! -e "$stage_root/dist"
-  chown -R kwizera-build:kwizera-build "$stage_root"
   stage=dependencies
   record BUILDING "$stage"
-  runuser -u kwizera-build -- env HOME=/var/cache/kwizera-build PATH="$PATH"     npm --prefix "$stage_root" ci --include=dev --no-audit --no-fund --jobs=1
+  systemd-run --quiet --wait --collect -p User=kwizera-build -p Group=kwizera-build -p NoNewPrivileges=yes -p KillMode=control-group -p ProtectSystem=strict -p ProtectHome=yes -p PrivateTmp=yes -p "ReadWritePaths=$stage_root /var/cache/kwizera-build" -p "InaccessiblePaths=$legacy /var/lib/kwizera-ai-studio $state" --setenv=HOME=/var/cache/kwizera-build --setenv=PATH=/usr/sbin:/usr/bin:/sbin:/bin /usr/bin/env npm --prefix "$stage_root" ci --include=dev --no-audit --no-fund --jobs=1
   stage=build
-  runuser -u kwizera-build -- env HOME=/var/cache/kwizera-build PATH="$PATH"     GOMAXPROCS=1 NODE_OPTIONS=--max-old-space-size=1536 npm --prefix "$stage_root" run build:production
+  systemd-run --quiet --wait --collect -p User=kwizera-build -p Group=kwizera-build -p NoNewPrivileges=yes -p KillMode=control-group -p ProtectSystem=strict -p ProtectHome=yes -p PrivateTmp=yes -p "ReadWritePaths=$stage_root /var/cache/kwizera-build" -p "InaccessiblePaths=$legacy /var/lib/kwizera-ai-studio $state" --setenv=HOME=/var/cache/kwizera-build --setenv=PATH=/usr/sbin:/usr/bin:/sbin:/bin /usr/bin/env GOMAXPROCS=1 NODE_OPTIONS=--max-old-space-size=1536 npm --prefix "$stage_root" run build:production
   stage=static-verification
-  runuser -u kwizera-build -- env HOME=/var/cache/kwizera-build PATH="$PATH"     npm --prefix "$stage_root" run verify:studio-ui
+  systemd-run --quiet --wait --collect -p User=kwizera-build -p Group=kwizera-build -p NoNewPrivileges=yes -p KillMode=control-group -p ProtectSystem=strict -p ProtectHome=yes -p PrivateTmp=yes -p "ReadWritePaths=$stage_root /var/cache/kwizera-build" -p "InaccessiblePaths=$legacy /var/lib/kwizera-ai-studio $state" --setenv=HOME=/var/cache/kwizera-build --setenv=PATH=/usr/sbin:/usr/bin:/sbin:/bin /usr/bin/env npm --prefix "$stage_root" run verify:studio-ui
   stage=manifest
+  chown -hR root:root "$stage_root"
+  test "$(realpath -e "$stage_root")" = "$stage_root"
   node "$trusted/release-manifest.mjs" create "$stage_root" "$sha" "$tree" "$run" "$attempt"
-  chown -R root:root "$stage_root"
-  chmod -R a-w "$stage_root"
+  chmod -R a-w,a+rX "$stage_root"
   mv -T -- "$stage_root" "$candidate"
 fi
 stage=artifact-validation

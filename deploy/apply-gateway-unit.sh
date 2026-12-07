@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+if [[ -e /var/lib/kwizera-release/managed-production ]]; then
+  echo "Managed production requires a verified release transaction" >&2
+  exit 77
+fi
 # Install/refresh the systemd unit so KWIZERA listens via production-gateway.js.
 # Does not delete KWIZERA_STORAGE_ROOT. Does not install an external LLM.
 set -euo pipefail

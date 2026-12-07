@@ -67,7 +67,7 @@ jobs:
           tests/unit/scripts/load-operator-env.test.ts
 
       - name: Test release manifest and attempt records
-        run: node --test tests/deploy/immutable-release.test.mjs
+        run: node --test tests/deploy/immutable-release.test.mjs tests/deploy/ci-release-authorization.test.mjs
 
       - name: Production build (server + Vite studio)
         run: npm run build:production
@@ -88,7 +88,10 @@ jobs:
   deploy:
     name: Deploy exact commit to VPS
     needs: validate
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    permissions:
+      actions: read
+      id-token: write
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -99,7 +102,8 @@ jobs:
           VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
           VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
           VPS_PORT: ${{ secrets.VPS_PORT }}
-          DEPLOY_SHA: ${{ github.event.inputs.sha || github.sha }}
+          DEPLOY_SHA: ${{ github.sha }}
+          RELEASE_GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           [[ "$DEPLOY_SHA" =~ ^[0-9a-f]{40}$ ]]
@@ -110,6 +114,9 @@ jobs:
           umask 077
           printf '%s\n' "$VPS_SSH_KEY" > "$RUNNER_TEMP/kwizera-release-key"
           printf '%s\n' "$VPS_KNOWN_HOSTS" > "$RUNNER_TEMP/kwizera-release-known-hosts"
+          oidc=$(curl -fsS --max-time 15 -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=kwizera-production-release" | jq -er '.value')
+          printf '::add-mask::%s\n' "$oidc"
+          printf '%s\n%s\n' "$oidc" "$RELEASE_GITHUB_TOKEN" | python3 -c 'import json,sys; print(json.dumps({"token":sys.stdin.readline().strip(),"github":sys.stdin.readline().strip()}))' | \
           ssh -p "$VPS_PORT" -i "$RUNNER_TEMP/kwizera-release-key" \
             -o UserKnownHostsFile="$RUNNER_TEMP/kwizera-release-known-hosts" \
             -o GlobalKnownHostsFile=/dev/null -o StrictHostKeyChecking=yes \

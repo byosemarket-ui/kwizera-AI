@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+if [[ -e /var/lib/kwizera-release/managed-production ]]; then
+  echo "Managed production requires a verified release transaction" >&2
+  exit 77
+fi
 # Selective rebuild for HFM market-evidence + adapters barrel (deploy reliability).
 # Always rebuild from-opportunity BEFORE adapters/index, then run export smoke.
 # Usage (on VPS, from /opt/kwizera-ai as root or with sudo -u kwizera for build):

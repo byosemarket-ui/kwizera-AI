@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+if [[ -e /var/lib/kwizera-release/managed-production ]]; then
+  echo "Managed production requires a verified release transaction" >&2
+  exit 77
+fi
 # Record deployment/status.json after a selective HFM deploy (keeps /api/deployment honest).
 # Usage (on VPS, from /opt/kwizera-ai):
 #   bash deploy/record-hfm-selective-status.sh <full-sha> [previous-sha] [message]

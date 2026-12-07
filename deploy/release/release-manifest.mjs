@@ -6,7 +6,10 @@ import { execFileSync } from "node:child_process";
 const [operation, directory, sha, tree, runId, runAttempt] = process.argv.slice(2);
 const root = path.resolve(directory);
 const manifestPath = path.join(root, "release-manifest.json");
-const hash = (file) => createHash("sha256").update(fs.readFileSync(file)).digest("hex");
+const hash = (file) => {
+  if (fs.realpathSync(file) !== file || !fs.lstatSync(file).isFile()) throw Error("Unsafe artifact path");
+  return createHash("sha256").update(fs.readFileSync(file)).digest("hex");
+};
 const revision = /^[0-9a-f]{40}$/;
 const digest = /^[0-9a-f]{64}$/;
 const required = [
@@ -15,7 +18,9 @@ const required = [
   "dev/ui/desktop/index.html",
 ];
 function files(directory) {
-  return fs.readdirSync(path.join(root, directory), { withFileTypes: true }).flatMap((entry) => {
+  const folder = path.join(root, directory);
+  if (fs.realpathSync(folder) !== folder) throw Error("Unsafe artifact directory");
+  return fs.readdirSync(folder, { withFileTypes: true }).flatMap((entry) => {
     const name = directory + "/" + entry.name;
     if (entry.isDirectory()) return files(name);
     if (!entry.isFile()) throw Error("Unexpected artifact type: " + name);
