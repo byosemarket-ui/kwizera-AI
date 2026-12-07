@@ -4,10 +4,6 @@ name: Phase 414B RO market data verify
 
 on:
   workflow_dispatch:
-  workflow_run:
-    workflows: ["Production deploy"]
-    types: [completed]
-    branches: [main]
 
 concurrency:
   group: phase414b-ro-market-data-verify

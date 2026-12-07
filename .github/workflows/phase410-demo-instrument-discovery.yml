@@ -4,10 +4,6 @@ name: Phase 410 DEMO instrument discovery
 
 on:
   workflow_dispatch:
-  workflow_run:
-    workflows: ["Production deploy"]
-    types: [completed]
-    branches: [main]
 
 concurrency:
   group: phase410-demo-instrument-discovery

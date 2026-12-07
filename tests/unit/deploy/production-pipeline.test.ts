@@ -92,7 +92,7 @@ describe("canonical GitHub-to-VPS deploy", () => {
   it("GitHub Actions deploys the exact GITHUB_SHA over SSH secrets only", () => {
     const yml = read(".github/workflows/production-deploy.yml");
     expect(yml).toContain("on:");
-    expect(yml).toContain("branches: [main]");
+    expect(yml).toContain("branches: [main, codex/mp4-phase0-release]");
     expect(yml).toContain("github.sha");
     expect(yml).toContain("DEPLOY_SHA");
     expect(yml).toContain("StrictHostKeyChecking=yes");

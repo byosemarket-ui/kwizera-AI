@@ -16,10 +16,6 @@ on:
       focus_instrument:
         description: Optional focus instrument (defaults to AT selection / EUR/USD)
         required: false
-  workflow_run:
-    workflows: ["Production deploy"]
-    types: [completed]
-    branches: [main]
 
 concurrency:
   group: phase418f2-ro-live-observation

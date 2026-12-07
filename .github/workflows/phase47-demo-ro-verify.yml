@@ -6,10 +6,6 @@ name: Phase 47 DEMO RO verify
 
 on:
   workflow_dispatch:
-  workflow_run:
-    workflows: ["Production deploy"]
-    types: [completed]
-    branches: [main]
 
 concurrency:
   group: phase47-demo-ro-verify

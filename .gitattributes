@@ -2,3 +2,4 @@
 *.sh text eol=lf
 deploy/*.sudoers text eol=lf
 .github/workflows/* text eol=lf
+deploy/release/* text eol=lf
