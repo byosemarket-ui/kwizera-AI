@@ -11,6 +11,8 @@
 import { createServer, request as httpRequest, type IncomingMessage, type ServerResponse, type Server } from "node:http";
 import { spawn, type ChildProcess } from "node:child_process";
 import path from "node:path";
+import { realpathSync } from "node:fs";
+import { readBootRelease, type ReleaseIdentity } from "./release-identity.js";
 import { fileURLToPath } from "node:url";
 import { loadProjectEnv, resolveBindHost, resolveBindPort } from "../../config/runtime-env.js";
 
@@ -91,7 +93,8 @@ function resolveInternalPort(publicPort: number): number {
 }
 
 export async function main(): Promise<void> {
-  const projectRoot = process.env.KWIZERA_PROJECT_ROOT || resolveProjectRoot();
+  const projectRoot = realpathSync(process.env.KWIZERA_PROJECT_ROOT || resolveProjectRoot());
+  const gatewayRelease = readBootRelease(projectRoot, "dist/dev/server/production-gateway.js");
   loadProjectEnv(projectRoot);
 
   const host = resolveBindHost();
@@ -101,7 +104,7 @@ export async function main(): Promise<void> {
   const appEntry = path.join(projectRoot, "dist", "dev", "server", "index.js");
 
   let status: GatewayHealthStatus = "starting";
-  let lastCore: { runtimeReady?: boolean; sessionRestored?: boolean; message?: string } = {};
+  let lastCore: { runtimeReady?: boolean; sessionRestored?: boolean; message?: string; coreRelease?: ReleaseIdentity | null } = {};
   const server = createHealthGateway({
     host,
     port,
@@ -109,7 +112,10 @@ export async function main(): Promise<void> {
     appPort,
     getStatus: () => status,
     getExtra: () => ({
-      runtimeReady: lastCore.runtimeReady === true,
+      runtimeReady: status === "healthy",
+      gatewayRelease,
+      coreRelease: lastCore.coreRelease ?? null,
+      e4PolicyEnforcement: process.env.KWIZERA_E4_POLICY_ENFORCEMENT === "1",
       sessionRestored: lastCore.sessionRestored === true,
       message: lastCore.message,
     }),
@@ -160,9 +166,13 @@ export async function main(): Promise<void> {
               sessionRestored?: boolean;
               status?: string;
               message?: string;
+              coreRelease?: ReleaseIdentity | null;
             };
             lastCore = body;
-            status = body.runtimeReady === true ? "healthy" : "starting";
+            const matchingCore = !gatewayRelease || (body.coreRelease?.sha === gatewayRelease.sha
+              && body.coreRelease?.manifestDigest === gatewayRelease.manifestDigest
+              && body.coreRelease?.pid === child.pid);
+            status = matchingCore && body.runtimeReady === true ? "healthy" : "starting";
           } catch {
             status = "starting";
           }
@@ -170,7 +180,8 @@ export async function main(): Promise<void> {
       },
     );
     req.on("error", () => {
-      /* worker still booting or event-loop blocked — gateway health stays starting */
+      status = "starting";
+      lastCore = {};
     });
     req.on("timeout", () => {
       req.destroy();
@@ -193,6 +204,7 @@ export async function main(): Promise<void> {
   child.on("exit", (code, signal) => {
     console.error(`[KWIZERA] App worker exited code=${code} signal=${signal ?? ""}`);
     status = "starting";
+    lastCore = {};
     if (!process.env.KWIZERA_GATEWAY_KEEP_ALIVE) process.exit(code || 1);
   });
 }

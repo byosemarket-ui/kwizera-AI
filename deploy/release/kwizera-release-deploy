@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+set -eu
+[[ $EUID == 0 && $# == 3 && $1 =~ ^[0-9a-f]{40}$ && $2 =~ ^[0-9]+$ && $3 =~ ^[0-9]+$ ]] || exit 64
+# The transaction belongs to systemd so loss of the SSH session does not abort activation.
+rc=0
+/usr/bin/systemd-run --quiet --wait --collect --unit="kwizera-release-$2-$3" \
+  /usr/local/lib/kwizera-release/release-transaction "$1" "$2" "$3" || rc=$?
+receipt="/var/lib/kwizera-release/attempts/$2-$3-latest.json"
+if [[ -f $receipt ]]; then /usr/bin/cat "$receipt"; fi
+exit "$rc"

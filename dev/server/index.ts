@@ -44,7 +44,8 @@ import { handleMt5HfmApi } from "./mt5-hfm-api.js";
 import { handleMt5HfmAnalysisApi } from "./mt5-hfm-analysis-api.js";
 import { handleMt5HfmFundamentalsApi } from "./mt5-hfm-fundamentals-api.js";
 import { handleMt5HfmMifApi } from "./mt5-hfm-mif-api.js";
-import { isVerifiedLive, loadDeploymentRecord, loadImagePrepVerification } from "./deployment-status.js";
+import { readBootRelease } from "./release-identity.js";
+import { isVerifiedLive, loadActiveReleaseRecord, loadDeploymentRecord, loadImagePrepVerification } from "./deployment-status.js";
 import { CreativeWorkspaceError } from "../../ai/creative-workspace/creative-workspace-manager.js";
 import { AudioIntelligenceError } from "../../ai/audio-intelligence/audio-intelligence-manager.js";
 import { AiSoundError } from "../../ai/ai-sound/types.js";
@@ -160,6 +161,7 @@ import { PHASE_DEFINITIONS } from "./phase-definitions.js";
 const projectRoot = getProjectRoot() || findProjectRoot(import.meta.dirname);
 
 loadProjectEnv(projectRoot);
+const coreRelease = readBootRelease(projectRoot, "dist/dev/server/index.js");
 
 const PORT = resolveBindPort();
 
@@ -1342,6 +1344,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
       persistent: isPersistentMode(),
 
       runtimeReady: health.runtimeReady,
+      coreRelease,
 
       sessionRestored: health.sessionRestored,
 
@@ -1356,7 +1359,9 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
   }
 
   if (url.pathname === "/api/deployment") {
-    const record = loadDeploymentRecord(storageRoot, projectRoot, isProductionEnv());
+    const record = coreRelease
+      ? loadActiveReleaseRecord(coreRelease)
+      : loadDeploymentRecord(storageRoot, projectRoot, isProductionEnv());
     sendJson(res, 200, {
       ...record,
       verifiedLive: isVerifiedLive(record),
@@ -6047,6 +6052,7 @@ const server = createServer((req, res) => {
       storageRoot,
       persistent: isPersistentMode(),
       runtimeReady: health.runtimeReady,
+      coreRelease,
       sessionRestored: health.sessionRestored,
       message: health.message,
       architecture: "kwizera-ai-core",

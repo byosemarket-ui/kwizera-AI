@@ -6,6 +6,7 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import type { ReleaseIdentity } from "./release-identity.js";
 
 export type DeploymentPhase =
   | "local"
@@ -31,7 +32,7 @@ export interface DeploymentRecord {
   result: "success" | "failure" | "in-progress" | null;
   message: string;
   lastFailure: DeploymentFailure | null;
-  source: "deployment-file" | "git-head" | "local";
+  source: "deployment-file" | "git-head" | "local" | "release-transaction";
   /** Current `git rev-parse HEAD` at read time (observability). */
   runtimeGitHead: string | null;
   /** True when deployment-file SHA differs from runtime git HEAD (selective-deploy drift). */
@@ -178,6 +179,40 @@ export const DEPLOYMENT_PHASE_LABELS: Record<DeploymentPhase, string> = {
   failed: "Failed",
   rolled_back: "Rolled Back",
 };
+
+export function loadActiveReleaseRecord(release: ReleaseIdentity): DeploymentRecord {
+  const root = "/var/lib/kwizera-release";
+  function read(name: string): Record<string, unknown> {
+    try {
+      return JSON.parse(fs.readFileSync(path.join(root, name), "utf8")) ?? {};
+    } catch {
+      return {};
+    }
+  }
+  const verified = read("last-verified.json");
+  const attempt = read("current-attempt.json");
+  const matched = verified.activeSha === release.sha && verified.manifestDigest === release.manifestDigest
+    && (verified.status === "ACTIVE_VERIFIED" || verified.status === "NO_OP_VERIFIED");
+  const failure = attempt.status === "FAILED" || attempt.status === "RECOVERY_FAILED" || attempt.status === "ROLLED_BACK";
+  const attemptSha = typeof attempt.target === "string" && /^[0-9a-f]{40}$/.test(attempt.target) ? attempt.target : null;
+  return {
+    status: matched ? "live" : "verifying",
+    requestedCommit: attemptSha,
+    deployedCommit: release.sha,
+    previousCommit: null,
+    timestamp: typeof verified.timestamp === "string" ? verified.timestamp : "",
+    result: matched ? "success" : "in-progress",
+    message: matched ? "Runtime matches the independently verified release." : "Waiting for verified activation.",
+    lastFailure: failure ? {
+      timestamp: typeof attempt.timestamp === "string" ? attempt.timestamp : "",
+      commit: attemptSha,
+      message: String(attempt.status) + " at " + String(attempt.stage ?? "unknown"),
+    } : null,
+    source: "release-transaction",
+    runtimeGitHead: null,
+    commitMismatch: !matched,
+  };
+}
 
 export function isVerifiedLive(record: DeploymentRecord): boolean {
   return (

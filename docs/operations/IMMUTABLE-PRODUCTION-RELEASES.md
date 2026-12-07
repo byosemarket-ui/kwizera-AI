@@ -1,0 +1,34 @@
+# Production release operations
+
+The production workflow validates the selected full SHA, builds in CI, and sends the SHA and Actions attempt identifiers to a pinned SSH endpoint. The VPS transaction fetches the current main ref into a separate bare repository, archives the exact commit, builds under a dedicated account and verifies a candidate-specific manifest. The service starts from an atomically selected release directory and publishes separate Gateway and Core startup identities.
+
+| Path | Purpose |
+| --- | --- |
+| /opt/kwizera-ai | Existing operator checkout, legacy recovery distribution and protected .env |
+| /opt/kwizera-releases/source.git | Root-owned bare source mirror with authorized read-only upstream access |
+| /opt/kwizera-releases/staging | Candidate source and build output |
+| /opt/kwizera-releases/releases | Root-owned, read-only managed releases keyed by full SHA |
+| /opt/kwizera-releases/current | Atomic active selection |
+| /var/lib/kwizera-ai-studio | Existing application state |
+| /var/lib/kwizera-release | Activation lock, attempts, legacy recovery digest list and last independently verified record |
+| /usr/local/lib/kwizera-release | Root-owned verified transaction, launcher, manifest, status and smoke code |
+| /usr/local/sbin/kwizera-release-deploy | Narrow privileged request entrypoint |
+
+## First cutover
+
+1. Recheck GitHub main, service PID, actual unit, its drop-ins, Gateway/Core entrypoints, HFM connectivity and safety. Record the actual data/config roots. Confirm that the existing unit reads the protected external environment and the release launcher will preserve the effective settings.
+2. Preserve the legacy checkout and dependency tree in place as recovery material. Create an independently verified SHA-256 list covering the existing server distribution, Studio files and the required dependency files, plus an audited copy of the old unit and the external configuration reference. Store the checksum file at /var/lib/kwizera-release/legacy-artifacts.sha256 with paths relative to /opt/kwizera-ai. Run checksum verification without modifying the legacy tree. Record legacy provenance as unknown.
+3. Prepare root-owned release and metadata directories and a root-owned trusted launcher/transaction installation from the reviewed commit. Use separate locked service identities for build and deployment. The build identity needs no production configuration or trading-data access. Verify permissions on every directory, script, and credential before enabling transport.
+4. Configure the restricted SSH identity with a forced command pointing at the installed receive script and no forwarding, PTY or interactive shell. Install and validate the supplied sudoers file. Configure VPS_HOST, VPS_PORT, VPS_USER=kwizera-deploy, VPS_SSH_KEY and VPS_KNOWN_HOSTS in GitHub. Pin the owner-verified key for the exact host/port. Preserve workstation access and avoid unverified fallback paths.
+5. Independently verify that the workflow credential reaches only the forced receiver and that a wrong host pin fails. Verify the isolated candidate build and rollback fixtures. Only then push the workflow to main. No initial request may invoke the historical updater.
+6. The first successful candidate installs the approved systemd drop-in just before activation. On failure the launcher can select the retained legacy distribution and restart it. The legacy digest list, unit and exact configuration paths remain available for recovery. Retention skips the first cutover.
+
+## Operation and recovery
+
+The transaction takes a single stable lock. Do not unlink its file. Only the current main SHA is eligible for automatic deployment. A repeated verified target performs read-only checks and records a no-op. Host-side activation runs in a systemd transient service, so losing SSH transport does not terminate the transaction. Check the journal for that attempt and the atomic attempt records before repeating any request.
+
+The build installs the lockfile with Node 22.22.1 and npm 9.2.0. It builds with one process budget on the existing VPS. Verify adequate temporary disk and memory. Candidate validation hashes the lockfile, all compiled files and Studio output. The boot identity includes the full SHA, digest of the manifest bytes and process PID. Gateway requires Core to present the same SHA and digest and its expected child PID. The smoke checks HFM quote connectivity, OD/DTI status, worker settings, execution locks and independent service state. Market freshness alone does not determine deployment success.
+
+For an activation failure the transaction switches to the captured predecessor and performs the necessary recovery restart. Read the failed and recovery records separately. Do not recompile a predecessor to prove recovery. A recovery failure requires operator intervention under the same lock. Older releases require an explicitly authorized recovery. The ordinary deployment path cannot activate an arbitrary older SHA. Keep the current and rollback releases and at most two additional managed releases after first cutover. Keep failed staging directories for diagnosis and review them before removal. Never prune persistent state or legacy recovery files.
+
+The historical updater, bootstrap, online provider checks and restart tools remain in source for operator reference. They predate the new production gate. Audit and retire any live permissions or workflow routes that still invoke them before certifying migration. Do not use them as fallbacks for missing host trust or an unverified predecessor.

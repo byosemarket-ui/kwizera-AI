@@ -1,0 +1,205 @@
+#!/usr/bin/env bash
+set -u -o pipefail
+umask 022
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+root=/opt/kwizera-releases
+state=/var/lib/kwizera-release
+trusted=/usr/local/lib/kwizera-release
+legacy=/opt/kwizera-ai
+service=kwizera-ai.service
+sha=${1:-}
+run=${2:-}
+attempt=${3:-}
+[[ $# == 3 && $sha =~ ^[0-9a-f]{40}$ && $run =~ ^[0-9]+$ && $attempt =~ ^[0-9]+$ ]] || exit 64
+[[ $EUID == 0 ]] || exit 77
+exec 9>>"$state/activation.lock" || exit 73
+flock -w 1800 9 || exit 75
+set -e
+id="$run-$attempt"
+record() {
+  node "$trusted/release-record.mjs" "$state" "$id" "$sha" "$@" || {
+    echo "Release record write failed at $1" >&2
+    return 1
+  }
+}
+stage=requested
+switched=0
+predecessor=
+baseline=
+baseline_services=
+health() {
+  /usr/bin/node --env-file="$legacy/.env" "$trusted/release-smoke.mjs" "$@"
+}
+services() {
+  for unit in kwizera-forexconnect.service kwizera-mt5-hfm-agent.service kwizera-mt5-hfm-demo.service kwizera-mt5-xvfb.service; do
+    systemctl show "$unit" -p ActiveState --value || return 1
+  done
+}
+select_release() {
+  ln -s -- "$1" "$root/.current-$id" &&
+    mv -Tf -- "$root/.current-$id" "$root/current"
+}
+await_health() {
+  local end=$((SECONDS + 600))
+  while (( SECONDS < end )); do
+    systemctl is-active --quiet "$service" && health "$@" && return 0
+    sleep 5
+  done
+  return 1
+}
+on_failure() {
+  local rc=$?
+  ((rc == 0)) && return
+  trap - EXIT
+  set +e
+  record FAILED "$stage"
+  if (( switched )); then
+    record ROLLING_BACK "$stage"
+    if [[ -n $predecessor && $predecessor != "$candidate" ]] &&
+        select_release "$predecessor" &&
+        systemctl restart "$service"; then
+      if [[ $predecessor == "$legacy" ]]; then
+        await_health "" "" recovery "$baseline"
+      else
+        await_health "${predecessor##*/}" "$previous_digest" verify "$baseline"
+      fi
+      if [[ $? == 0 && $(services) == "$baseline_services" ]]; then
+        if [[ $predecessor == "$legacy" ]]; then
+          record ROLLED_BACK "$stage"
+        else
+          record ROLLED_BACK "$stage" "${predecessor##*/}" "$previous_digest"
+        fi
+        exit "$rc"
+      fi
+    fi
+    record RECOVERY_FAILED "$stage"
+    echo "Production incident: rollback verification failed" >&2
+  fi
+  exit "$rc"
+}
+trap on_failure EXIT
+record REQUESTED "$stage"
+stage=preflight
+source_repo="$root/source.git"
+candidate="$root/releases/$sha"
+stage_root="$root/staging/$id"
+[[ -x "$trusted/start-release" && -d $source_repo && -f "$state/legacy-artifacts.sha256" ]]
+test "$(node --version)" = v22.22.1
+test "$(npm --version)" = 9.2.0
+awk '/^MemAvailable:/ { exit !($2 >= 786432) }' /proc/meminfo
+# Confirm service configuration and retained predecessor before any production action.
+test "$(systemctl show "$service" -p FragmentPath --value)" = /etc/systemd/system/kwizera-ai.service
+test "$(systemctl show "$service" -p User --value)" = kwizera
+read -r free_kb < <(df -Pk "$root" | awk 'NR==2 {print $4}')
+(( free_kb >= 8388608 ))
+getent passwd kwizera-build >/dev/null
+baseline_services=$(services)
+stage=predecessor
+previous_pid=$(systemctl show "$service" -p MainPID --value)
+[[ $previous_pid =~ ^[1-9][0-9]*$ ]]
+node "$trusted/check-legacy-runtime.mjs" "$previous_pid"
+predecessor=
+if [[ -L "$root/current" ]]; then predecessor=$(readlink -f "$root/current"); fi
+if [[ ! $predecessor ]]; then predecessor=$legacy; fi
+if [[ $predecessor == "$legacy" ]]; then
+  for entry in dist/dev/server/production-gateway.js dist/dev/server/index.js dev/ui/desktop/index.html; do
+    grep -Fq "  $entry" "$state/legacy-artifacts.sha256"
+  done
+  (cd "$legacy" && sha256sum --strict --quiet -c "$state/legacy-artifacts.sha256")
+else
+  [[ $predecessor =~ ^/opt/kwizera-releases/releases/[0-9a-f]{40}$ ]]
+  previous_digest=$(node "$trusted/release-manifest.mjs" verify "$predecessor" "${predecessor##*/}")
+fi
+systemctl is-active --quiet "$service"
+# Capture the independent worker state and check current execution safety.
+baseline="$state/attempts/$id-workers.json"
+health "" "" capture "$baseline"
+if [[ $predecessor != "$legacy" ]]; then
+  health "${predecessor##*/}" "$previous_digest" verify "$baseline"
+fi
+stage=select-target
+git -C "$source_repo" fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+tip=$(git -C "$source_repo" rev-parse refs/remotes/origin/main)
+if [[ $tip != "$sha" ]]; then
+  record SUPERSEDED "$stage"
+  trap - EXIT
+  exit 75
+fi
+if [[ $predecessor == "$candidate" ]]; then
+  record NO_OP_VERIFIED "$stage" "$sha" "$previous_digest"
+  exit 0
+fi
+if [[ $predecessor != "$legacy" ]]; then
+  git -C "$source_repo" merge-base --is-ancestor "${predecessor##*/}" "$sha"
+fi
+tree=$(git -C "$source_repo" rev-parse "$sha^{tree}")
+record VALIDATED "$stage"
+if [[ ! -d $candidate ]]; then
+  stage=extract
+  mkdir -- "$stage_root"
+  git -C "$source_repo" archive "$sha" | tar --extract --directory "$stage_root" --no-same-owner
+  test -f "$stage_root/package-lock.json"
+  test ! -e "$stage_root/.env"
+  test ! -e "$stage_root/dist"
+  chown -R kwizera-build:kwizera-build "$stage_root"
+  stage=dependencies
+  record BUILDING "$stage"
+  runuser -u kwizera-build -- env HOME=/var/cache/kwizera-build PATH="$PATH"     npm --prefix "$stage_root" ci --include=dev --no-audit --no-fund --jobs=1
+  stage=build
+  runuser -u kwizera-build -- env HOME=/var/cache/kwizera-build PATH="$PATH"     GOMAXPROCS=1 NODE_OPTIONS=--max-old-space-size=1536 npm --prefix "$stage_root" run build:production
+  stage=static-verification
+  runuser -u kwizera-build -- env HOME=/var/cache/kwizera-build PATH="$PATH"     npm --prefix "$stage_root" run verify:studio-ui
+  stage=manifest
+  node "$trusted/release-manifest.mjs" create "$stage_root" "$sha" "$tree" "$run" "$attempt"
+  chown -R root:root "$stage_root"
+  chmod -R a-w "$stage_root"
+  mv -T -- "$stage_root" "$candidate"
+fi
+stage=artifact-validation
+digest=$(node "$trusted/release-manifest.mjs" verify "$candidate" "$sha" "$tree")
+record BUILT "$stage" "" "$digest"
+stage=activation-eligibility
+git -C "$source_repo" fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+if [[ $(git -C "$source_repo" rev-parse refs/remotes/origin/main) != "$sha" ]]; then
+  record SUPERSEDED "$stage"
+  trap - EXIT
+  exit 75
+fi
+stage=activation
+test "$(systemctl show "$service" -p MainPID --value)" = "$previous_pid"
+record ACTIVATING "$stage" "" "$digest"
+if [[ ! -f /etc/systemd/system/kwizera-ai.service.d/60-release.conf ]]; then
+  [[ $predecessor == "$legacy" ]]
+  select_release "$legacy"
+  install -d -m 0755 /etc/systemd/system/kwizera-ai.service.d
+  install -m 0644 "$trusted/60-release.conf" /etc/systemd/system/kwizera-ai.service.d/60-release.conf
+  systemctl daemon-reload
+fi
+select_release "$candidate"
+switched=1
+systemctl restart "$service"
+stage=readiness
+await_health "$sha" "$digest" verify "$baseline"
+pid=$(systemctl show "$service" -p MainPID --value)
+restart_count=$(systemctl show "$service" -p NRestarts --value)
+stage=stability
+sleep 12
+result=$(health "$sha" "$digest" verify "$baseline")
+test "$(node -pe 'JSON.parse(process.argv[1]).gatewayPid' "$result")" = "$pid"
+test "$(systemctl show "$service" -p MainPID --value)" = "$pid"
+test "$(systemctl show "$service" -p NRestarts --value)" = "$restart_count"
+test "$(services)" = "$baseline_services"
+# If recording fails, preserve the independently verified healthy process.
+switched=0
+stage=certification
+record ACTIVE_VERIFIED "$stage" "$sha" "$digest"
+# Retain the current, predecessor and two additional recent managed releases.
+# Skip retention completely during the first cutover.
+if [[ $predecessor != "$legacy" ]]; then
+  node "$trusted/prune-releases.mjs" "$root/releases" "$candidate" "$predecessor" || {
+    record RETENTION_FAILED retention "$sha" "$digest"
+    exit 1
+  }
+fi
+echo "$result"
