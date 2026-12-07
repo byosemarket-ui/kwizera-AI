@@ -100,10 +100,10 @@ describe("canonical GitHub-to-VPS deploy", () => {
     expect(yml).toContain('deploy $DEPLOY_SHA $GITHUB_RUN_ID $GITHUB_RUN_ATTEMPT');
     expect(yml).not.toContain("/opt/kwizera-ai/deploy/update-from-github.sh");
     expect(yml).not.toContain("ssh-keyscan");
-    expect(yml).toContain("secrets.VPS_HOST");
-    expect(yml).toContain("secrets.VPS_USER");
-    expect(yml).toContain("secrets.VPS_SSH_KEY");
-    expect(yml).toContain("secrets.VPS_KNOWN_HOSTS");
+    expect(yml).toContain("secrets.RELEASE_VPS_HOST");
+    expect(yml).toContain("secrets.RELEASE_VPS_USER");
+    expect(yml).toContain("secrets.RELEASE_VPS_SSH_KEY");
+    expect(yml).toContain("secrets.RELEASE_VPS_KNOWN_HOSTS");
     expect(yml).toContain("BatchMode=yes");
     expect(yml).toContain("npm run build:production");
     expect(yml).toContain("npx vitest run tests/unit/deploy tests/unit/dev/server");
