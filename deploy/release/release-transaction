@@ -208,8 +208,14 @@ if [[ ! -d $candidate ]]; then
   fi
   test "$(realpath -e "$stage_root")" = "$stage_root"
   node "$trusted/release-manifest.mjs" create "$stage_root" "$sha" "$tree" "$run" "$attempt"
-  chmod -R a-w,a+rX "$stage_root"
-  mv -T -- "$stage_root" "$candidate"
+  if [[ $fixture == 1 ]]; then
+    # Non-root CI fixtures cannot rename a directory after chmod a-w; harden after move.
+    mv -T -- "$stage_root" "$candidate"
+    chmod -R a-w,a+rX "$candidate"
+  else
+    chmod -R a-w,a+rX "$stage_root"
+    mv -T -- "$stage_root" "$candidate"
+  fi
 fi
 stage=artifact-validation
 digest=$(node "$trusted/release-manifest.mjs" verify "$candidate" "$sha" "$tree")

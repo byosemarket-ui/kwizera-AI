@@ -366,11 +366,10 @@ test("activation identity mismatch rolls back to legacy predecessor without rebu
   assert.notEqual(result.status, 0, result.stderr + result.stdout);
   assert.equal(pointer(world.root), world.legacy);
   const row = latest(world.state, "9200-1");
-  assert.ok(["ROLLED_BACK", "RECOVERY_FAILED", "FAILED"].includes(row.status), JSON.stringify(row));
+  assert.ok(["ROLLED_BACK", "RECOVERY_FAILED"].includes(row.status), JSON.stringify(row));
   assert.notEqual(row.status, "ACTIVE_VERIFIED");
-  // Recovery may restart once after candidate restart.
-  assert.ok(Number(fs.readFileSync(path.join(world.ctl, "restarts"), "utf8")) >= beforeRestarts);
-  assert.ok(!fs.existsSync(path.join(world.root, "releases", world.sha)) || fs.existsSync(path.join(world.root, "releases", world.sha)));
+  assert.ok(fs.existsSync(path.join(world.root, "releases", world.sha)), "candidate artifacts must be retained");
+  assert.ok(Number(fs.readFileSync(path.join(world.ctl, "restarts"), "utf8")) > beforeRestarts);
 });
 
 test("HFM safety mismatch cannot certify ACTIVE_VERIFIED", skip, () => {
