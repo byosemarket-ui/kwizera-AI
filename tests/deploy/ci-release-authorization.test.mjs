@@ -38,6 +38,12 @@ const get = async (url, credential) => {
 test("verified main run and successful validation authorize the exact target", async () => {
   await authorize(proof(), target, get, now);
 });
+test("numeric run claims and array audience still authorize", async () => {
+  await authorize(proof({
+    run_id: Number(target.run), run_attempt: Number(target.attempt),
+    aud: ["kwizera-production-release", "extra"],
+  }), target, get, now);
+});
 for (const [label, changes] of [
   ["forged run", { run_id: "8392" }], ["wrong attempt", { run_attempt: "1" }],
   ["older SHA", { sha: "b".repeat(40) }], ["non-main branch", { ref: "refs/heads/other" }],

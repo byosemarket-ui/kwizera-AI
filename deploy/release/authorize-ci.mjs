@@ -8,10 +8,15 @@ const workflow = ".github/workflows/production-deploy.yml";
 const audience = "kwizera-production-release";
 function check(test) { if (!test) throw new Error("CI authorization rejected"); }
 
+function audienceOk(value) {
+  return value === audience || (Array.isArray(value) && value.includes(audience));
+}
+
 export async function authorize(proof, target, get, now = Date.now() / 1000) {
   check(/^[a-f0-9]{40}$/.test(target.sha) && /^[1-9][0-9]{0,18}$/.test(target.run) &&
     /^[1-9][0-9]{0,8}$/.test(target.attempt));
-  check(typeof proof.github === "string" && /^[A-Za-z0-9_]{20,300}$/.test(proof.github));
+  // Actions github.token values are opaque bearer secrets; allow common token alphabet.
+  check(typeof proof.github === "string" && /^[A-Za-z0-9_./+=-]{20,400}$/.test(proof.github));
   const parts = proof.token?.split(".");
   check(parts?.length === 3 && parts.every((part) => /^[A-Za-z0-9_-]+$/.test(part)));
   const [header, claims] = parts.slice(0, 2).map((part) => JSON.parse(Buffer.from(part, "base64url")));
@@ -20,10 +25,10 @@ export async function authorize(proof, target, get, now = Date.now() / 1000) {
   const key = jwks.keys?.find((entry) => entry.kty === "RSA" && entry.kid === header.kid && entry.use === "sig");
   check(key && verify("RSA-SHA256", Buffer.from(parts.slice(0, 2).join(".")),
     createPublicKey({ key, format: "jwk" }), Buffer.from(parts[2], "base64url")));
-  check(claims.iss === issuer && claims.aud === audience && claims.repository === repo &&
+  check(claims.iss === issuer && audienceOk(claims.aud) && claims.repository === repo &&
     claims.ref === "refs/heads/main" && claims.workflow_ref === repo + "/" + workflow + "@refs/heads/main" &&
-    claims.event_name === "push" && claims.sha === target.sha && claims.workflow_sha === target.sha &&
-    claims.run_id === target.run && claims.run_attempt === target.attempt &&
+    claims.event_name === "push" && String(claims.sha) === target.sha && String(claims.workflow_sha) === target.sha &&
+    String(claims.run_id) === target.run && String(claims.run_attempt) === target.attempt &&
     Number.isFinite(claims.exp) && claims.exp > now && Number.isFinite(claims.nbf) && claims.nbf <= now + 30 &&
     Number.isFinite(claims.iat) && claims.iat <= now + 30 && now - claims.iat < 600);
   const base = "https://api.github.com/repos/" + repo + "/actions/runs/" + target.run + "/attempts/" + target.attempt;
