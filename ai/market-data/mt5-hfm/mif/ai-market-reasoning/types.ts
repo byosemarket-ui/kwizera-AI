@@ -53,6 +53,14 @@ export interface MifAiReasoningContext {
   dataQualityStatus: string;
   analysisStatus: string;
   mtfRelation: string | null;
+  /** True when mandatory blockers/critical evidence cannot fully fit detail budgets. */
+  mandatoryContextIncomplete?: boolean;
+  /** Complete structured list of critical evidence ids (not truncated by detail budget). */
+  mandatoryCriticalEvidence?: readonly {
+    evidenceId: string;
+    qualityStatus: string;
+    family: string;
+  }[];
   timeframeSnapshots: readonly {
     timeframe: string;
     barCount: number;

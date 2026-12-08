@@ -66,6 +66,21 @@ jobs:
           tests/unit/ai/forex-ai/phase418e-market-evidence.test.ts
           tests/unit/scripts/load-operator-env.test.ts
 
+      - name: Run Phase 1 HFM market-data quality regressions
+        run: >
+          npx vitest run
+          tests/unit/ai/market-data/mt5-hfm-phase1-data-quality.test.ts
+          tests/unit/ai/market-data/mt5-hfm-phase1-ai-quality-boundary.test.ts
+          tests/unit/ai/market-data/mt5-hfm-phase1-step12-wp1-4.test.ts
+          tests/unit/ai/market-data/mt5-hfm-phase1-step12-remediation.test.ts
+          tests/unit/ai/market-data/mt5-hfm-phase1-mif-route-integration.test.ts
+          tests/unit/ai/market-data/mt5-hfm-phase1-charts-builder-wire.test.ts
+
+      - name: Run Phase 1 HFM Python agent quality checks
+        run: |
+          python3 -m py_compile services/mt5-hfm-agent/mt5_control.py
+          python3 services/mt5-hfm-agent/tests/test_phase1_raw_integrity.py
+
       - name: Test release manifest and attempt records
         run: node --test tests/deploy/immutable-release.test.mjs tests/deploy/ci-release-authorization.test.mjs tests/deploy/release-smoke-safety.test.mjs tests/deploy/release-transaction-fault.test.mjs
 

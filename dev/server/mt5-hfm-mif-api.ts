@@ -3776,13 +3776,19 @@ export async function handleMt5HfmMifApi(
       ?? run.resultSnapshot.timeframeSnapshots?.find((s) => s.timeframe === run.resultSnapshot.primaryTimeframe)
         ?.tipCandleState
       ?? null;
+    // Derive OpenAI Phase-2-style approval from authoritative quality evidence only.
+    // Do NOT hardcode false (blocks all eligible fresh reasoning) or true (bypass).
+    // Charts uses approvedForAiReasoning = (status === VALID). MIF mirrors that:
+    // VALID quality admits; BLOCKED/MISSING/DEGRADED/WARNING do not approve fresh OpenAI.
+    const dqStatus = String(run.resultSnapshot.dataQualityStatus || "").trim().toUpperCase();
+    const phase2ApprovedFromQuality = dqStatus === "VALID";
     const reasoningGate = evaluateStoredMifClaimGate({
       symbol: run.providerSymbol,
       dataQualityStatus: run.resultSnapshot.dataQualityStatus,
       candleFormation: tipFormation ?? "unknown",
       capability: "openai_analysis",
       consumer: "openai",
-      phase2Approved: false,
+      phase2Approved: phase2ApprovedFromQuality,
       phase2Status: run.resultSnapshot.dataQualityStatus,
     });
     if (!reasoningGate.outcome.allowed) {
@@ -3795,11 +3801,38 @@ export async function handleMt5HfmMifApi(
       probabilityBundle,
       focusCandidateId,
     });
-    await store.persistAiMarketReasoning(reasoning);
+    // Attach genuine current-context applicability evidence for future reuse checks.
+    const applicabilityFingerprint = buildReasoningApplicabilityFingerprint({
+      providerId: providerGate.providerId,
+      analysisRunId,
+      candidateId: focusCandidateId,
+      contextIdentity:
+        typeof (run.resultSnapshot as { contextIdentity?: string }).contextIdentity === "string"
+          ? (run.resultSnapshot as { contextIdentity?: string }).contextIdentity!
+          : (reasoning as { contextIdentity?: string }).contextIdentity ?? null,
+      dataQualityStatus: run.resultSnapshot.dataQualityStatus,
+      policyVersion:
+        typeof (run.resultSnapshot as { policyVersion?: string }).policyVersion === "string"
+          ? (run.resultSnapshot as { policyVersion?: string }).policyVersion!
+          : null,
+      schemaVersion: MIF_AI_MARKET_REASONING_CONTRACT_VERSION,
+      promptVersion: MIF_AI_MARKET_REASONING_PROMPT_VERSION,
+      contextVersion: MIF_AI_MARKET_REASONING_CONTEXT_VERSION,
+    });
+    const reasoningWithApplicability = {
+      ...reasoning,
+      applicabilityFingerprint,
+      dataQualityStatus: run.resultSnapshot.dataQualityStatus,
+      schemaVersion: MIF_AI_MARKET_REASONING_CONTRACT_VERSION,
+      promptVersion: MIF_AI_MARKET_REASONING_PROMPT_VERSION,
+      contextVersion: MIF_AI_MARKET_REASONING_CONTEXT_VERSION,
+    };
+    await store.persistAiMarketReasoning(reasoningWithApplicability);
     const payload = {
       ok: true,
-      reasoning,
+      reasoning: reasoningWithApplicability,
       reused: false,
+      reuseApplicabilityFingerprint: applicabilityFingerprint,
       placesOrders: false,
       mutatesBroker: false,
       acceptsForExecution: false,

@@ -71,8 +71,9 @@ export function synchronizeAnalysisTimeframes(input: {
     }
   }
 
-  // Natural higher-TF openings (esp. D1/W1) differ from M1/M5 tips — that alone is not a sync defect.
-  // Only warn when tip spread exceeds the largest required timeframe's nominal duration.
+  // Per-timeframe expected eligible tip lag vs a common as-of reference.
+  // Natural HTF openings (D1/W1) may lag by nearly one of their own periods — that is not a defect.
+  // A fresh HTF tip must not conceal a genuinely stale LTF tip (e.g. fresh W1 + stale M1).
   const TF_SECONDS: Record<string, number> = {
     M1: 60,
     M3: 180,
@@ -87,20 +88,65 @@ export function synchronizeAnalysisTimeframes(input: {
     D1: 86400,
     W1: 604800,
   };
-  const tips = Object.values(latestCandleByTf).filter((t): t is number => t != null);
-  if (tips.length >= 2) {
-    const min = Math.min(...tips);
-    const max = Math.max(...tips);
+  /** Max allowed tip lag vs as-of: 3× own period (min 3m, max 2× period for W1 already covered). */
+  const MAX_LAG_MULTIPLIER = 3;
+  const quoteAsOf =
+    typeof input.quote.brokerTimestamp === "number" && Number.isFinite(input.quote.brokerTimestamp)
+      ? input.quote.brokerTimestamp
+      : null;
+  const tipValues = Object.values(latestCandleByTf).filter((t): t is number => t != null);
+  const tipAsOf = tipValues.length ? Math.max(...tipValues) : null;
+  // Prefer quote clock when present; otherwise freshest tip among required TFs.
+  const asOf = quoteAsOf ?? tipAsOf;
+
+  if (asOf != null) {
+    for (const tf of present) {
+      const tip = latestCandleByTf[tf];
+      if (tip == null || !Number.isFinite(tip)) continue;
+      if (tip > asOf + 60) {
+        errors.push(
+          issue("SYNC_FUTURE_TIP", `${tf} tip ${tip} is ahead of as-of ${asOf}`, "error", {
+            symbol: input.symbol,
+            timeframe: tf,
+          }),
+        );
+        continue;
+      }
+      const tfSec = TF_SECONDS[String(tf).toUpperCase()] ?? null;
+      if (tfSec == null || tfSec <= 0) continue;
+      // Expected eligible closed watermark ≈ last closed open for this TF at as-of.
+      const expectedOpenWatermark = asOf - (asOf % tfSec) - tfSec;
+      const maxLagSec = Math.max(tfSec * MAX_LAG_MULTIPLIER, tfSec);
+      const lagSec = asOf - tip;
+      // Natural: tip may sit up to ~1 period behind watermark for HTF scheduling.
+      // Stale: tip lags as-of by more than maxLagSec (capability-specific to this TF).
+      if (lagSec > maxLagSec) {
+        errors.push(
+          issue(
+            "SYNC_TF_STALE",
+            `${tf} tip lag ${lagSec}s exceeds per-TF allowance ${maxLagSec}s (asOf=${asOf}, expectedWatermark≈${expectedOpenWatermark})`,
+            "error",
+            { symbol: input.symbol, timeframe: tf },
+          ),
+        );
+      }
+    }
+  }
+
+  // Overall tip spread is informational only — never the sole demotion signal when W1 is present.
+  if (tipValues.length >= 2) {
+    const min = Math.min(...tipValues);
+    const max = Math.max(...tipValues);
     const spread = max - min;
-    const largestTfSec = Math.max(
-      ...required.map((tf) => TF_SECONDS[String(tf).toUpperCase()] ?? 0),
-      3600 * 6,
+    const largestPresentSec = Math.max(
+      ...present.map((tf) => TF_SECONDS[String(tf).toUpperCase()] ?? 0),
+      0,
     );
-    if (spread > largestTfSec) {
+    if (largestPresentSec > 0 && spread > largestPresentSec) {
       warnings.push(
         issue(
           "SYNC_TIP_DIVERGENCE",
-          `candle tip spread ${spread}s exceeds largest required TF duration ${largestTfSec}s`,
+          `candle tip spread ${spread}s exceeds largest present TF duration ${largestPresentSec}s (informational; per-TF stale checks are authoritative)`,
           "warning",
           { symbol: input.symbol },
         ),
@@ -110,6 +156,7 @@ export function synchronizeAnalysisTimeframes(input: {
 
   let status: HfmAnalysisQualityStatus = "VALID";
   if (missing.length) status = "INCOMPLETE";
+  else if (errors.some((e) => e.code === "SYNC_TF_STALE")) status = "STALE";
   else if (errors.length) status = "INVALID";
   // Tip-divergence warning alone must not demote overall pack to DEGRADED.
   else if (warnings.some((w) => w.code !== "SYNC_TIP_DIVERGENCE")) status = "DEGRADED";

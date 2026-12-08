@@ -42,7 +42,12 @@ function isCriticalQualityNote(text: string): boolean {
   );
 }
 
-/** Preserve critical quality limitations before ordinary excerpt truncation. */
+/**
+ * Preserve critical quality limitations before ordinary excerpt truncation.
+ * When critical count exceeds `max`, never silently drop mandatory blockers:
+ * keep an overflow marker + as many critical lines as fit, and append a compact
+ * summary of ALL critical reason tokens.
+ */
 function prioritizeCriticalNotes(notes: readonly string[], max: number): string[] {
   const critical: string[] = [];
   const rest: string[] = [];
@@ -50,7 +55,16 @@ function prioritizeCriticalNotes(notes: readonly string[], max: number): string[
     if (isCriticalQualityNote(note)) critical.push(note);
     else rest.push(note);
   }
-  return [...critical, ...rest].slice(0, max);
+  if (critical.length <= max) {
+    return [...critical, ...rest].slice(0, max);
+  }
+  const marker = `MANDATORY_BLOCKER_OVERFLOW count=${critical.length} budget=${max}`;
+  const room = Math.max(0, max - 2);
+  const summary = `mandatoryBlockerCodes=${critical
+    .map((c) => String(c).split(/[=:\s]/)[0] || "CRITICAL")
+    .slice(0, 64)
+    .join("|")}`;
+  return [marker, ...critical.slice(0, room), summary].slice(0, max);
 }
 
 function sampleCandles(

@@ -17,6 +17,21 @@ const MAX_EVIDENCE = 80;
 const MAX_CANDIDATES = 20;
 const MAX_NOTE = 240;
 const MAX_CRITICAL_LIMITATIONS = 24;
+const MAX_CRITICAL_EVIDENCE_DETAIL = 12;
+
+const STRUCTURED_CRITICAL_STATUSES = new Set([
+  "BLOCKED",
+  "MISSING",
+  "DEGRADED",
+  "INVALID",
+  "UNAVAILABLE",
+  "INSUFFICIENT",
+]);
+
+function clip(s: string, n = MAX_NOTE): string {
+  const t = String(s ?? "");
+  return t.length <= n ? t : `${t.slice(0, n)}…`;
+}
 
 function isCriticalLimitation(text: string): boolean {
   return /block|missing|stale|insufficient|conflict|provider|closure|coverage|quality/i.test(
@@ -24,19 +39,46 @@ function isCriticalLimitation(text: string): boolean {
   );
 }
 
-function prioritizeLimitations(items: readonly string[], max = MAX_CRITICAL_LIMITATIONS): string[] {
+function isStructuredCriticalEvidence(e: {
+  qualityStatus?: string | null;
+  notes?: string | null;
+}): boolean {
+  const quality = String(e.qualityStatus || "").toUpperCase();
+  if (STRUCTURED_CRITICAL_STATUSES.has(quality)) return true;
+  return isCriticalLimitation(String(e.notes || ""));
+}
+
+/**
+ * Preserve every critical item ahead of ordinary ones. When critical count exceeds
+ * `max`, keep a complete structured summary of all critical ids/codes and mark overflow.
+ */
+function prioritizeLimitations(
+  items: readonly string[],
+  max = MAX_CRITICAL_LIMITATIONS,
+): { selected: string[]; overflow: boolean; mandatorySummary: string[] } {
   const critical: string[] = [];
   const rest: string[] = [];
   for (const item of items) {
     if (isCriticalLimitation(item)) critical.push(item);
     else rest.push(item);
   }
-  return [...critical, ...rest].slice(0, max);
-}
-
-function clip(s: string, n = MAX_NOTE): string {
-  const t = String(s ?? "");
-  return t.length <= n ? t : `${t.slice(0, n)}…`;
+  const overflow = critical.length > max;
+  const mandatorySummary = critical.map((c, i) => `CRITICAL[${i}]=${clip(c, 120)}`);
+  if (overflow) {
+    // Fit: overflow marker + as many critical lines as remain in budget (never drop the marker).
+    const marker = `MANDATORY_BLOCKER_OVERFLOW count=${critical.length} budget=${max}`;
+    const room = Math.max(0, max - 1);
+    return {
+      selected: [marker, ...critical.slice(0, room)],
+      overflow: true,
+      mandatorySummary,
+    };
+  }
+  return {
+    selected: [...critical, ...rest].slice(0, max),
+    overflow: false,
+    mandatorySummary,
+  };
 }
 
 export interface BuildAiReasoningContextInput {
@@ -54,23 +96,21 @@ export function buildMifAiReasoningContext(
   if (!providerIdentity.ok) {
     throw new Error(`${providerIdentity.code}: ${providerIdentity.message}`);
   }
-  // Preserve critical / late evidence markers before ordinary first-N truncation.
+  // Preserve ALL structured-critical evidence ids; detail rows remain budgeted.
   const evidenceRefs = r.evidenceRefs ?? [];
-  const criticalTail = evidenceRefs
-    .filter((e) => {
-      const quality = String(e.qualityStatus || "").toUpperCase();
-      const notes = String(e.notes || "");
-      return (
-        quality === "BLOCKED"
-        || quality === "MISSING"
-        || quality === "DEGRADED"
-        || /block|missing|stale|critical/i.test(notes)
-      );
-    })
-    .slice(-12);
-  const head = evidenceRefs.slice(0, Math.max(0, MAX_EVIDENCE - criticalTail.length));
+  const criticalEvidence = evidenceRefs.filter((e) => isStructuredCriticalEvidence(e));
+  const ordinaryEvidence = evidenceRefs.filter((e) => !isStructuredCriticalEvidence(e));
+  const criticalEvidenceOverflow = criticalEvidence.length > MAX_CRITICAL_EVIDENCE_DETAIL;
+  const criticalDetail = criticalEvidence.slice(0, MAX_CRITICAL_EVIDENCE_DETAIL);
+  const criticalIdSummary = criticalEvidence.map((e) => ({
+    evidenceId: e.evidenceId,
+    qualityStatus: String(e.qualityStatus || ""),
+    family: String(e.family || ""),
+  }));
+  const detailBudget = Math.max(0, MAX_EVIDENCE - criticalDetail.length);
+  const head = ordinaryEvidence.slice(0, detailBudget);
   const merged = new Map<string, (typeof evidenceRefs)[number]>();
-  for (const item of [...head, ...criticalTail]) merged.set(item.evidenceId, item);
+  for (const item of [...criticalDetail, ...head]) merged.set(item.evidenceId, item);
   const evidence = [...merged.values()].slice(0, MAX_EVIDENCE);
   let candidates = (r.detection?.candidates ?? []) as MifOpportunityCandidate[];
   if (input.focusCandidateId) {
@@ -134,7 +174,8 @@ export function buildMifAiReasoningContext(
   }
   const dq = r.dataQualityDiagnostics;
   if (dq?.primaryFindingCodes?.length) {
-    for (const code of dq.primaryFindingCodes.slice(0, 12)) {
+    // Do not pre-truncate before prioritizeLimitations — overflow must be detected.
+    for (const code of dq.primaryFindingCodes) {
       knownLimitationsRaw.push(`qualityFinding=${code}`);
     }
   }
@@ -148,7 +189,29 @@ export function buildMifAiReasoningContext(
   if (!hasAnyFiniteLevel) {
     knownLimitationsRaw.push("structuredLevels=LEVELS_NOT_PROVIDED");
   }
-  const knownLimitations = prioritizeLimitations(knownLimitationsRaw);
+  const limitationPack = prioritizeLimitations(knownLimitationsRaw);
+  const knownLimitations = limitationPack.selected;
+  if (criticalEvidenceOverflow) {
+    knownLimitations.unshift(
+      `MANDATORY_CRITICAL_EVIDENCE_OVERFLOW count=${criticalEvidence.length} detailBudget=${MAX_CRITICAL_EVIDENCE_DETAIL}`,
+    );
+  }
+  // Always retain complete structured critical id list (bounded message size via clip).
+  if (criticalIdSummary.length) {
+    knownLimitations.push(
+      `mandatoryCriticalEvidenceIds=${criticalIdSummary
+        .map((c) => `${c.evidenceId}:${c.qualityStatus || "UNKNOWN"}`)
+        .join(",")}`,
+    );
+  }
+  if (limitationPack.overflow) {
+    knownLimitations.push(
+      `mandatoryBlockerSummary=${limitationPack.mandatorySummary.join("|")}`,
+    );
+  }
+
+  const mandatoryContextIncomplete =
+    limitationPack.overflow || criticalEvidenceOverflow;
 
   const contextBase = {
     providerId: providerIdentity.providerId,
@@ -159,6 +222,8 @@ export function buildMifAiReasoningContext(
     dataQualityStatus: r.dataQualityStatus,
     analysisStatus: r.analysisStatus,
     mtfRelation: r.mtfRelation,
+    mandatoryContextIncomplete,
+    mandatoryCriticalEvidence: criticalIdSummary,
     timeframeSnapshots: (r.timeframeSnapshots ?? []).map((s) => ({
       timeframe: s.timeframe,
       barCount: s.barCount,
@@ -251,6 +316,8 @@ export function isContextBlocked(ctx: MifAiReasoningContext): boolean {
     ctx.dataQualityStatus === "BLOCKED"
     || ctx.dataQualityStatus === "MISSING"
     || String(ctx.analysisStatus).startsWith("FAILED")
+    // Overflow of mandatory blockers / critical evidence → withhold dispatch.
+    || Boolean((ctx as { mandatoryContextIncomplete?: boolean }).mandatoryContextIncomplete)
   );
 }
 
