@@ -16,6 +16,8 @@ export interface HfmReasoningGroundingContext {
   scenarioPackageId: string | null;
   unifiedInputIdentity: string;
   tickSize?: number | null;
+  /** Phase 1 — critical/package warnings preserved for quality disposition. */
+  inputWarnings?: readonly string[];
 }
 
 export function groundingFromUnifiedAllowlist(input: {

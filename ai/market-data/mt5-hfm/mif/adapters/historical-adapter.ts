@@ -1,5 +1,5 @@
 /**
- * Phase 5B.1 — HfmHistoricalBar → MifCanonicalCandle (CLOSED when validation ok).
+ * Phase 5B.1 — HfmHistoricalBar → MifCanonicalCandle (closed only when proven).
  */
 import type { HfmHistoricalBar } from "../../historical-engine.js";
 import {
@@ -7,8 +7,10 @@ import {
   classifyVolumeType,
   deriveCloseTimeSec,
   isFiniteOhlc,
+  resolveTimeframeDurationSec,
   type MifCanonicalCandle,
 } from "../canonical/candle.js";
+import type { MifCandleState } from "../canonical/types.js";
 import {
   buildMifInstrumentStub,
   type MifCanonicalInstrument,
@@ -20,6 +22,42 @@ export interface AdaptHfmHistoricalBarInput {
   symbol: string;
   timeframe: string;
   instrument?: MifCanonicalInstrument | null;
+  /** UTC seconds for close-boundary checks; defaults to Date.now()/1000. */
+  nowUtcSec?: number | null;
+}
+
+const TRUSTED_NORMALIZATION = new Set(["NORMALIZED", "PARTIAL", "TRUSTED"]);
+
+export function deriveHistoricalBarCandleState(input: {
+  bar: HfmHistoricalBar;
+  timeframe: string;
+  validationStatus: "ok" | "rejected" | "unknown";
+  nowUtcSec: number;
+}): MifCandleState {
+  const { bar, timeframe, validationStatus, nowUtcSec } = input;
+  if (validationStatus === "rejected") return "INVALID";
+  const norm = String(bar.timestampNormalizationStatus ?? "").trim().toUpperCase();
+  const openUtc =
+    typeof bar.openTimeUtc === "number" && Number.isFinite(bar.openTimeUtc) && bar.openTimeUtc > 0
+      ? Math.trunc(bar.openTimeUtc)
+      : null;
+  const trustedOffset =
+    typeof bar.brokerUtcOffsetSec === "number" &&
+    Number.isFinite(bar.brokerUtcOffsetSec) &&
+    TRUSTED_NORMALIZATION.has(norm)
+      ? Math.trunc(bar.brokerUtcOffsetSec)
+      : null;
+  const comparableOpenUtc =
+    openUtc ??
+    (trustedOffset != null && Number.isFinite(bar.time) && bar.time > 0
+      ? Math.trunc(bar.time) - trustedOffset
+      : null);
+  if (comparableOpenUtc == null) return "UNKNOWN";
+  const duration = resolveTimeframeDurationSec(timeframe);
+  if (duration == null || duration <= 0) return "UNKNOWN";
+  const closeUtc = comparableOpenUtc + duration;
+  if (closeUtc > nowUtcSec) return "FORMING";
+  return "CLOSED";
 }
 
 export function adaptHfmHistoricalBar(
@@ -54,17 +92,27 @@ export function adaptHfmHistoricalBar(
     typeof bar.tickVolume === "number" && Number.isFinite(bar.tickVolume) ? bar.tickVolume : null;
   const realVolume =
     typeof bar.realVolume === "number" && Number.isFinite(bar.realVolume) ? bar.realVolume : null;
-  // Never coerce null → 0.
   const volumeType = classifyVolumeType(tickVolume, realVolume);
-  const validationStatus = bar.validationStatus === "ok" || bar.validationStatus === "rejected"
-    ? bar.validationStatus
-    : "unknown";
-
-  // Completed historical CopyRates bars with ok validation → CLOSED.
-  // Rejected validation → INVALID state (still returned only if OHLC finite; callers may discard).
-  const candleState = validationStatus === "rejected" ? "INVALID" : "CLOSED";
+  const validationStatus =
+    bar.validationStatus === "ok" || bar.validationStatus === "rejected"
+      ? bar.validationStatus
+      : "unknown";
+  const nowUtcSec =
+    typeof input.nowUtcSec === "number" && Number.isFinite(input.nowUtcSec)
+      ? Math.trunc(input.nowUtcSec)
+      : Math.floor(Date.now() / 1000);
+  const candleState = deriveHistoricalBarCandleState({
+    bar,
+    timeframe,
+    validationStatus,
+    nowUtcSec,
+  });
 
   const instrument = input.instrument ?? buildMifInstrumentStub({ providerSymbol: symbol });
+  const warnings =
+    candleState === "UNKNOWN"
+      ? ["historical_bar_close_unproven_without_trusted_utc"]
+      : [];
 
   const candle = baseCanonicalCandle({
     providerSymbol: symbol,
@@ -82,20 +130,31 @@ export function adaptHfmHistoricalBar(
     spread: typeof bar.spread === "number" && Number.isFinite(bar.spread) ? bar.spread : null,
     candleState,
     priceBasis: "unspecified",
-    timebase: "BROKER_SERVER",
-    timezoneOffsetSec: null,
-    brokerTimestampSec: openTimeSec,
-    receivedAt: null,
+    timebase:
+      typeof bar.openTimeUtc === "number" && Number.isFinite(bar.openTimeUtc)
+        ? "UTC"
+        : "BROKER_SERVER",
+    timezoneOffsetSec:
+      typeof bar.brokerUtcOffsetSec === "number" && Number.isFinite(bar.brokerUtcOffsetSec)
+        ? bar.brokerUtcOffsetSec
+        : null,
+    brokerTimestampSec: bar.brokerOpenTime ?? openTimeSec,
+    receivedAt: bar.timestampObservedAt ?? null,
     availableAt: null,
-    availabilityStatus: "UNKNOWN",
+    availabilityStatus: candleState === "CLOSED" ? "KNOWN" : "UNKNOWN",
     sourceDialect: "hfm.historical-bar",
     sourceProvenance: bar.provenance,
     sourceMode: "HISTORICAL",
     sourceDataQuality: validationStatus,
     validation: {
-      status: validationStatus === "ok" ? "ok" : validationStatus === "rejected" ? "rejected" : "unknown",
+      status:
+        validationStatus === "ok"
+          ? "ok"
+          : validationStatus === "rejected"
+            ? "rejected"
+            : "unknown",
       errors: validationStatus === "rejected" ? ["source_validation_rejected"] : [],
-      warnings: [],
+      warnings,
     },
     instrument,
   });
@@ -105,7 +164,12 @@ export function adaptHfmHistoricalBar(
 
 export function adaptHfmHistoricalBars(
   bars: HfmHistoricalBar[],
-  opts: { symbol: string; timeframe: string; instrument?: MifCanonicalInstrument | null },
+  opts: {
+    symbol: string;
+    timeframe: string;
+    instrument?: MifCanonicalInstrument | null;
+    nowUtcSec?: number | null;
+  },
 ): { candles: MifCanonicalCandle[]; failures: Array<{ index: number; code: string; message: string }> } {
   const candles: MifCanonicalCandle[] = [];
   const failures: Array<{ index: number; code: string; message: string }> = [];
@@ -115,6 +179,7 @@ export function adaptHfmHistoricalBars(
       symbol: opts.symbol,
       timeframe: opts.timeframe,
       instrument: opts.instrument,
+      nowUtcSec: opts.nowUtcSec,
     });
     if (result.ok) candles.push(result.value);
     else failures.push({ index, code: result.error.code, message: result.error.message });

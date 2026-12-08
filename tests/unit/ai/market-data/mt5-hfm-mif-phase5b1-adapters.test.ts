@@ -21,8 +21,19 @@ import {
 } from "../../../../ai/market-data/mt5-hfm/mif/index";
 
 function histBar(over: Partial<HfmHistoricalBar> = {}): HfmHistoricalBar {
+  const openBroker = over.time ?? 1_700_000_000;
   return {
-    time: 1_700_000_000,
+    time: openBroker,
+    brokerOpenTime: openBroker,
+    openTimeUtc: openBroker - 7200,
+    brokerUtcOffsetSec: 7200,
+    timestampNormalizationStatus: "NORMALIZED",
+    timestampNormalizationReason: null,
+    timestampSource: "mt5_copyrates",
+    offsetObservedAtGmtSec: null,
+    offsetObservedAtBrokerSec: null,
+    offsetTrust: "TRUSTED_HISTORICAL",
+    timestampObservedAt: null,
     open: 100,
     high: 101,
     low: 99,
@@ -201,9 +212,16 @@ describe("Phase 5B.1 MIF — timeframe / closeTime mapping", () => {
 describe("Phase 5B.1 MIF — historical adapter", () => {
   it("maps OHLC, spread, provenance; broker timebase unknown offset", () => {
     const result = adaptHfmHistoricalBar({
-      bar: histBar({ spread: 0.01 }),
+      bar: histBar({
+        spread: 0.01,
+        openTimeUtc: null,
+        brokerUtcOffsetSec: null,
+        timestampNormalizationStatus: "UNTRUSTED",
+        offsetTrust: "NONE",
+      }),
       symbol: "XAUUSD",
       timeframe: "H1",
+      nowUtcSec: 1_800_000_000,
     });
     expect(result.ok).toBe(true);
     if (!result.ok) return;
@@ -212,13 +230,27 @@ describe("Phase 5B.1 MIF — historical adapter", () => {
     expect(c.contractVersion).toBe(MIF_MARKET_DATA_CONTRACT_VERSION);
     expect(c.providerId).toBe(MIF_PROVIDER_ID);
     expect(c.spread).toBe(0.01);
-    expect(c.candleState).toBe("CLOSED");
+    expect(c.candleState).toBe("UNKNOWN");
     expect(c.sourceProvenance).toBe("native");
     expect(c.timebase).toBe("BROKER_SERVER");
     expect(c.timezoneOffsetSec).toBeNull();
     expect(c.receivedAt).toBeNull();
     expect(c.availabilityStatus).toBe("UNKNOWN");
     expect(c.placesOrders).toBe(false);
+  });
+
+  it("maps trusted UTC provenance to CLOSED when close boundary elapsed", () => {
+    const result = adaptHfmHistoricalBar({
+      bar: histBar({ spread: 0.01 }),
+      symbol: "XAUUSD",
+      timeframe: "H1",
+      nowUtcSec: 1_800_000_000,
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.value.candleState).toBe("CLOSED");
+    expect(result.value.timebase).toBe("UTC");
+    expect(result.value.timezoneOffsetSec).toBe(7200);
   });
 
   it("rejects invalid OHLC", () => {

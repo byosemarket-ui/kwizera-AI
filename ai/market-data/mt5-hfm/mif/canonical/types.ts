@@ -24,7 +24,13 @@ export type MifVolumeType =
   | "none"
   | "unknown_collapsed";
 
-export type MifCandleState = "CLOSED" | "FORMING" | "STALE" | "MISSING" | "INVALID";
+export type MifCandleState =
+  | "CLOSED"
+  | "FORMING"
+  | "STALE"
+  | "MISSING"
+  | "INVALID"
+  | "UNKNOWN";
 
 export type MifTimebase = "BROKER_SERVER" | "UTC" | "UNKNOWN";
 

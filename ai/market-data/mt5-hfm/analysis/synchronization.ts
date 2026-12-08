@@ -71,16 +71,36 @@ export function synchronizeAnalysisTimeframes(input: {
     }
   }
 
-  // Higher TF may still be forming while lower TF advanced — record as info warning only when tips diverge widely.
+  // Natural higher-TF openings (esp. D1/W1) differ from M1/M5 tips — that alone is not a sync defect.
+  // Only warn when tip spread exceeds the largest required timeframe's nominal duration.
+  const TF_SECONDS: Record<string, number> = {
+    M1: 60,
+    M3: 180,
+    M5: 300,
+    M15: 900,
+    M30: 1800,
+    H1: 3600,
+    H2: 7200,
+    H4: 14400,
+    H6: 21600,
+    H12: 43200,
+    D1: 86400,
+    W1: 604800,
+  };
   const tips = Object.values(latestCandleByTf).filter((t): t is number => t != null);
   if (tips.length >= 2) {
     const min = Math.min(...tips);
     const max = Math.max(...tips);
-    if (max - min > 3600 * 6) {
+    const spread = max - min;
+    const largestTfSec = Math.max(
+      ...required.map((tf) => TF_SECONDS[String(tf).toUpperCase()] ?? 0),
+      3600 * 6,
+    );
+    if (spread > largestTfSec) {
       warnings.push(
         issue(
           "SYNC_TIP_DIVERGENCE",
-          `candle tip spread ${max - min}s across TFs (may be normal across sessions)`,
+          `candle tip spread ${spread}s exceeds largest required TF duration ${largestTfSec}s`,
           "warning",
           { symbol: input.symbol },
         ),
@@ -91,7 +111,8 @@ export function synchronizeAnalysisTimeframes(input: {
   let status: HfmAnalysisQualityStatus = "VALID";
   if (missing.length) status = "INCOMPLETE";
   else if (errors.length) status = "INVALID";
-  else if (warnings.length) status = "DEGRADED";
+  // Tip-divergence warning alone must not demote overall pack to DEGRADED.
+  else if (warnings.some((w) => w.code !== "SYNC_TIP_DIVERGENCE")) status = "DEGRADED";
 
   return {
     status,

@@ -47,7 +47,7 @@ describe("STEP 2 HFM market data engine", () => {
       { time: 220, open: 1.12, high: 1.18, low: 1.11, close: 1.16 },
     ]);
     expect(bars.map((b) => b.time)).toEqual([100, 220]);
-    expect(rejected).toBe(2);
+    expect(rejected).toBe(1);
   });
 
   it("aggregates bid ticks into M1 candles and finalizes on boundary", () => {

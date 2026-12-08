@@ -136,7 +136,8 @@ export function validateCandleOhlcIntegrity(
   if (
     candle.candleState === "INVALID" ||
     candle.candleState === "MISSING" ||
-    candle.candleState === "STALE"
+    candle.candleState === "STALE" ||
+    candle.candleState === "UNKNOWN"
   ) {
     const severity: MifQualityFindingSeverity =
       candle.candleState === "INVALID" ? "blocking" : "degraded";
@@ -159,7 +160,12 @@ export function isStructurallyUsableCandle(candle: MifCanonicalCandle): boolean 
   if (candle.high < candle.low) return false;
   if (candle.high < candle.open || candle.high < candle.close) return false;
   if (candle.low > candle.open || candle.low > candle.close) return false;
-  if (candle.candleState === "INVALID" || candle.candleState === "MISSING" || candle.candleState === "STALE") {
+  if (
+    candle.candleState === "INVALID" ||
+    candle.candleState === "MISSING" ||
+    candle.candleState === "STALE" ||
+    candle.candleState === "UNKNOWN"
+  ) {
     return false;
   }
   return candle.candleState === "CLOSED" || candle.candleState === "FORMING";

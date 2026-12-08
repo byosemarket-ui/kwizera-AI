@@ -31,16 +31,27 @@ export function prioritizeEvidenceItemsForCap(
     for (const id of it.supportingEvidenceIds ?? []) cited.add(id);
     for (const id of it.conflictingEvidenceIds ?? []) cited.add(id);
   }
+  const critical: MifUnifiedMarketEvidence[] = [];
   const priority: MifUnifiedMarketEvidence[] = [];
   const rest: MifUnifiedMarketEvidence[] = [];
   for (const it of items) {
-    const isCatalogRef = (it.limitations ?? []).includes("productionEvidenceRef");
+    const limitations = it.limitations ?? [];
+    const warnings = it.warnings ?? [];
+    const quality = String((it as { qualityStatus?: string }).qualityStatus || "").toUpperCase();
+    const isCritical =
+      quality === "BLOCKED"
+      || quality === "MISSING"
+      || quality === "DEGRADED"
+      || limitations.some((l) => /block|missing|stale|critical|closure|coverage/i.test(l))
+      || warnings.some((w) => /block|missing|stale|critical|closure|coverage/i.test(w));
+    const isCatalogRef = limitations.includes("productionEvidenceRef");
     const isCited = cited.has(it.evidenceId);
-    if (isCatalogRef || isCited) priority.push(it);
+    if (isCritical) critical.push(it);
+    else if (isCatalogRef || isCited) priority.push(it);
     else rest.push(it);
   }
   const kept: MifUnifiedMarketEvidence[] = [];
-  for (const it of [...priority, ...rest]) {
+  for (const it of [...critical, ...priority, ...rest]) {
     if (kept.length >= maxItems) break;
     kept.push(it);
   }

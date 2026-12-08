@@ -1234,6 +1234,53 @@ export function validateHfmReasoningModelResponse(input: {
     }
   }
 
+  // Phase 1 — additive quality disposition (distinct from directional hypothesis).
+  const qualityDispositionReasons: string[] = [];
+  const criticalFromInput = [
+    ...(input.grounding?.inputWarnings ?? []),
+    ...dataQualityWarnings,
+    ...missingData,
+    ...completenessNotes,
+  ].map((x) => String(x));
+  for (const note of criticalFromInput) {
+    if (/block|missing_timeframe|stale|critical|insufficient|quality|partial/i.test(note)) {
+      qualityDispositionReasons.push(note.slice(0, 160));
+    }
+  }
+  const rawDisposition = enumToken(raw.qualityDisposition);
+  let qualityDisposition: "ANALYSIS_ELIGIBLE" | "WITHHELD" | "LEGACY_UNSPECIFIED" =
+    rawDisposition === "WITHHELD"
+      ? "WITHHELD"
+      : rawDisposition === "ANALYSIS_ELIGIBLE"
+        ? "ANALYSIS_ELIGIBLE"
+        : qualityDispositionReasons.length > 0
+          ? "WITHHELD"
+          : "ANALYSIS_ELIGIBLE";
+  if (
+    qualityDisposition === "ANALYSIS_ELIGIBLE"
+    && (decisionStatus === "INSUFFICIENT" || decisionStatus === "WAITING_FOR_CONFIRMATION")
+    && qualityDispositionReasons.length > 0
+  ) {
+    qualityDisposition = "WITHHELD";
+  }
+  // Contradictory: model claims ANALYSIS_ELIGIBLE while critical blockers exist.
+  if (
+    rawDisposition === "ANALYSIS_ELIGIBLE"
+    && qualityDispositionReasons.some((r) => /block|missing_timeframe|critical/i.test(r))
+  ) {
+    return {
+      ok: false,
+      code: "INVALID_MODEL_RESPONSE",
+      error: "qualityDisposition ANALYSIS_ELIGIBLE contradicts critical quality limitations",
+    };
+  }
+  // WITHHELD results must not be represented as confirmed actionable decisions.
+  if (qualityDisposition === "WITHHELD" && decisionStatus === "CONFIRMED") {
+    completenessNotes.push(
+      "qualityDisposition=WITHHELD overrides CONFIRMED decisionStatus for eligibility",
+    );
+  }
+
   const result: HfmReasoningValidatedResult = {
     schemaVersion: HFM_REASONING_SCHEMA_VERSION,
     analysisStatus: incomplete ? "COMPLETED_WITH_GAPS" : "COMPLETED",
@@ -1252,7 +1299,11 @@ export function validateHfmReasoningModelResponse(input: {
       confidenceLabel: confidenceLabel as HfmReasoningValidatedResult["decision"]["confidenceLabel"],
       summary,
     },
-    decisionStatus,
+    decisionStatus: qualityDisposition === "WITHHELD" && decisionStatus === "CONFIRMED"
+      ? "WAITING_FOR_CONFIRMATION"
+      : decisionStatus,
+    qualityDisposition,
+    qualityDispositionReasons: qualityDispositionReasons.slice(0, 16),
     selectedScenarioId,
     bullishAssessment,
     bearishAssessment,

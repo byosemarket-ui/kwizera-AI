@@ -1239,36 +1239,103 @@ def quotes_snapshot(symbols: list[str] | None = None) -> dict[str, Any]:
         }
 
 
-def _normalize_mql_candle_bars(raw_bars: list[Any], limit: int) -> list[dict[str, Any]]:
-    cleaned: list[dict[str, Any]] = []
+def _finite_number(value: Any) -> float | None:
+    try:
+        n = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(n):
+        return None
+    return n
+
+
+def _normalize_mql_candle_bars(
+    raw_bars: list[Any],
+    limit: int,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    diagnostics: dict[str, Any] = {
+        "rejected": 0,
+        "nanOrInfRejected": 0,
+        "exactDuplicateCount": 0,
+        "conflictingDuplicateCount": 0,
+        "volumeOnlyDuplicateCount": 0,
+        "chronologyAnomalyCount": 0,
+        "chronologyAnomalies": [],
+        "duplicateNotes": [],
+    }
+    by_time: dict[int, dict[str, Any]] = {}
+    input_times: list[int] = []
     for c in raw_bars:
         if not isinstance(c, dict):
+            diagnostics["rejected"] = int(diagnostics["rejected"]) + 1
             continue
+        o = _finite_number(c.get("open"))
+        h = _finite_number(c.get("high"))
+        low = _finite_number(c.get("low"))
+        cl = _finite_number(c.get("close"))
         try:
-            o = float(c["open"])
-            h = float(c["high"])
-            l = float(c["low"])
-            cl = float(c["close"])
-            t = int(c["time"])
+            t_raw = int(c["time"])
         except (KeyError, TypeError, ValueError):
+            diagnostics["rejected"] = int(diagnostics["rejected"]) + 1
+            diagnostics["nanOrInfRejected"] = int(diagnostics["nanOrInfRejected"]) + 1
             continue
-        if h < max(o, cl) or l > min(o, cl) or h < l:
+        if (
+            o is None
+            or h is None
+            or low is None
+            or cl is None
+            or o <= 0
+            or h <= 0
+            or low <= 0
+            or cl <= 0
+        ):
+            diagnostics["rejected"] = int(diagnostics["rejected"]) + 1
+            diagnostics["nanOrInfRejected"] = int(diagnostics["nanOrInfRejected"]) + 1
             continue
-        cleaned.append(
-            {
-                "time": t,
-                "open": o,
-                "high": h,
-                "low": l,
-                "close": cl,
-                "tickVolume": c.get("tickVolume"),
-                "realVolume": c.get("realVolume"),
-                "spread": c.get("spread"),
-            }
+        if h < max(o, cl) or low > min(o, cl) or h < low:
+            diagnostics["rejected"] = int(diagnostics["rejected"]) + 1
+            continue
+        t = int(t_raw)
+        input_times.append(t)
+        row = {
+            "time": t,
+            "open": o,
+            "high": h,
+            "low": low,
+            "close": cl,
+            "tickVolume": c.get("tickVolume"),
+            "realVolume": c.get("realVolume"),
+            "spread": c.get("spread"),
+        }
+        prior = by_time.get(t)
+        if prior is None:
+            by_time[t] = row
+            continue
+        same_ohlc = (
+            prior["open"] == row["open"]
+            and prior["high"] == row["high"]
+            and prior["low"] == row["low"]
+            and prior["close"] == row["close"]
         )
+        same_volume = (
+            prior.get("tickVolume") == row.get("tickVolume")
+            and prior.get("realVolume") == row.get("realVolume")
+            and prior.get("spread") == row.get("spread")
+        )
+        if same_ohlc and same_volume:
+            diagnostics["exactDuplicateCount"] = int(diagnostics["exactDuplicateCount"]) + 1
+        elif same_ohlc:
+            diagnostics["volumeOnlyDuplicateCount"] = int(diagnostics["volumeOnlyDuplicateCount"]) + 1
+        else:
+            diagnostics["conflictingDuplicateCount"] = int(diagnostics["conflictingDuplicateCount"]) + 1
+        by_time[t] = row
+    for i in range(1, len(input_times)):
+        if input_times[i] < input_times[i - 1]:
+            diagnostics["chronologyAnomalyCount"] = int(diagnostics["chronologyAnomalyCount"]) + 1
+    cleaned = [by_time[k] for k in sorted(by_time.keys())]
     if len(cleaned) > limit:
         cleaned = cleaned[-limit:]
-    return cleaned
+    return cleaned, diagnostics
 
 
 def _candle_map_from_payload(payload: dict[str, Any] | None) -> dict[str, Any]:
@@ -1611,7 +1678,7 @@ def _load_history_cache(symbol: str, timeframe: str, limit: int) -> dict[str, An
     if not data or data.get("error"):
         return None
     bars = data.get("candles") if isinstance(data.get("candles"), list) else []
-    cleaned = _normalize_mql_candle_bars(bars, limit)
+    cleaned, norm_diag = _normalize_mql_candle_bars(bars, limit)
     if not cleaned:
         return None
     age = data.get("ageSec")
@@ -1625,6 +1692,7 @@ def _load_history_cache(symbol: str, timeframe: str, limit: int) -> dict[str, An
         "provider": "HFM_MT5",
         "environment": "demo",
         "ageSec": age,
+        "normalizationDiagnostics": norm_diag,
         "freshness": _freshness_from_age(float(age) if isinstance(age, (int, float)) else None),
         "hasMore": len(bars) > len(cleaned),
         "requestedCount": limit,
@@ -1680,7 +1748,7 @@ def _ondemand_copyrates(
         data = _read_response_file(HISTORY_RESPONSE_NAME, max_age_sec=60.0)
         if data and str(data.get("requestId") or "") == rid:
             bars = data.get("candles") if isinstance(data.get("candles"), list) else []
-            cleaned = _normalize_mql_candle_bars(bars, limit)
+            cleaned, norm_diag = _normalize_mql_candle_bars(bars, limit)
             if cleaned:
                 _persist_history_bars(symbol, timeframe, cleaned)
             err = data.get("error")
@@ -1692,6 +1760,7 @@ def _ondemand_copyrates(
                 "count": len(cleaned),
                 "available": available,
                 "source": "mql5_ondemand_copyrates",
+                "normalizationDiagnostics": norm_diag,
                 "provider": "HFM_MT5",
                 "environment": "demo",
                 "expertVersion": data.get("expertVersion"),
@@ -1914,7 +1983,7 @@ def candles(
     by_symbol, meta = _load_candle_sources(wait_for_cycle_sec=8.0)
     sym_map = by_symbol.get(sym_u) if isinstance(by_symbol, dict) else None
     if isinstance(sym_map, dict) and isinstance(sym_map.get(tf_key), list):
-        cleaned = _normalize_mql_candle_bars(sym_map[tf_key], limit)
+        cleaned, norm_diag = _normalize_mql_candle_bars(sym_map[tf_key], limit)
         if cleaned:
             age = meta.get("ageSec")
             _persist_history_bars(sym_u, tf_key, cleaned)
@@ -1950,6 +2019,7 @@ def candles(
                 "gmtTime": dump_gmt,
                 "clockSource": meta.get("clockSource") or meta.get("source"),
                 "clockSeq": meta.get("clockSeq") or meta.get("seq"),
+                "normalizationDiagnostics": norm_diag,
                 "placesOrders": False,
                 "mutatesBroker": False,
                 "acceptsForExecution": False,

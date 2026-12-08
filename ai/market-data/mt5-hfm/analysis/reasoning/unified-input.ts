@@ -36,6 +36,23 @@ function clipNote(s: unknown, max = HFM_UNIFIED_AI_MAX_NOTE_CHARS): string {
   return t.length <= max ? t : `${t.slice(0, max)}…`;
 }
 
+function isCriticalQualityNote(text: string): boolean {
+  return /block|missing|stale|critical|closure|coverage|insufficient|conflict|provider|quality/i.test(
+    text,
+  );
+}
+
+/** Preserve critical quality limitations before ordinary excerpt truncation. */
+function prioritizeCriticalNotes(notes: readonly string[], max: number): string[] {
+  const critical: string[] = [];
+  const rest: string[] = [];
+  for (const note of notes) {
+    if (isCriticalQualityNote(note)) critical.push(note);
+    else rest.push(note);
+  }
+  return [...critical, ...rest].slice(0, max);
+}
+
 function sampleCandles(
   candles: Array<{
     timestamp: number;
@@ -154,8 +171,8 @@ function summarizeEvidenceItem(e: MifUnifiedMarketEvidence): Record<string, unkn
     })),
     supportingEvidenceIds: e.supportingEvidenceIds ?? [],
     conflictingEvidenceIds: e.conflictingEvidenceIds ?? [],
-    warnings: (e.warnings ?? []).slice(0, 6).map((w) => clipNote(w)),
-    limitations: (e.limitations ?? []).slice(0, 6).map((w) => clipNote(w)),
+    warnings: prioritizeCriticalNotes(e.warnings ?? [], 6).map((w) => clipNote(w)),
+    limitations: prioritizeCriticalNotes(e.limitations ?? [], 6).map((w) => clipNote(w)),
     score: e.score
       ? {
           confidenceType: e.score.confidenceType,
@@ -612,6 +629,22 @@ export function buildHfmUnifiedAiAnalysisInput(
     warnings.push("input_completeness=PARTIAL");
   }
 
+  // Mandatory quality context preserved independently of per-item excerpt limits.
+  const criticalQualityLimitations = prioritizeCriticalNotes(
+    [
+      ...warnings,
+      ...(evidencePkg?.limitations ?? []),
+      ...(evidencePkg?.warnings ?? []),
+      ...(snap.dataQuality?.warnings ?? []),
+      ...missingTf.map((tf) => `missing_timeframe=${tf}`),
+      ...staleTf.map((tf) => `stale_timeframe=${tf}`),
+    ].map((w) => String(w)),
+    24,
+  );
+  if (criticalQualityLimitations.length) {
+    warnings.unshift(...criticalQualityLimitations.filter((w) => !warnings.includes(w)).slice(0, 8));
+  }
+
   const packageObject: Record<string, unknown> = {
     contractId: HFM_UNIFIED_AI_INPUT_CONTRACT_ID,
     contractVersion: HFM_UNIFIED_AI_INPUT_CONTRACT_VERSION,
@@ -647,8 +680,11 @@ export function buildHfmUnifiedAiAnalysisInput(
       items: evidenceItems.map(summarizeEvidenceItem),
       productionEvidencePresence,
       relations: (evidencePkg?.relations ?? []).slice(0, 40),
-      packageWarnings: (evidencePkg?.warnings ?? []).map((w) => clipNote(w)),
-      packageLimitations: (evidencePkg?.limitations ?? []).map((w) => clipNote(w)),
+      packageWarnings: prioritizeCriticalNotes(evidencePkg?.warnings ?? [], 12).map((w) => clipNote(w)),
+      packageLimitations: prioritizeCriticalNotes(evidencePkg?.limitations ?? [], 12).map((w) =>
+        clipNote(w),
+      ),
+      criticalQualityLimitations: criticalQualityLimitations.map((w) => clipNote(w)),
       provenanceTrusted: evidencePkg?.snapshotIdSourceVerified ?? false,
     },
     scenarioPackage: scenarioPkg

@@ -201,6 +201,16 @@ import {
   scanReasoningPopulationCounts,
   validateAnalyticsFilters,
 } from "../../ai/market-data/mt5-hfm/analysis/prediction-outcome/index.js";
+import { evaluateHfmMt5ProviderIdentity } from "../../ai/market-data/mt5-hfm/mif/ai-market-reasoning/provider-identity.js";
+import {
+  buildReasoningApplicabilityFingerprint,
+  isArchivedReasoningApplicable,
+} from "../../ai/market-data/mt5-hfm/mif/ai-market-reasoning/reuse-applicability.js";
+import {
+  MIF_AI_MARKET_REASONING_CONTEXT_VERSION,
+  MIF_AI_MARKET_REASONING_CONTRACT_VERSION,
+  MIF_AI_MARKET_REASONING_PROMPT_VERSION,
+} from "../../ai/market-data/mt5-hfm/mif/ai-market-reasoning/contracts.js";
 
 const PREDICTION_OUTCOME_SAFETY = {
   placesOrders: false as const,
@@ -3660,12 +3670,18 @@ export async function handleMt5HfmMifApi(
       });
       return true;
     }
-    if (run.providerId !== "HFM_MT5" && run.resultSnapshot.providerId !== "HFM_MT5") {
+    const providerGate = evaluateHfmMt5ProviderIdentity([
+      run,
+      run.resultSnapshot,
+      body,
+    ]);
+    if (!providerGate.ok) {
       sendJson(res, 400, {
         ok: false,
         error: {
-          code: "PROVIDER_NOT_ALLOWED",
-          message: "AI market reasoning accepts HFM_MT5 only",
+          code: providerGate.code,
+          message: providerGate.message,
+          observed: providerGate.observed,
         },
         placesOrders: false,
         mutatesBroker: false,
@@ -3697,22 +3713,53 @@ export async function handleMt5HfmMifApi(
       probabilityBundle = run.resultSnapshot._probabilityBundles[0];
     }
 
-    // Idempotent reuse: identical context+prompt already persisted
+    // Current-context reuse requires applicability fingerprint match.
+    // Historical records without fingerprint remain readable via GET, not current reuse.
     if (body.reuseExisting !== false) {
       const prior = await store.listAiMarketReasoning({
         analysisRunId,
         limit: 20,
       });
-      const hit = prior.items.find(
-        (x) =>
-          (x.status === "SUCCESS" || x.status === "PARTIAL_RESULT")
-          && (!focusCandidateId || hitCandidate(x.candidateId, focusCandidateId)),
+      const requiredApplicability = {
+        providerId: providerGate.providerId,
+        analysisRunId,
+        candidateId: focusCandidateId,
+        contextIdentity:
+          typeof (run.resultSnapshot as { contextIdentity?: string }).contextIdentity === "string"
+            ? (run.resultSnapshot as { contextIdentity?: string }).contextIdentity!
+            : null,
+        dataQualityStatus: run.resultSnapshot.dataQualityStatus,
+        policyVersion:
+          typeof (run.resultSnapshot as { policyVersion?: string }).policyVersion === "string"
+            ? (run.resultSnapshot as { policyVersion?: string }).policyVersion!
+            : null,
+        schemaVersion: MIF_AI_MARKET_REASONING_CONTRACT_VERSION,
+        promptVersion: MIF_AI_MARKET_REASONING_PROMPT_VERSION,
+        contextVersion: MIF_AI_MARKET_REASONING_CONTEXT_VERSION,
+      };
+      const hit = prior.items.find((x) =>
+        isArchivedReasoningApplicable({
+          archived: {
+            status: x.status,
+            candidateId: x.candidateId,
+            contextIdentity: (x as { contextIdentity?: string | null }).contextIdentity ?? null,
+            applicabilityFingerprint:
+              (x as { applicabilityFingerprint?: string | null }).applicabilityFingerprint ?? null,
+            promptVersion: (x as { promptVersion?: string | null }).promptVersion ?? null,
+            contextVersion: (x as { contextVersion?: string | null }).contextVersion ?? null,
+            schemaVersion: (x as { schemaVersion?: string | null }).schemaVersion ?? null,
+            dataQualityStatus: (x as { dataQualityStatus?: string | null }).dataQualityStatus ?? null,
+          },
+          required: requiredApplicability,
+          focusCandidateId,
+        }),
       );
       if (hit) {
         sendJson(res, 200, {
           ok: true,
           reasoning: hit,
           reused: true,
+          reuseApplicabilityFingerprint: buildReasoningApplicabilityFingerprint(requiredApplicability),
           placesOrders: false,
           mutatesBroker: false,
           acceptsForExecution: false,
@@ -3724,10 +3771,15 @@ export async function handleMt5HfmMifApi(
       }
     }
 
+    const tipFormation =
+      run.resultSnapshot.candleLifecycle
+      ?? run.resultSnapshot.timeframeSnapshots?.find((s) => s.timeframe === run.resultSnapshot.primaryTimeframe)
+        ?.tipCandleState
+      ?? null;
     const reasoningGate = evaluateStoredMifClaimGate({
       symbol: run.providerSymbol,
       dataQualityStatus: run.resultSnapshot.dataQualityStatus,
-      candleFormation: "unknown",
+      candleFormation: tipFormation ?? "unknown",
       capability: "openai_analysis",
       consumer: "openai",
       phase2Approved: false,

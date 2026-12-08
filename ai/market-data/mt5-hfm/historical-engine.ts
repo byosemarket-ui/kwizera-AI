@@ -12,6 +12,8 @@ import { ensureHfmOffsetArchiveLoadedSync } from "./offset-archive.js";
 
 export const HFM_HISTORY_PROVIDER = "HFM_MT5" as const;
 
+const NORMALIZATION_DIAGNOSTIC_MAX = 8;
+
 export interface HfmHistoricalBar extends HfmCandleTimeProvenance {
   /** Legacy broker-domain candle-open seconds (compatibility). */
   time: number;
@@ -26,6 +28,17 @@ export interface HfmHistoricalBar extends HfmCandleTimeProvenance {
   provenance: "native" | "cached";
 }
 
+export interface HfmHistoricalBarNormalizationDiagnostics {
+  rejected: number;
+  exactDuplicateCount: number;
+  conflictingDuplicateCount: number;
+  volumeOnlyDuplicateCount: number;
+  chronologyAnomalyCount: number;
+  nanOrInfRejected: number;
+  chronologyAnomalies: string[];
+  duplicateNotes: string[];
+}
+
 export interface HfmHistoricalResult {
   provider: typeof HFM_HISTORY_PROVIDER;
   environment: "demo";
@@ -38,10 +51,13 @@ export interface HfmHistoricalResult {
   hasMore: boolean;
   source: string | null;
   freshness: string | null;
+  /** Agent/cache age in seconds when supplied. */
+  ageSec: number | null;
   oldestTimestamp: number | null;
   newestTimestamp: number | null;
   completeness: string | null;
   errors: string[];
+  normalizationDiagnostics: HfmHistoricalBarNormalizationDiagnostics | null;
   /** Snapshot clocks from agent/Expert when present (E3-005 / E3-R3). */
   brokerTime: number | null;
   gmtTime: number | null;
@@ -58,8 +74,21 @@ const memCache = new Map<string, { at: number; result: HfmHistoricalResult }>();
 const MEM_CACHE_TTL_MS = 60_000;
 const MEM_CACHE_MAX = 64;
 
-function cacheKey(symbol: string, timeframe: string, startPos: number): string {
-  return `HFM_MT5:${symbol}:${timeframe}:${startPos}`;
+export function buildHfmHistoricalMemoryCacheKey(input: {
+  symbol: string;
+  timeframe: string;
+  startPos: number;
+  limit: number;
+}): string {
+  const symbol = String(input.symbol || "").trim().toUpperCase();
+  const timeframe = String(input.timeframe || "").trim();
+  const startPos = Math.max(0, Math.trunc(Number(input.startPos) || 0));
+  const limit = Math.max(1, Math.trunc(Number(input.limit) || 1));
+  return `HFM_MT5:${symbol}:${timeframe}:${startPos}:L${limit}`;
+}
+
+function cacheKey(symbol: string, timeframe: string, startPos: number, limit: number): string {
+  return buildHfmHistoricalMemoryCacheKey({ symbol, timeframe, startPos, limit });
 }
 
 function pruneCache(): void {
@@ -75,6 +104,61 @@ function asFiniteSec(v: unknown): number | null {
   return Math.trunc(v);
 }
 
+function emptyNormalizationDiagnostics(): HfmHistoricalBarNormalizationDiagnostics {
+  return {
+    rejected: 0,
+    exactDuplicateCount: 0,
+    conflictingDuplicateCount: 0,
+    volumeOnlyDuplicateCount: 0,
+    chronologyAnomalyCount: 0,
+    nanOrInfRejected: 0,
+    chronologyAnomalies: [],
+    duplicateNotes: [],
+  };
+}
+
+function parseOhlcField(v: unknown): number | null {
+  if (typeof v === "number") return Number.isFinite(v) ? v : null;
+  if (typeof v === "string" && v.trim()) {
+    const n = Number(v);
+    return Number.isFinite(n) ? n : null;
+  }
+  return null;
+}
+
+function volumeFingerprint(tick: number | null, real: number | null, spread: number | null): string {
+  return `${tick ?? "n"}|${real ?? "n"}|${spread ?? "n"}`;
+}
+
+function ohlcFingerprint(open: number, high: number, low: number, close: number): string {
+  return `${open}|${high}|${low}|${close}`;
+}
+
+function pushBounded(list: string[], note: string): void {
+  if (list.length >= NORMALIZATION_DIAGNOSTIC_MAX) return;
+  list.push(note);
+}
+
+function materializeHistoricalResultForRequest(
+  cached: HfmHistoricalResult,
+  limit: number,
+): HfmHistoricalResult {
+  const bars =
+    cached.bars.length > limit ? cached.bars.slice(cached.bars.length - limit) : [...cached.bars];
+  return {
+    ...cached,
+    bars,
+    count: bars.length,
+    requestedCount: limit,
+    oldestTimestamp: bars[0]?.time ?? null,
+    newestTimestamp: bars[bars.length - 1]?.time ?? null,
+    source: cached.source ?? "node_mem_cache",
+    completeness: "cached",
+    ageSec: cached.ageSec,
+    normalizationDiagnostics: cached.normalizationDiagnostics,
+  };
+}
+
 export function validateAndNormalizeBars(
   raw: unknown[],
   opts?: {
@@ -83,9 +167,10 @@ export function validateAndNormalizeBars(
     brokerTime?: number | null;
     gmtTime?: number | null;
   },
-): { bars: HfmHistoricalBar[]; rejected: number } {
+): { bars: HfmHistoricalBar[]; rejected: number; diagnostics: HfmHistoricalBarNormalizationDiagnostics } {
   const provenance = opts?.provenance ?? "native";
-  const bare: Array<{
+  const diagnostics = emptyNormalizationDiagnostics();
+  type ParsedRow = {
     time: number;
     open: number;
     high: number;
@@ -96,45 +181,105 @@ export function validateAndNormalizeBars(
     spread: number | null;
     validationStatus: "ok" | "rejected";
     provenance: "native" | "cached";
-  }> = [];
-  let rejected = 0;
-  let lastTime = -1;
+  };
+
+  const inputTimes: number[] = [];
+  const byTime = new Map<number, ParsedRow>();
+
   for (const row of raw) {
     if (!row || typeof row !== "object") {
-      rejected += 1;
+      diagnostics.rejected += 1;
       continue;
     }
     const r = row as Record<string, unknown>;
-    // Refuse double-normalization: if a row already carries trusted UTC and claims
-    // brokerOpenTime separately, prefer brokerOpenTime / time as broker domain.
-    const timeRaw =
+    const timeCandidate =
       typeof r.brokerOpenTime === "number"
         ? r.brokerOpenTime
         : typeof r.time === "number"
           ? r.time
-          : Number(r.time);
-    const open = typeof r.open === "number" ? r.open : Number(r.open);
-    const high = typeof r.high === "number" ? r.high : Number(r.high);
-    const low = typeof r.low === "number" ? r.low : Number(r.low);
-    const close = typeof r.close === "number" ? r.close : Number(r.close);
-    if (!isValidOhlcCandle({ time: timeRaw, open, high, low, close }) || timeRaw <= lastTime) {
-      rejected += 1;
+          : parseOhlcField(r.time);
+    const open = parseOhlcField(r.open);
+    const high = parseOhlcField(r.high);
+    const low = parseOhlcField(r.low);
+    const close = parseOhlcField(r.close);
+    if (
+      timeCandidate == null ||
+      open == null ||
+      high == null ||
+      low == null ||
+      close == null
+    ) {
+      diagnostics.rejected += 1;
+      diagnostics.nanOrInfRejected += 1;
       continue;
     }
-    lastTime = timeRaw;
-    bare.push({
+    const timeRaw = Math.trunc(timeCandidate);
+    if (!isValidOhlcCandle({ time: timeRaw, open, high, low, close })) {
+      diagnostics.rejected += 1;
+      continue;
+    }
+    inputTimes.push(timeRaw);
+    const tickVolume =
+      typeof r.tickVolume === "number" && Number.isFinite(r.tickVolume) ? r.tickVolume : null;
+    const realVolume =
+      typeof r.realVolume === "number" && Number.isFinite(r.realVolume) ? r.realVolume : null;
+    const spread = typeof r.spread === "number" && Number.isFinite(r.spread) ? r.spread : null;
+    const parsed: ParsedRow = {
       time: timeRaw,
       open,
       high,
       low,
       close,
-      tickVolume: typeof r.tickVolume === "number" ? r.tickVolume : null,
-      realVolume: typeof r.realVolume === "number" ? r.realVolume : null,
-      spread: typeof r.spread === "number" ? r.spread : null,
+      tickVolume,
+      realVolume,
+      spread,
       validationStatus: "ok",
       provenance,
-    });
+    };
+    const prior = byTime.get(timeRaw);
+    if (!prior) {
+      byTime.set(timeRaw, parsed);
+      continue;
+    }
+    const sameOhlc =
+      ohlcFingerprint(prior.open, prior.high, prior.low, prior.close) ===
+      ohlcFingerprint(parsed.open, parsed.high, parsed.low, parsed.close);
+    const sameVolume =
+      volumeFingerprint(prior.tickVolume, prior.realVolume, prior.spread) ===
+      volumeFingerprint(parsed.tickVolume, parsed.realVolume, parsed.spread);
+    if (sameOhlc && sameVolume) {
+      diagnostics.exactDuplicateCount += 1;
+      pushBounded(
+        diagnostics.duplicateNotes,
+        `exact_duplicate:${timeRaw}`,
+      );
+      // Exact duplicate — keep first accepted observation.
+      continue;
+    }
+    if (sameOhlc) {
+      diagnostics.volumeOnlyDuplicateCount += 1;
+      pushBounded(diagnostics.duplicateNotes, `volume_only_duplicate:${timeRaw}`);
+      // Volume-only refresh may update forming/live volume fields.
+      byTime.set(timeRaw, parsed);
+      continue;
+    }
+    diagnostics.conflictingDuplicateCount += 1;
+    pushBounded(diagnostics.duplicateNotes, `conflicting_duplicate:${timeRaw}`);
+    // Conflicting OHLC at same interval — retain first; do not last-win silently.
+    diagnostics.rejected += 1;
   }
+
+  for (let i = 1; i < inputTimes.length; i += 1) {
+    if (inputTimes[i]! < inputTimes[i - 1]!) {
+      diagnostics.chronologyAnomalyCount += 1;
+      pushBounded(
+        diagnostics.chronologyAnomalies,
+        `out_of_order:${inputTimes[i - 1]}->${inputTimes[i]}`,
+      );
+    }
+  }
+
+  const bare = [...byTime.values()].sort((a, b) => a.time - b.time);
 
   const enriched = enrichBarsWithCandleTimeProvenance(bare, {
     timestampSource: "mt5_copyrates",
@@ -145,7 +290,7 @@ export function validateAndNormalizeBars(
         ? { brokerTime: opts.brokerTime ?? null, gmtTime: opts.gmtTime ?? null }
         : null,
   });
-  return { bars: enriched as HfmHistoricalBar[], rejected };
+  return { bars: enriched as HfmHistoricalBar[], rejected: diagnostics.rejected, diagnostics };
 }
 
 export async function fetchHfmHistoricalCandles(opts: {
@@ -160,11 +305,11 @@ export async function fetchHfmHistoricalCandles(opts: {
   const timeframe = String(opts.timeframe || "").trim();
   const limit = Math.min(300, Math.max(1, Number(opts.limit ?? 100) || 100));
   const startPos = Math.min(50000, Math.max(0, Number(opts.startPos ?? 0) || 0));
-  const key = cacheKey(symbol, timeframe, startPos);
+  const key = cacheKey(symbol, timeframe, startPos, limit);
   if (!opts.refresh) {
     const hit = memCache.get(key);
     if (hit && Date.now() - hit.at < MEM_CACHE_TTL_MS) {
-      return { ...hit.result, source: hit.result.source ?? "node_mem_cache", completeness: "cached" };
+      return materializeHistoricalResultForRequest(hit.result, limit);
     }
   }
 
@@ -179,6 +324,8 @@ export async function fetchHfmHistoricalCandles(opts: {
   const rawBars = Array.isArray(result.candles) ? result.candles : [];
   const brokerTime = asFiniteSec(result.brokerTime);
   const gmtTime = asFiniteSec(result.gmtTime);
+  const ageSec =
+    typeof result.ageSec === "number" && Number.isFinite(result.ageSec) ? result.ageSec : null;
   const retrievedAt =
     typeof result.retrievedAt === "string"
       ? result.retrievedAt
@@ -193,7 +340,7 @@ export async function fetchHfmHistoricalCandles(opts: {
       : typeof result.seq === "number" && Number.isFinite(result.seq)
         ? Math.trunc(result.seq)
         : null;
-  const { bars, rejected } = validateAndNormalizeBars(rawBars, {
+  const { bars, rejected, diagnostics } = validateAndNormalizeBars(rawBars, {
     provenance: "native",
     timestampObservedAt: retrievedAt,
     brokerTime,
@@ -206,6 +353,9 @@ export async function fetchHfmHistoricalCandles(opts: {
     errors.push(result.unavailableReason);
   }
   if (rejected > 0) errors.push(`REJECTED_BARS:${rejected}`);
+  if (diagnostics.conflictingDuplicateCount > 0) {
+    errors.push(`CONFLICTING_DUPLICATES:${diagnostics.conflictingDuplicateCount}`);
+  }
 
   const out: HfmHistoricalResult = {
     provider: HFM_HISTORY_PROVIDER,
@@ -219,6 +369,7 @@ export async function fetchHfmHistoricalCandles(opts: {
     hasMore: Boolean(result.hasMore),
     source: typeof result.source === "string" ? result.source : null,
     freshness: typeof result.freshness === "string" ? result.freshness : null,
+    ageSec,
     oldestTimestamp: bars.length ? bars[0]!.time : null,
     newestTimestamp: bars.length ? bars[bars.length - 1]!.time : null,
     completeness:
@@ -228,6 +379,7 @@ export async function fetchHfmHistoricalCandles(opts: {
           ? "broker"
           : "unavailable",
     errors,
+    normalizationDiagnostics: diagnostics,
     brokerTime,
     gmtTime,
     retrievedAt,

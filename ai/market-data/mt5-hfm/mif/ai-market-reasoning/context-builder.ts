@@ -10,11 +10,29 @@ import type { MifOpportunityRankingRun } from "../opportunity-ranking/types.js";
 import { extractLevelsFromCandidateNotes } from "../production-integration/outcome-evaluation.js";
 import type { MifProbabilityBundle } from "../probability-intelligence/types.js";
 import { MIF_AI_MARKET_REASONING_CONTEXT_VERSION } from "./contracts.js";
+import { evaluateHfmMt5ProviderIdentity } from "./provider-identity.js";
 import type { MifAiReasoningContext } from "./types.js";
 
 const MAX_EVIDENCE = 80;
 const MAX_CANDIDATES = 20;
 const MAX_NOTE = 240;
+const MAX_CRITICAL_LIMITATIONS = 24;
+
+function isCriticalLimitation(text: string): boolean {
+  return /block|missing|stale|insufficient|conflict|provider|closure|coverage|quality/i.test(
+    text,
+  );
+}
+
+function prioritizeLimitations(items: readonly string[], max = MAX_CRITICAL_LIMITATIONS): string[] {
+  const critical: string[] = [];
+  const rest: string[] = [];
+  for (const item of items) {
+    if (isCriticalLimitation(item)) critical.push(item);
+    else rest.push(item);
+  }
+  return [...critical, ...rest].slice(0, max);
+}
 
 function clip(s: string, n = MAX_NOTE): string {
   const t = String(s ?? "");
@@ -32,7 +50,28 @@ export function buildMifAiReasoningContext(
   input: BuildAiReasoningContextInput,
 ): MifAiReasoningContext {
   const r = input.result;
-  const evidence = (r.evidenceRefs ?? []).slice(0, MAX_EVIDENCE);
+  const providerIdentity = evaluateHfmMt5ProviderIdentity([r, { providerId: r.providerId }]);
+  if (!providerIdentity.ok) {
+    throw new Error(`${providerIdentity.code}: ${providerIdentity.message}`);
+  }
+  // Preserve critical / late evidence markers before ordinary first-N truncation.
+  const evidenceRefs = r.evidenceRefs ?? [];
+  const criticalTail = evidenceRefs
+    .filter((e) => {
+      const quality = String(e.qualityStatus || "").toUpperCase();
+      const notes = String(e.notes || "");
+      return (
+        quality === "BLOCKED"
+        || quality === "MISSING"
+        || quality === "DEGRADED"
+        || /block|missing|stale|critical/i.test(notes)
+      );
+    })
+    .slice(-12);
+  const head = evidenceRefs.slice(0, Math.max(0, MAX_EVIDENCE - criticalTail.length));
+  const merged = new Map<string, (typeof evidenceRefs)[number]>();
+  for (const item of [...head, ...criticalTail]) merged.set(item.evidenceId, item);
+  const evidence = [...merged.values()].slice(0, MAX_EVIDENCE);
   let candidates = (r.detection?.candidates ?? []) as MifOpportunityCandidate[];
   if (input.focusCandidateId) {
     candidates = candidates.filter((c) => c.candidateId === input.focusCandidateId);
@@ -86,26 +125,33 @@ export function buildMifAiReasoningContext(
     (t) => !input.focusCandidateId || t.candidateId === input.focusCandidateId,
   );
 
-  const knownLimitations: string[] = [];
+  const knownLimitationsRaw: string[] = [];
   if (r.dataQualityStatus === "WARNING" || r.dataQualityStatus === "DEGRADED") {
-    knownLimitations.push(`dataQualityStatus=${r.dataQualityStatus}`);
+    knownLimitationsRaw.push(`dataQualityStatus=${r.dataQualityStatus}`);
   }
   if (r.dataQualityStatus === "BLOCKED" || r.dataQualityStatus === "MISSING") {
-    knownLimitations.push(`dataQualityBlocked=${r.dataQualityStatus}`);
+    knownLimitationsRaw.push(`dataQualityBlocked=${r.dataQualityStatus}`);
+  }
+  const dq = r.dataQualityDiagnostics;
+  if (dq?.primaryFindingCodes?.length) {
+    for (const code of dq.primaryFindingCodes.slice(0, 12)) {
+      knownLimitationsRaw.push(`qualityFinding=${code}`);
+    }
   }
   if (bundle?.probability.probability == null) {
-    knownLimitations.push(
+    knownLimitationsRaw.push(
       `probability=${bundle?.probability.sampleStatus ?? probRow?.sampleStatus ?? "null"} (null≠zero)`,
     );
   }
-  knownLimitations.push("rankingScore≠probability");
-  knownLimitations.push("AI_must_not_invent_prices_or_evidence_ids");
+  knownLimitationsRaw.push("rankingScore≠probability");
+  knownLimitationsRaw.push("AI_must_not_invent_prices_or_evidence_ids");
   if (!hasAnyFiniteLevel) {
-    knownLimitations.push("structuredLevels=LEVELS_NOT_PROVIDED");
+    knownLimitationsRaw.push("structuredLevels=LEVELS_NOT_PROVIDED");
   }
+  const knownLimitations = prioritizeLimitations(knownLimitationsRaw);
 
   const contextBase = {
-    providerId: "HFM_MT5" as const,
+    providerId: providerIdentity.providerId,
     providerSymbol: r.providerSymbol,
     analysisTimestamp: r.processingTimestamp,
     analysisRunId: r.requestId,

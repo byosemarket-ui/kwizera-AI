@@ -14,6 +14,15 @@ import { toE4QualityWireRest } from "../propagation/serialize.js";
 import type { E4QualityWireRest } from "../propagation/types.js";
 import { requireE4Capability } from "./require-capability.js";
 import type { E4EnforceOutcome } from "./types.js";
+import {
+  type MifHttpBarEvidence,
+  comparableBarCloseUtcSec,
+  evaluateMifHttpBarConfirmedEligibility,
+  mifHttpBarIncludedInClosedSeries,
+  mifHttpSessionAuthorityForTimeframe,
+} from "./mif-http-bar-eligibility.js";
+
+export type { MifHttpBarEvidence } from "./mif-http-bar-eligibility.js";
 
 const TF_SECONDS: Record<string, number> = {
   M1: 60,
@@ -46,17 +55,6 @@ const STATUS_CODE: Record<Exclude<E4QualityStatus, "VALID">, string> = {
   INVALID: "INVALID_OHLC",
   UNAVAILABLE: "FEED_UNAVAILABLE",
 };
-
-export interface MifHttpBarEvidence {
-  time?: number | null;
-  open?: number | null;
-  high?: number | null;
-  low?: number | null;
-  close?: number | null;
-  isCurrent?: boolean | null;
-  closed?: boolean | null;
-  candleState?: string | null;
-}
 
 export interface MifHttpSeriesEvidence {
   timeframe: string;
@@ -146,32 +144,59 @@ function splitSeries(
   if (!bars.length) {
     return { closed: [], invalid: 0, formation: "unknown", tipExcluded: false };
   }
-  const duration = TF_SECONDS[tf] ?? null;
+  const sessionAuthority = mifHttpSessionAuthorityForTimeframe(tf);
   const last = bars[bars.length - 1]!;
   let tipForming = barExplicitlyForming(last);
   if (!tipForming && !barExplicitlyClosed(last) && evidenceKind === "live") {
-    if (duration == null || !finite(last.time)) tipForming = false;
-    else tipForming = last.time + duration > nowSec;
+    const closeUtc = comparableBarCloseUtcSec(last, tf);
+    if (closeUtc != null) tipForming = closeUtc > nowSec;
+    else tipForming = true;
   }
-  if (!tipForming && !barExplicitlyClosed(last) && evidenceKind === "live" && duration == null) {
+  if (
+    !tipForming &&
+    !barExplicitlyClosed(last) &&
+    evidenceKind === "live" &&
+    sessionAuthority === "unsupported_timeframe"
+  ) {
     return { closed: [], invalid: bars.filter((b) => !ohlcValid(b)).length, formation: "unknown", tipExcluded: false };
   }
-  const body = tipForming ? bars.slice(0, -1) : bars;
-  const closed = body.filter(ohlcValid);
   const invalid = bars.filter((b) => !ohlcValid(b)).length;
-  if (evidenceKind === "live" && duration == null && !barExplicitlyClosed(last) && !tipForming) {
+  const eligibleClosed: MifHttpBarEvidence[] = [];
+  let withheldUnproven = 0;
+  for (let i = 0; i < bars.length; i += 1) {
+    const bar = bars[i]!;
+    if (!ohlcValid(bar)) continue;
+    const isLiveTip = evidenceKind === "live" && i === bars.length - 1 && tipForming;
+    if (isLiveTip) continue;
+    const eligibility = evaluateMifHttpBarConfirmedEligibility({
+      bar,
+      timeframe: tf,
+      nowUtcSec: nowSec,
+      evidenceKind,
+    });
+    if (mifHttpBarIncludedInClosedSeries(eligibility)) eligibleClosed.push(bar);
+    else if (eligibility === "unknown_provenance" || eligibility === "future_unconfirmed") {
+      withheldUnproven += 1;
+    }
+  }
+  if (evidenceKind === "live" && sessionAuthority === "unsupported_timeframe" && !barExplicitlyClosed(last) && !tipForming) {
     return { closed: [], invalid, formation: "unknown", tipExcluded: false };
   }
-  if (tipForming && closed.length === 0) {
+  if (tipForming && eligibleClosed.length === 0) {
     return { closed: [], invalid, formation: "forming", tipExcluded: true };
   }
   if (tipForming) {
-    return { closed, invalid, formation: "closed", tipExcluded: true };
+    return { closed: eligibleClosed, invalid, formation: eligibleClosed.length ? "closed" : "forming", tipExcluded: true };
   }
-  if (evidenceKind === "historical") {
-    return { closed, invalid, formation: closed.length ? "closed" : "unknown", tipExcluded: false };
+  if (withheldUnproven > 0 && eligibleClosed.length === 0) {
+    return { closed: [], invalid, formation: "unknown", tipExcluded: false };
   }
-  return { closed, invalid, formation: closed.length ? "closed" : "unknown", tipExcluded: false };
+  return {
+    closed: eligibleClosed,
+    invalid,
+    formation: eligibleClosed.length ? "closed" : "unknown",
+    tipExcluded: false,
+  };
 }
 
 function seriesStatus(input: {

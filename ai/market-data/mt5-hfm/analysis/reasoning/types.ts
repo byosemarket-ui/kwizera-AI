@@ -155,6 +155,15 @@ export type HfmExecutionReadinessStatus =
   | "INSUFFICIENT"
   | "NO_TRADE";
 
+/**
+ * Phase 1 Step 1.2 — additive quality disposition.
+ * Distinct from directional hypothesis (BUY/SELL) and execution authorization.
+ */
+export type HfmQualityDisposition =
+  | "ANALYSIS_ELIGIBLE"
+  | "WITHHELD"
+  | "LEGACY_UNSPECIFIED";
+
 export interface HfmDirectionalConvictionBlock {
   direction: HfmMarketDirectionPrimary;
   directionalConvictionScore: number;
@@ -197,6 +206,14 @@ export interface HfmReasoningValidatedResult {
   directionalConviction?: HfmDirectionalConvictionBlock | null;
   /** Separate from marketDirection — never authorizes broker orders. */
   executionReadiness?: HfmExecutionReadinessStatus;
+  /**
+   * Additive Phase 1 quality disposition. Missing on legacy records = LEGACY_UNSPECIFIED.
+   * WITHHELD means quality boundary does not authorize a supported analytical conclusion,
+   * while marketDirection may still retain a directional hypothesis.
+   */
+  qualityDisposition?: HfmQualityDisposition;
+  /** Structured reason IDs when qualityDisposition is WITHHELD. */
+  qualityDispositionReasons?: string[];
   decision: {
     /**
      * Primary directional conclusion. Post-fusion this is always BUY|SELL.
