@@ -87,6 +87,7 @@ function buildStructureEventEvidence(
   // Occurrence = break candle open time (Unix seconds → ISO UTC). Never invent from assessment wall clock.
   const occurrenceIso = unixSecondsToIsoUtc(event.breakOpenTimeSec);
   const confirmationIso = resolveStructureEventConfirmationIso(assessment, event);
+  const graph = assessment.canonicalSwingGraph;
   const measurements = [
     { id: "eventType", name: "eventType", value: event.type, unit: null, note: null },
     { id: "status", name: "status", value: event.status, unit: null, note: null },
@@ -105,6 +106,43 @@ function buildStructureEventEvidence(
       note: "STRUCTURE_EVENT occurrence source (Unix seconds)",
     },
   ];
+  // P02-F005 — retain graph + consumed-series identity on STRUCTURE_EVENT items.
+  if (graph?.graphIdentity) {
+    measurements.push({
+      id: "canonicalGraphIdentity",
+      name: "canonicalGraphIdentity",
+      value: graph.graphIdentity,
+      unit: null,
+      note: "P02-F005 typed structural evidence",
+    });
+  }
+  if (graph?.consumedSeriesContentIdentity) {
+    measurements.push({
+      id: "consumedSeriesContentIdentity",
+      name: "consumedSeriesContentIdentity",
+      value: graph.consumedSeriesContentIdentity,
+      unit: null,
+      note: "P02-F001/F005",
+    });
+  }
+  if (event.evidenceUsableTime != null) {
+    measurements.push({
+      id: "evidenceUsableTime",
+      name: "evidenceUsableTime",
+      value: event.evidenceUsableTime,
+      unit: "unix_seconds",
+      note: "P02-F004",
+    });
+  }
+  if (event.availabilityStatus != null) {
+    measurements.push({
+      id: "availabilityStatus",
+      name: "availabilityStatus",
+      value: event.availabilityStatus,
+      unit: null,
+      note: "P02-F004",
+    });
+  }
   if (confirmationIso != null) {
     measurements.push({
       id: "confirmationTime",
@@ -282,6 +320,39 @@ export function adaptMarketStructureToEvidence(
         unit: null,
         note: null,
       },
+      ...(assessment.canonicalSwingGraph?.graphIdentity
+        ? [
+            {
+              id: "canonicalGraphIdentity",
+              name: "canonicalGraphIdentity",
+              value: assessment.canonicalSwingGraph.graphIdentity,
+              unit: null,
+              note: "P02-F005 typed structural evidence",
+            },
+          ]
+        : []),
+      ...(assessment.canonicalSwingGraph?.consumedSeriesContentIdentity
+        ? [
+            {
+              id: "consumedSeriesContentIdentity",
+              name: "consumedSeriesContentIdentity",
+              value: assessment.canonicalSwingGraph.consumedSeriesContentIdentity,
+              unit: null,
+              note: "P02-F001/F005",
+            },
+          ]
+        : []),
+      ...(assessment.canonicalSwingGraph?.contractVersion
+        ? [
+            {
+              id: "canonicalGraphContractVersion",
+              name: "canonicalGraphContractVersion",
+              value: assessment.canonicalSwingGraph.contractVersion,
+              unit: null,
+              note: "P02-F003/F005",
+            },
+          ]
+        : []),
     ],
     score: {
       confidenceType: "STRUCTURE_CONFIDENCE",
@@ -307,6 +378,7 @@ export function adaptMarketStructureToEvidence(
       inputIdentity: assessment.inputIdentity,
       bias: assessment.bias,
       eventCount: assessment.events.length,
+      graphIdentity: assessment.canonicalSwingGraph?.graphIdentity ?? null,
     },
   });
 

@@ -254,15 +254,27 @@ export function assessMifLiquidityReference(
   let references: MifLiquidityReference[];
 
   if (suppliedGraph || requireGraph) {
+    const consumedClosed = adapted.structureCandles.slice(0, adapted.closedCount).map((c) => ({
+      time: c.time,
+      openTimeSec: c.time,
+      open: c.open,
+      high: c.high,
+      low: c.low,
+      close: c.close,
+      isClosed: true,
+      closed: true,
+      candleState: "CLOSED" as const,
+    }));
     const validated = validateCanonicalSwingGraphForConsumer({
       graph: suppliedGraph,
       providerSymbol,
       timeframe,
       closedCount: adapted.closedCount,
-      candles: input.candles,
+      candles: consumedClosed,
       structureParams: params,
       qualityInputIdentity: gate.qualityInputIdentity,
       requireQualityEligible: true,
+      requireTrustedSemantic: true,
     });
     if (!validated.ok) {
       return empty("BLOCKED", validated.reason);

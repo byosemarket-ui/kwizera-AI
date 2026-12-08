@@ -10,12 +10,18 @@ import type { StructureRuleParams, StructureSwing } from "../../../../../forex-s
 import type { MifCanonicalCandle } from "../../canonical/candle.js";
 import { MIF_PROVIDER_ID, type MifProviderId } from "../../canonical/types.js";
 import { stableSerialize } from "../../quality/stable-identity.js";
+import {
+  computeConsumedSeriesContentIdentity,
+  computeSwingSemanticDigest,
+  verifySwingPricesAgainstConsumedCandles,
+} from "../observation-identity.js";
 import { MIF_MARKET_STRUCTURE_CAUSAL_RULE_ID } from "./contracts.js";
 import {
   MIF_MARKET_STRUCTURE_SWING_GRAPH_CONTRACT_ID,
   MIF_MARKET_STRUCTURE_SWING_GRAPH_CONTRACT_VERSION,
   MIF_MARKET_STRUCTURE_SWING_GRAPH_IDENTITY_CONTRACT_VERSION,
   MIF_MARKET_STRUCTURE_SWING_GRAPH_SUPPORTED_CONTRACT_VERSIONS,
+  MIF_MARKET_STRUCTURE_SWING_GRAPH_TRUSTED_SEMANTIC_VERSIONS,
 } from "./swing-graph-contracts.js";
 import type { MifStructureSwingRef } from "./types.js";
 
@@ -44,6 +50,16 @@ export interface MifMarketStructureSwingGraph {
   closedCount: number;
   /** Full internal uncapped swing collection (not publish-capped). */
   swings: readonly MifStructureSwingRef[];
+  /**
+   * P02-F001/F003 — digest of the exact ordered closed series consumed by swings.
+   * Absent on pre-1.2.0 graphs (legacy readback only).
+   */
+  consumedSeriesContentIdentity?: string | null;
+  /**
+   * P02-F003 — semantic digest of swing payload (kind/price/status/confirmation/prior).
+   * Absent on pre-1.2.0 graphs.
+   */
+  semanticDigest?: string | null;
 }
 
 export interface MifCanonicalGraphRef {
@@ -59,14 +75,51 @@ function sha256(parts: Record<string, unknown>): string {
   return createHash("sha256").update(stableSerialize(parts), "utf8").digest("hex");
 }
 
-/** Ordered closed-candle openTimeSec + OHLC digest for graph input identity. */
+/**
+ * Ordered closed-series OHLC digest for graph input identity.
+ * Prefer passing the exact adapted/consumed closed rows (P02-F001).
+ * Legacy overload: when `closedCount` is supplied with canonical candles, take the first
+ * N CLOSED rows — callers must not mix adapter closedCount with unadapted candle arrays.
+ */
 export function computeCandleSeriesFingerprint(
-  candles: readonly MifCanonicalCandle[],
-  closedCount: number,
+  candles: readonly MifCanonicalCandle[] | readonly {
+    openTimeSec?: number;
+    time?: number;
+    open: number;
+    high: number;
+    low: number;
+    close: number;
+    candleState?: string;
+    isClosed?: boolean;
+    closed?: boolean;
+  }[],
+  closedCount?: number,
 ): string {
-  const closed = candles
-    .filter((c) => c.candleState === "CLOSED")
-    .slice(0, Math.max(0, closedCount));
+  const mapped = candles.map((c) => {
+    const openTimeSec =
+      typeof (c as { openTimeSec?: number }).openTimeSec === "number"
+        ? (c as { openTimeSec: number }).openTimeSec
+        : typeof (c as { time?: number }).time === "number"
+          ? (c as { time: number }).time
+          : 0;
+    return {
+      openTimeSec,
+      open: c.open,
+      high: c.high,
+      low: c.low,
+      close: c.close,
+      candleState: (c as { candleState?: string }).candleState,
+      isClosed: (c as { isClosed?: boolean }).isClosed,
+      closed: (c as { closed?: boolean }).closed,
+    };
+  });
+  let closed = mapped.filter((c) => {
+    if (c.isClosed === true || c.closed === true) return true;
+    return String(c.candleState || "").toUpperCase() === "CLOSED";
+  });
+  if (typeof closedCount === "number" && Number.isFinite(closedCount)) {
+    closed = closed.slice(0, Math.max(0, closedCount));
+  }
   return sha256({
     count: closed.length,
     series: closed.map((c) => ({
@@ -122,7 +175,21 @@ export function buildCanonicalSwingGraph(input: {
   providerSymbol: string;
   timeframe: string;
   closedCount: number;
-  candles: readonly MifCanonicalCandle[];
+  /**
+   * Exact series used for fingerprinting. Prefer adapted/consumed closed rows (StructureCandle
+   * or MifCanonicalCandle). Do not pass a larger unadapted array with a smaller closedCount.
+   */
+  candles: readonly MifCanonicalCandle[] | readonly {
+    openTimeSec?: number;
+    time?: number;
+    open: number;
+    high: number;
+    low: number;
+    close: number;
+    candleState?: string;
+    isClosed?: boolean;
+    closed?: boolean;
+  }[];
   structureParams: StructureRuleParams;
   qualityRef: MifCanonicalSwingGraphQualityRef;
   /** Full internal mapped swings (uncapped). */
@@ -133,7 +200,32 @@ export function buildCanonicalSwingGraph(input: {
   const timeframe = String(input.timeframe || "").trim().toUpperCase();
   const causalRuleId = input.causalRuleId ?? MIF_MARKET_STRUCTURE_CAUSAL_RULE_ID;
   const structureParamsFingerprint = computeStructureParamsFingerprint(input.structureParams);
+  // Fingerprint the exact consumed closed prefix (no silent raw CLOSED reselection).
   const candleSeriesFingerprint = computeCandleSeriesFingerprint(input.candles, input.closedCount);
+  const consumedRows = input.candles
+    .map((c) => ({
+      openTimeSec:
+        typeof (c as { openTimeSec?: number }).openTimeSec === "number"
+          ? (c as { openTimeSec: number }).openTimeSec
+          : typeof (c as { time?: number }).time === "number"
+            ? (c as { time: number }).time
+            : 0,
+      open: c.open,
+      high: c.high,
+      low: c.low,
+      close: c.close,
+      candleState: (c as { candleState?: string }).candleState,
+      isClosed: (c as { isClosed?: boolean }).isClosed,
+      closed: (c as { closed?: boolean }).closed,
+    }))
+    .filter((c) => c.isClosed === true || c.closed === true || String(c.candleState || "").toUpperCase() === "CLOSED")
+    .slice(0, Math.max(0, input.closedCount));
+  const consumedSeriesContentIdentity = computeConsumedSeriesContentIdentity(consumedRows, {
+    providerId: MIF_PROVIDER_ID,
+    providerSymbol,
+    timeframe,
+  });
+  const semanticDigest = computeSwingSemanticDigest(input.swingsFull);
   const inputIdentity = computeSwingGraphInputIdentity({
     providerId: MIF_PROVIDER_ID,
     providerSymbol,
@@ -167,6 +259,8 @@ export function buildCanonicalSwingGraph(input: {
     structureParamsFingerprint,
     closedCount: input.closedCount,
     swings: input.swingsFull,
+    consumedSeriesContentIdentity,
+    semanticDigest,
   };
 }
 
@@ -180,11 +274,26 @@ export function validateCanonicalSwingGraphForConsumer(input: {
   providerSymbol: string;
   timeframe: string;
   closedCount: number;
-  candles: readonly MifCanonicalCandle[];
+  candles: readonly MifCanonicalCandle[] | readonly {
+    openTimeSec?: number;
+    time?: number;
+    open: number;
+    high: number;
+    low: number;
+    close: number;
+    candleState?: string;
+    isClosed?: boolean;
+    closed?: boolean;
+  }[];
   structureParams: StructureRuleParams;
   qualityInputIdentity: string | null;
   /** When true, also require graph.qualityRef.status in VALID|WARNING. */
   requireQualityEligible?: boolean;
+  /**
+   * When true (default), require 1.2.0+ semantic/consumed-series binding and swing↔candle membership.
+   * Legacy 1.0.0/1.1.0 graphs remain readable but are not trusted for strict canonical reuse.
+   */
+  requireTrustedSemantic?: boolean;
 }): CanonicalSwingGraphValidationResult {
   const graph = input.graph;
   if (!graph) {
@@ -245,6 +354,55 @@ export function validateCanonicalSwingGraphForConsumer(input: {
     const q = String(graph.qualityRef?.status || "").toUpperCase();
     if (q !== "VALID" && q !== "WARNING") {
       return { ok: false, reason: `CANONICAL_GRAPH_QUALITY_INELIGIBLE:${q || "UNKNOWN"}` };
+    }
+  }
+
+  const requireTrusted = input.requireTrustedSemantic !== false;
+  const trustedVersion = (MIF_MARKET_STRUCTURE_SWING_GRAPH_TRUSTED_SEMANTIC_VERSIONS as readonly string[])
+    .includes(String(graph.contractVersion || ""));
+  if (requireTrusted && !trustedVersion) {
+    return { ok: false, reason: "CANONICAL_GRAPH_LEGACY_UNTRUSTED_SEMANTIC" };
+  }
+  if (trustedVersion || requireTrusted) {
+    const expectedSemantic = computeSwingSemanticDigest(graph.swings);
+    if (!graph.semanticDigest || graph.semanticDigest !== expectedSemantic) {
+      // Caller-recomputed checksum with modified prices fails here when digest was produced at build.
+      // Also catches missing digest on claimed 1.2.0 graphs.
+      return { ok: false, reason: "CANONICAL_GRAPH_SEMANTIC_DIGEST_MISMATCH" };
+    }
+    const consumedRows = input.candles
+      .map((c) => ({
+        openTimeSec:
+          typeof (c as { openTimeSec?: number }).openTimeSec === "number"
+            ? (c as { openTimeSec: number }).openTimeSec
+            : typeof (c as { time?: number }).time === "number"
+              ? (c as { time: number }).time
+              : 0,
+        open: c.open,
+        high: c.high,
+        low: c.low,
+        close: c.close,
+        candleState: (c as { candleState?: string }).candleState,
+        isClosed: (c as { isClosed?: boolean }).isClosed,
+        closed: (c as { closed?: boolean }).closed,
+      }))
+      .filter((c) => c.isClosed === true || c.closed === true || String(c.candleState || "").toUpperCase() === "CLOSED")
+      .slice(0, Math.max(0, input.closedCount));
+    const expectedConsumed = computeConsumedSeriesContentIdentity(consumedRows, {
+      providerId: MIF_PROVIDER_ID,
+      providerSymbol,
+      timeframe,
+    });
+    if (!graph.consumedSeriesContentIdentity || graph.consumedSeriesContentIdentity !== expectedConsumed) {
+      return { ok: false, reason: "CANONICAL_GRAPH_CONSUMED_SERIES_MISMATCH" };
+    }
+    // Independent membership: swing prices must match caller's candles (not graph-only digest).
+    const membership = verifySwingPricesAgainstConsumedCandles({
+      swings: graph.swings,
+      candles: consumedRows,
+    });
+    if (!membership.ok) {
+      return { ok: false, reason: membership.reason };
     }
   }
   return { ok: true, graph };

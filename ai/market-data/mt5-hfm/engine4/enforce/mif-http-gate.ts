@@ -175,7 +175,11 @@ function splitSeries(
       evidenceKind,
     });
     if (mifHttpBarIncludedInClosedSeries(eligibility)) eligibleClosed.push(bar);
-    else if (eligibility === "unknown_provenance" || eligibility === "future_unconfirmed") {
+    else if (
+      eligibility === "unknown_provenance"
+      || eligibility === "future_unconfirmed"
+      || eligibility === "revision_unavailable"
+    ) {
       withheldUnproven += 1;
     }
   }

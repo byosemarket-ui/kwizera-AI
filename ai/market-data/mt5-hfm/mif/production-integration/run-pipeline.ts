@@ -1580,14 +1580,18 @@ export async function runMifHfmOpportunityPipelineLive(
     return deniedResult;
   }
   if (policyGate.outcome.enforcementActive) {
+    const { filterRowsByAdmittedRevisions } = await import(
+      "../analysis/observation-identity.js"
+    );
     for (let i = 0; i < series.length; i += 1) {
       const row = series[i]!;
-      const allowed = new Set(
-        (policyGate.closedSeries.find((s) => s.timeframe === row.timeframe)?.bars ?? [])
-          .map((b) => b.time)
-          .filter((t): t is number => typeof t === "number"),
-      );
-      series[i] = { ...row, bars: row.bars.filter((b) => allowed.has(b.time)) };
+      const admitted =
+        policyGate.closedSeries.find((s) => s.timeframe === row.timeframe)?.bars ?? [];
+      // P02-F001: exact revision membership (time+OHLC+state), not timestamp-only reselect.
+      series[i] = {
+        ...row,
+        bars: filterRowsByAdmittedRevisions(row.bars as never[], admitted as never[]),
+      };
     }
   }
 

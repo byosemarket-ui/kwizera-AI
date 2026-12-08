@@ -59,6 +59,21 @@ export interface MifStructureSwingRef {
    * Null when no valid prior classification relationship.
    */
   priorPrice?: number | null;
+  /**
+   * P02-F004 — additive availability (does not redefine pivot/confirmation open fields).
+   * comparableEventTime: pivot open (broker/comparable domain of the series).
+   * confirmationCloseTime: exclusive close of confirming candle when known.
+   * evidenceUsableTime: earliest defensible usable time (latest of dependency closes).
+   * availabilityStatus: KNOWN | UNKNOWN.
+   */
+  comparableEventTime?: number | null;
+  confirmationCloseTime?: number | null;
+  availableTime?: number | null;
+  evidenceUsableTime?: number | null;
+  timebaseAuthority?: string | null;
+  sourceRevision?: string | null;
+  availabilityStatus?: "KNOWN" | "UNKNOWN" | null;
+  availabilityReasonCodes?: readonly string[] | null;
 }
 
 export interface MifStructureEventRef {
@@ -79,6 +94,15 @@ export interface MifStructureEventRef {
   levelSwingConfirmedAtIndex: number | null;
   /** Causal rule identity. */
   causalRuleId: typeof MIF_MARKET_STRUCTURE_CAUSAL_RULE_ID | string | null;
+  /** P02-F004 additive availability (legacy breakOpenTimeSec meaning preserved). */
+  comparableEventTime?: number | null;
+  confirmationCloseTime?: number | null;
+  availableTime?: number | null;
+  evidenceUsableTime?: number | null;
+  timebaseAuthority?: string | null;
+  sourceRevision?: string | null;
+  availabilityStatus?: "KNOWN" | "UNKNOWN" | null;
+  availabilityReasonCodes?: readonly string[] | null;
 }
 
 export interface MifMarketStructureAssessment extends MifSafetyFlags {

@@ -23,9 +23,10 @@ import {
 import { DEFAULT_STRUCTURE_PARAMS, mergeStructureParams } from "../../../../../forex-structure/params.js";
 import { detectSwings } from "../../../../../forex-structure/swings.js";
 import type { StructureRuleParams } from "../../../../../forex-structure/types.js";
-import type { MifCanonicalCandle } from "../../canonical/candle.js";
+import { resolveTimeframeDurationSec, type MifCanonicalCandle } from "../../canonical/candle.js";
 import type { MifCanonicalInstrument } from "../../canonical/instrument.js";
 import { MIF_PROVIDER_ID } from "../../canonical/types.js";
+import { computeObservationRevisionKey } from "../observation-identity.js";
 import type { MifStep1DataIntegrityAssessment } from "../../quality/types.js";
 import { stableSerialize } from "../../quality/stable-identity.js";
 import { mifCandlesToStructureCandles } from "../adapter/mif-to-structure-candle.js";
@@ -168,8 +169,31 @@ export function assessMifMarketStructure(
     return empty(anchorGate.status, anchorGate.reason);
   }
 
+  // P02-F002: CLOSED label alone is insufficient. Withhold rows whose comparable close
+  // is after the assessment as-of (future / not yet closed), even if quality is VALID.
+  const asOfSec = (() => {
+    const ms = Date.parse(assessmentTimestamp);
+    return Number.isFinite(ms) ? Math.floor(ms / 1000) : null;
+  })();
+  const asOfBoundCandles =
+    asOfSec == null
+      ? input.candles
+      : input.candles.filter((c) => {
+          const close =
+            typeof c.closeTimeSec === "number" && Number.isFinite(c.closeTimeSec)
+              ? c.closeTimeSec
+              : null;
+          if (close != null && close > asOfSec) return false;
+          // Explicit future open beyond as-of is also withheld.
+          if (typeof c.openTimeSec === "number" && c.openTimeSec > asOfSec) return false;
+          return true;
+        });
+  if (asOfBoundCandles.length === 0 && (input.candles?.length ?? 0) > 0) {
+    return empty("BLOCKED", "AS_OF_NO_ELIGIBLE_CLOSED_OBSERVATIONS");
+  }
+
   const adapted = mifCandlesToStructureCandles({
-    candles: input.candles,
+    candles: asOfBoundCandles,
     providerSymbol,
     timeframe,
   });
@@ -222,6 +246,25 @@ export function assessMifMarketStructure(
       classification != null && Array.isArray(cls?.evidence)
         ? [...cls!.evidence]
         : null;
+    // P02-F004: earliest usable time = confirmation candle close when confirmed; else UNKNOWN.
+    const stepSec = resolveTimeframeDurationSec(timeframe);
+    const confirmationCloseTime =
+      status === "CONFIRMED" && confirmedAtOpenTimeSec != null && stepSec != null
+        ? confirmedAtOpenTimeSec + stepSec
+        : null;
+    const evidenceUsableTime =
+      status === "CONFIRMED" && confirmationCloseTime != null ? confirmationCloseTime : null;
+    const pivotCandle = asOfBoundCandles.find((c) => c.openTimeSec === s.time) ?? null;
+    const sourceRevision = pivotCandle
+      ? computeObservationRevisionKey({
+          time: pivotCandle.openTimeSec,
+          open: pivotCandle.open,
+          high: pivotCandle.high,
+          low: pivotCandle.low,
+          close: pivotCandle.close,
+          candleState: pivotCandle.candleState,
+        })
+      : null;
     return {
       swingId: s.id,
       kind: s.kind,
@@ -237,6 +280,19 @@ export function assessMifMarketStructure(
       evidence: Array.isArray(s.evidence) ? [...s.evidence] : [],
       classificationEvidence,
       priorPrice,
+      comparableEventTime: s.time,
+      confirmationCloseTime,
+      availableTime: evidenceUsableTime,
+      evidenceUsableTime,
+      timebaseAuthority: stepSec != null ? "SERIES_NOMINAL_DURATION" : "UNKNOWN",
+      sourceRevision,
+      availabilityStatus: evidenceUsableTime != null ? "KNOWN" : "UNKNOWN",
+      availabilityReasonCodes:
+        evidenceUsableTime != null
+          ? ["CONFIRMATION_CLOSE_DERIVED"]
+          : stepSec == null
+            ? ["TIMEFRAME_DURATION_UNSUPPORTED"]
+            : ["CONFIRMATION_OR_AUTHORITY_UNKNOWN"],
     };
   };
 
@@ -251,33 +307,65 @@ export function assessMifMarketStructure(
 
   const swings: MifStructureSwingRef[] = swingsRaw.map(mapSwingRef);
 
+  // P02-F001: fingerprint the exact adapted closed series consumed by swings — never the
+  // unadapted raw CLOSED prefix sliced by adapted.closedCount.
+  const consumedStructureCandles = adapted.structureCandles.slice(0, adapted.closedCount);
   const canonicalSwingGraph = buildCanonicalSwingGraph({
     providerSymbol,
     timeframe,
     closedCount: adapted.closedCount,
-    candles: input.candles,
+    candles: consumedStructureCandles.map((c) => ({
+      time: c.time,
+      openTimeSec: c.time,
+      open: c.open,
+      high: c.high,
+      low: c.low,
+      close: c.close,
+      isClosed: true,
+      closed: true,
+      candleState: "CLOSED",
+    })),
     structureParams: params,
     qualityRef,
     swingsFull,
   });
 
-  const events: MifStructureEventRef[] = causal.events.map((e) => ({
-    eventId: e.id,
-    eventKey: e.eventKey,
-    type: e.type === "CHOCH" ? "CHOCH" : "BOS",
-    direction: e.direction === "BEARISH" ? "BEARISH" : "BULLISH",
-    status: e.status === "CONFIRMED" ? "CONFIRMED" : "CANDIDATE",
-    priceLevel: e.level,
-    priorLevelSwingId: e.levelSwingId ?? null,
-    breakOpenTimeSec: e.breakCandleTime,
-    breakCandleIndex: e.breakCandleIndex,
-    trendStateAtEvent: e.trendStateAtEvent ?? null,
-    levelSwingPivotIndex:
-      typeof e.levelSwingPivotIndex === "number" ? e.levelSwingPivotIndex : null,
-    levelSwingConfirmedAtIndex:
-      typeof e.levelSwingConfirmedAtIndex === "number" ? e.levelSwingConfirmedAtIndex : null,
-    causalRuleId: e.causalRuleId ?? MIF_MARKET_STRUCTURE_CAUSAL_RULE_ID,
-  }));
+  const eventStepSec = resolveTimeframeDurationSec(timeframe);
+  const events: MifStructureEventRef[] = causal.events.map((e) => {
+    const confirmationCloseTime =
+      e.status === "CONFIRMED" && eventStepSec != null
+        ? e.breakCandleTime + eventStepSec
+        : null;
+    const evidenceUsableTime = confirmationCloseTime;
+    return {
+      eventId: e.id,
+      eventKey: e.eventKey,
+      type: e.type === "CHOCH" ? "CHOCH" : "BOS",
+      direction: e.direction === "BEARISH" ? "BEARISH" : "BULLISH",
+      status: e.status === "CONFIRMED" ? "CONFIRMED" : "CANDIDATE",
+      priceLevel: e.level,
+      priorLevelSwingId: e.levelSwingId ?? null,
+      breakOpenTimeSec: e.breakCandleTime,
+      breakCandleIndex: e.breakCandleIndex,
+      trendStateAtEvent: e.trendStateAtEvent ?? null,
+      levelSwingPivotIndex:
+        typeof e.levelSwingPivotIndex === "number" ? e.levelSwingPivotIndex : null,
+      levelSwingConfirmedAtIndex:
+        typeof e.levelSwingConfirmedAtIndex === "number" ? e.levelSwingConfirmedAtIndex : null,
+      causalRuleId: e.causalRuleId ?? MIF_MARKET_STRUCTURE_CAUSAL_RULE_ID,
+      comparableEventTime: e.breakCandleTime,
+      confirmationCloseTime,
+      availableTime: evidenceUsableTime,
+      evidenceUsableTime,
+      timebaseAuthority: eventStepSec != null ? "SERIES_NOMINAL_DURATION" : "UNKNOWN",
+      sourceRevision: null,
+      availabilityStatus: evidenceUsableTime != null ? "KNOWN" : "UNKNOWN",
+      availabilityReasonCodes:
+        evidenceUsableTime != null
+          ? ["BREAK_CONFIRMATION_CLOSE_DERIVED"]
+          : ["EVENT_AVAILABILITY_UNKNOWN"],
+    };
+  });
 
   const confirmed = swings.filter((s) => s.status === "CONFIRMED");
   const provisional = swings.filter((s) => s.status === "PROVISIONAL");

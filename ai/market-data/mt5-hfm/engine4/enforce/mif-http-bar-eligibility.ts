@@ -18,6 +18,14 @@ export interface MifHttpBarEvidence {
   brokerOpenTime?: number | null;
   brokerUtcOffsetSec?: number | null;
   timestampNormalizationStatus?: string | null;
+  /**
+   * P02-F002 — earliest comparable UTC when this exact OHLC revision was knowable.
+   * Distinct from interval close. Absent → revision availability UNKNOWN for strict PIT.
+   */
+  availableAtUtcSec?: number | null;
+  /** Alias used by some adapters (acquisition/receipt). */
+  availableAt?: string | number | null;
+  receivedAt?: string | number | null;
 }
 
 export type MifHttpBarConfirmedEligibility =
@@ -25,7 +33,9 @@ export type MifHttpBarConfirmedEligibility =
   | "forming_or_open"
   | "future_unconfirmed"
   | "unknown_provenance"
-  | "invalid_ohlc";
+  | "invalid_ohlc"
+  /** Exact revision not knowable by as-of (P02-F002). */
+  | "revision_unavailable";
 
 export type MifHttpSessionAuthority = "known_duration" | "unsupported_timeframe" | "unknown";
 
@@ -82,11 +92,31 @@ function barExplicitlyClosed(bar: MifHttpBarEvidence): boolean {
   return state === "CLOSED";
 }
 
+function parseAvailableAtUtcSec(bar: MifHttpBarEvidence): number | null {
+  if (finite(bar.availableAtUtcSec) && bar.availableAtUtcSec > 0) {
+    return Math.trunc(bar.availableAtUtcSec);
+  }
+  for (const raw of [bar.availableAt, bar.receivedAt]) {
+    if (finite(raw) && raw > 1_000_000_000_000) return Math.floor(raw / 1000);
+    if (finite(raw) && raw > 0) return Math.trunc(raw);
+    if (typeof raw === "string" && raw.trim()) {
+      const ms = Date.parse(raw);
+      if (Number.isFinite(ms)) return Math.floor(ms / 1000);
+    }
+  }
+  return null;
+}
+
 export function evaluateMifHttpBarConfirmedEligibility(input: {
   bar: MifHttpBarEvidence;
   timeframe: string;
   nowUtcSec: number;
   evidenceKind: "live" | "historical";
+  /**
+   * P02-F002 — when true (strict historical), require availableAt evidence ≤ as-of.
+   * Live-current analysis leaves this false: receipt evidence may be contemporaneous.
+   */
+  requireRevisionAvailability?: boolean;
 }): MifHttpBarConfirmedEligibility {
   const bar = input.bar;
   if (barExplicitlyForming(bar)) return "forming_or_open";
@@ -95,6 +125,16 @@ export function evaluateMifHttpBarConfirmedEligibility(input: {
   // CLOSED / historical labels alone are not sufficient without comparable UTC closure.
   if (openUtc == null || closeUtc == null) return "unknown_provenance";
   if (closeUtc > input.nowUtcSec) return "future_unconfirmed";
+  if (input.requireRevisionAvailability === true || input.evidenceKind === "historical") {
+    const availableAt = parseAvailableAtUtcSec(bar);
+    if (availableAt == null) {
+      // Strict PIT: unknown revision availability is not confirmed_closed.
+      // Live path (requireRevisionAvailability unset/false) may still confirm by close.
+      if (input.requireRevisionAvailability === true) return "revision_unavailable";
+    } else if (availableAt > input.nowUtcSec) {
+      return "revision_unavailable";
+    }
+  }
   if (barExplicitlyClosed(bar) || closeUtc <= input.nowUtcSec) return "confirmed_closed";
   return "unknown_provenance";
 }

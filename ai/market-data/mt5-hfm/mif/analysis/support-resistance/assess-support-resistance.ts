@@ -151,15 +151,28 @@ export function assessMifSupportResistance(
   let structureSwings: StructureSwing[];
 
   if (suppliedGraph || requireGraph) {
+    // P02-F001/F003: validate against the same adapted closed series the graph was built from.
+    const consumedClosed = adapted.structureCandles.slice(0, adapted.closedCount).map((c) => ({
+      time: c.time,
+      openTimeSec: c.time,
+      open: c.open,
+      high: c.high,
+      low: c.low,
+      close: c.close,
+      isClosed: true,
+      closed: true,
+      candleState: "CLOSED" as const,
+    }));
     const validated = validateCanonicalSwingGraphForConsumer({
       graph: suppliedGraph,
       providerSymbol,
       timeframe,
       closedCount: adapted.closedCount,
-      candles: input.candles,
+      candles: consumedClosed,
       structureParams: params,
       qualityInputIdentity: gate.qualityInputIdentity,
       requireQualityEligible: true,
+      requireTrustedSemantic: true,
     });
     if (!validated.ok) {
       // Invalid/missing graph: fail closed — never silent redetect.

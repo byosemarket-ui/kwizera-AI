@@ -249,6 +249,45 @@ function appendDedicatedMsPrimaryProvenance(
       ),
     );
   }
+  // P02-F005 — bounded typed structural identity (graph + consumed series + availability).
+  if (graph && typeof (graph as { contractVersion?: string }).contractVersion === "string") {
+    measurements.push(
+      meas(
+        "canonicalGraphContractVersion",
+        (graph as { contractVersion: string }).contractVersion,
+        null,
+        "P02-F005 typed structural evidence",
+      ),
+    );
+  }
+  const consumedSeries =
+    graph && typeof (graph as { consumedSeriesContentIdentity?: string | null }).consumedSeriesContentIdentity === "string"
+      ? (graph as { consumedSeriesContentIdentity: string }).consumedSeriesContentIdentity
+      : null;
+  if (consumedSeries) {
+    measurements.push(
+      meas(
+        "consumedSeriesContentIdentity",
+        consumedSeries,
+        null,
+        "P02-F001/F005 exact consumed closed-series content identity",
+      ),
+    );
+  }
+  const semanticDigest =
+    graph && typeof (graph as { semanticDigest?: string | null }).semanticDigest === "string"
+      ? (graph as { semanticDigest: string }).semanticDigest
+      : null;
+  if (semanticDigest) {
+    measurements.push(
+      meas(
+        "canonicalGraphSemanticDigest",
+        semanticDigest,
+        null,
+        "P02-F003/F005 semantic payload digest — validate via trusted producer, not alone",
+      ),
+    );
+  }
 
   if (!opts.requirePrimaryRef) return;
   const pref = ms.primaryRef;
@@ -310,6 +349,37 @@ function appendDedicatedMsPrimaryProvenance(
       primary.priorPrice == null ? "no_prior_same_kind" : null,
     ),
   );
+  // P02-F004/F005 — primary swing availability (does not redefine pivot open fields).
+  if (primary.evidenceUsableTime != null) {
+    measurements.push(
+      meas(
+        "primaryEvidenceUsableTime",
+        primary.evidenceUsableTime,
+        "unix_seconds",
+        "P02-F004 earliest defensible usable time",
+      ),
+    );
+  }
+  if (primary.availabilityStatus != null) {
+    measurements.push(
+      meas(
+        "primaryAvailabilityStatus",
+        primary.availabilityStatus,
+        null,
+        "P02-F004",
+      ),
+    );
+  }
+  if (primary.sourceRevision != null) {
+    measurements.push(
+      meas(
+        "primarySourceRevision",
+        primary.sourceRevision,
+        null,
+        "P02-F001 observation revision key",
+      ),
+    );
+  }
 }
 
 function lvl(

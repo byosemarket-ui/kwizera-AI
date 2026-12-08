@@ -77,6 +77,12 @@ jobs:
           tests/unit/ai/market-data/mt5-hfm-phase1-mif-engine-wire.test.ts
           tests/unit/ai/market-data/mt5-hfm-phase1-charts-builder-wire.test.ts
 
+      - name: Run Phase 2 HFM Market Structure regressions
+        run: >
+          npx vitest run
+          tests/unit/ai/market-data/mt5-hfm-phase2-step22-f001-f003.test.ts
+          tests/unit/ai/market-data/mt5-hfm-phase2-step22-f004-f005.test.ts
+
       - name: Run Phase 1 HFM Python agent quality checks
         run: |
           python3 -m py_compile services/mt5-hfm-agent/mt5_control.py
