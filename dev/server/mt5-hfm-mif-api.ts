@@ -207,7 +207,7 @@ import {
   buildReasoningApplicabilityFingerprint,
   isArchivedReasoningApplicable,
 } from "../../ai/market-data/mt5-hfm/mif/ai-market-reasoning/reuse-applicability.js";
-import { filterRowsByAdmittedRevisions } from "../../ai/market-data/mt5-hfm/mif/analysis/observation-identity.js";
+import { selectExactAdmittedObservations } from "../../ai/market-data/mt5-hfm/mif/analysis/observation-identity.js";
 import {
   MIF_AI_MARKET_REASONING_CONTEXT_VERSION,
   MIF_AI_MARKET_REASONING_CONTRACT_VERSION,
@@ -431,7 +431,7 @@ async function refuseHistoricalDataset(
 }
 
 /**
- * @deprecated Prefer admitted closed bars + filterRowsByAdmittedRevisions (P02-F001).
+ * @deprecated Prefer admittedClosedBarsFor + selectExactAdmittedObservations (P02-F001).
  * Timestamp-only membership can reselect a rejected revision sharing an open time.
  */
 function closedTimesFor(gate: MifHttpAnalyticalGate, timeframe: string): Set<number> | null {
@@ -4167,7 +4167,7 @@ export async function handleMt5HfmMifApi(
         }
         const admitted = admittedClosedBarsFor(pressureGate, tf);
         const sourceBars = admitted
-          ? filterRowsByAdmittedRevisions(hist.bars as never[], admitted as never[])
+          ? selectExactAdmittedObservations(admitted as never[], hist.bars as never[])
           : hist.bars;
         const adapted = adaptHfmHistoricalBars(sourceBars as never, {
           symbol,
@@ -4341,7 +4341,7 @@ export async function handleMt5HfmMifApi(
         }
         const admitted = admittedClosedBarsFor(technicalGate, tf);
         const sourceBars = admitted
-          ? filterRowsByAdmittedRevisions(hist.bars as never[], admitted as never[])
+          ? selectExactAdmittedObservations(admitted as never[], hist.bars as never[])
           : hist.bars;
         const adapted = adaptHfmHistoricalBars(sourceBars as never, {
           symbol,

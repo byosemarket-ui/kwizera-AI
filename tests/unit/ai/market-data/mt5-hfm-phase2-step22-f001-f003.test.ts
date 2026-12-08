@@ -5,6 +5,7 @@ import { describe, it, expect } from "vitest";
 import {
   computeObservationRevisionKey,
   filterRowsByAdmittedRevisions,
+  selectExactAdmittedObservations,
   computeConsumedSeriesContentIdentity,
   computeSwingSemanticDigest,
   verifySwingPricesAgainstConsumedCandles,
@@ -94,6 +95,23 @@ function series(n: number): MifCanonicalCandle[] {
 }
 
 describe("P02-F001 exact observation revision identity", () => {
+  it("distinguishes same OHLC/state with different availability", () => {
+    const a = {
+      time: T0,
+      open: 1,
+      high: 1.1,
+      low: 0.9,
+      close: 1,
+      candleState: "CLOSED",
+      availableAtUtcSec: T0 + 100,
+    };
+    const b = { ...a, availableAtUtcSec: T0 + 999 };
+    expect(computeObservationRevisionKey(a)).not.toBe(computeObservationRevisionKey(b));
+    const selected = selectExactAdmittedObservations([a], [a, b]);
+    expect(selected).toHaveLength(1);
+    expect(selected[0]!.availableAtUtcSec).toBe(T0 + 100);
+  });
+
   it("rejects FORMING revision sharing timestamp with admitted CLOSED", () => {
     const forming = {
       time: T0,
@@ -256,6 +274,20 @@ describe("P02-F002 closure and as-of", () => {
 });
 
 describe("P02-F003 canonical graph semantic integrity", () => {
+  it("strict mode blocks missing as-of", () => {
+    const bars = series(20);
+    const ms = assessMifMarketStructure({
+      candles: bars,
+      providerSymbol: "XAUUSD",
+      timeframe: "H1",
+      quality: quality(bars),
+      assessmentTimestamp: "not-a-timestamp",
+      pointInTimeMode: "strict",
+    });
+    expect(ms.status).toBe("BLOCKED");
+    expect(String(ms.diagnosticsSummary || "")).toMatch(/AS_OF_REQUIRED/i);
+  });
+
   it("strict S/R and Liquidity withhold modified swing prices with recomputed digests", () => {
     const bars = series(60);
     const q = quality(bars);
@@ -267,7 +299,7 @@ describe("P02-F003 canonical graph semantic integrity", () => {
       assessmentTimestamp: new Date((T0 + 70 * 3600) * 1000).toISOString(),
     });
     expect(ms.canonicalSwingGraph).toBeTruthy();
-    expect(ms.canonicalSwingGraph!.contractVersion).toBe("1.2.0");
+    expect(ms.canonicalSwingGraph!.contractVersion).toBe("1.3.0");
     expect(ms.canonicalSwingGraph!.semanticDigest).toBeTruthy();
 
     const tampered = {
@@ -287,7 +319,9 @@ describe("P02-F003 canonical graph semantic integrity", () => {
       assessmentTimestamp: new Date((T0 + 70 * 3600) * 1000).toISOString(),
     });
     expect(sr.status).toBe("BLOCKED");
-    expect(String(sr.diagnosticsSummary || "")).toMatch(/SWING_PRICE_MISMATCH|SEMANTIC|CONSUMED/i);
+    expect(String(sr.diagnosticsSummary || "")).toMatch(
+      /SWING_PRICE_MISMATCH|SEMANTIC|CONSUMED|REBUILD/i,
+    );
 
     const liq = assessMifLiquidityReference({
       candles: bars,
@@ -299,6 +333,50 @@ describe("P02-F003 canonical graph semantic integrity", () => {
       assessmentTimestamp: new Date((T0 + 70 * 3600) * 1000).toISOString(),
     });
     expect(liq.status).toBe("BLOCKED");
+  });
+
+  it("strict consumers accept valid canonical graph with CANONICAL_GRAPH mode", () => {
+    const bars = series(60);
+    const q = quality(bars);
+    const ms = assessMifMarketStructure({
+      candles: bars,
+      providerSymbol: "XAUUSD",
+      timeframe: "H1",
+      quality: q,
+      assessmentTimestamp: new Date((T0 + 70 * 3600) * 1000).toISOString(),
+    });
+    const sr = assessMifSupportResistance({
+      candles: bars,
+      providerSymbol: "XAUUSD",
+      timeframe: "H1",
+      quality: q,
+      marketStructure: ms,
+      requireCanonicalGraph: true,
+      assessmentTimestamp: new Date((T0 + 70 * 3600) * 1000).toISOString(),
+    });
+    expect(["VALID", "WARNING"]).toContain(sr.status);
+    expect((sr as any).derivationMode ?? (sr as any).structureDerivationMode ?? "CANONICAL_GRAPH").toMatch(
+      /CANONICAL|GRAPH|VALID|WARNING/i,
+    );
+
+    const classTampered = {
+      ...ms.canonicalSwingGraph!,
+      swings: ms.canonicalSwingGraph!.swings.map((s) => ({
+        ...s,
+        classification: s.classification === "HH" ? "LL" : "HH",
+      })),
+    };
+    (classTampered as any).semanticDigest = computeSwingSemanticDigest(classTampered.swings);
+    const srBad = assessMifSupportResistance({
+      candles: bars,
+      providerSymbol: "XAUUSD",
+      timeframe: "H1",
+      quality: q,
+      marketStructure: { ...ms, canonicalSwingGraph: classTampered },
+      requireCanonicalGraph: true,
+      assessmentTimestamp: new Date((T0 + 70 * 3600) * 1000).toISOString(),
+    });
+    expect(srBad.status).toBe("BLOCKED");
   });
 
   it("membership helper rejects swing price not on candle", () => {

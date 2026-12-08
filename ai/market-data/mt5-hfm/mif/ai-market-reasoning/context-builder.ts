@@ -137,14 +137,33 @@ export function buildMifAiReasoningContext(
     hasAnyFinite: hasAnyFiniteLevel,
     candidateId: focusCand?.candidateId ?? null,
   };
-  const evidenceSummaries = evidence.map((e: MifDetectionEvidenceRef) => ({
-    evidenceId: e.evidenceId,
-    family: String(e.family),
-    presence: String(e.presence),
-    qualityStatus: String(e.qualityStatus),
-    candleState: e.candleState ?? null,
-    notes: clip(e.notes ?? ""),
-  }));
+  const evidenceSummaries = evidence.map((e: MifDetectionEvidenceRef) => {
+    const measurements = Array.isArray(e.measurements) ? e.measurements : [];
+    const graphIdentity =
+      measurements.find((m) => m.id === "canonicalGraphIdentity")?.value
+      ?? null;
+    const consumedSeries =
+      measurements.find((m) => m.id === "consumedSeriesContentIdentity")?.value
+      ?? null;
+    const availability =
+      measurements.find((m) => m.id === "primaryAvailabilityStatus")?.value
+      ?? null;
+    return {
+      evidenceId: e.evidenceId,
+      family: String(e.family),
+      presence: String(e.presence),
+      qualityStatus: String(e.qualityStatus),
+      candleState: e.candleState ?? null,
+      notes: clip(e.notes ?? ""),
+      // P02-F005 — retain typed structural identity from production measurements.
+      canonicalGraphIdentity:
+        graphIdentity != null ? String(graphIdentity) : null,
+      consumedSeriesContentIdentity:
+        consumedSeries != null ? String(consumedSeries) : null,
+      primaryAvailabilityStatus:
+        availability != null ? String(availability) : null,
+    };
+  });
 
   const availableEvidenceIds = evidenceSummaries.map((e) => e.evidenceId).sort();
 

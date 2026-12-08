@@ -311,6 +311,11 @@ export interface BuildHfmUnifiedAiAnalysisInputArgs {
    * Informational only; must never alter Phase 4 ranking.
    */
   fundamentalPackage?: Record<string, unknown> | null;
+  /**
+   * P02-F005 — bounded typed Market Structure evidence from actual assessment.
+   * Propagated into deterministicEvidence (not appended by test harness to prompts).
+   */
+  typedStructuralEvidence?: Record<string, unknown> | null;
   maxEvidence?: number;
   maxCandidates?: number;
 }
@@ -700,6 +705,7 @@ export function buildHfmUnifiedAiAnalysisInput(
       ),
       criticalQualityLimitations: criticalQualityLimitations.map((w) => clipNote(w)),
       provenanceTrusted: evidencePkg?.snapshotIdSourceVerified ?? false,
+      typedStructuralEvidence: args.typedStructuralEvidence ?? null,
     },
     scenarioPackage: scenarioPkg
       ? {

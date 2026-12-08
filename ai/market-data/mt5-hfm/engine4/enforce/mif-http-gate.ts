@@ -173,6 +173,8 @@ function splitSeries(
       timeframe: tf,
       nowUtcSec: nowSec,
       evidenceKind,
+      // P02-F002 — historical (and explicit strict) paths require revision availability proof.
+      requireRevisionAvailability: evidenceKind === "historical",
     });
     if (mifHttpBarIncludedInClosedSeries(eligibility)) eligibleClosed.push(bar);
     else if (

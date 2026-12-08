@@ -5,7 +5,9 @@
  * MS-008: preserves swing evidence arrays through graph conversion.
  */
 import { createHash } from "node:crypto";
+import { classifyConfirmedSwings } from "../../../../../forex-structure/classify.js";
 import { paramsRecord } from "../../../../../forex-structure/params.js";
+import { detectSwings } from "../../../../../forex-structure/swings.js";
 import type { StructureRuleParams, StructureSwing } from "../../../../../forex-structure/types.js";
 import type { MifCanonicalCandle } from "../../canonical/candle.js";
 import { MIF_PROVIDER_ID, type MifProviderId } from "../../canonical/types.js";
@@ -13,7 +15,7 @@ import { stableSerialize } from "../../quality/stable-identity.js";
 import {
   computeConsumedSeriesContentIdentity,
   computeSwingSemanticDigest,
-  verifySwingPricesAgainstConsumedCandles,
+  verifySwingSemanticsAgainstConsumedCandles,
 } from "../observation-identity.js";
 import { MIF_MARKET_STRUCTURE_CAUSAL_RULE_ID } from "./contracts.js";
 import {
@@ -364,12 +366,6 @@ export function validateCanonicalSwingGraphForConsumer(input: {
     return { ok: false, reason: "CANONICAL_GRAPH_LEGACY_UNTRUSTED_SEMANTIC" };
   }
   if (trustedVersion || requireTrusted) {
-    const expectedSemantic = computeSwingSemanticDigest(graph.swings);
-    if (!graph.semanticDigest || graph.semanticDigest !== expectedSemantic) {
-      // Caller-recomputed checksum with modified prices fails here when digest was produced at build.
-      // Also catches missing digest on claimed 1.2.0 graphs.
-      return { ok: false, reason: "CANONICAL_GRAPH_SEMANTIC_DIGEST_MISMATCH" };
-    }
     const consumedRows = input.candles
       .map((c) => ({
         openTimeSec:
@@ -396,13 +392,78 @@ export function validateCanonicalSwingGraphForConsumer(input: {
     if (!graph.consumedSeriesContentIdentity || graph.consumedSeriesContentIdentity !== expectedConsumed) {
       return { ok: false, reason: "CANONICAL_GRAPH_CONSUMED_SERIES_MISMATCH" };
     }
-    // Independent membership: swing prices must match caller's candles (not graph-only digest).
-    const membership = verifySwingPricesAgainstConsumedCandles({
+    // Independent semantic verification against caller candles — not a graph-only checksum.
+    const semantics = verifySwingSemanticsAgainstConsumedCandles({
       swings: graph.swings,
       candles: consumedRows,
     });
-    if (!membership.ok) {
-      return { ok: false, reason: membership.reason };
+    if (!semantics.ok) {
+      return { ok: false, reason: semantics.reason };
+    }
+    // Deterministic reconstruction from independent candles (trusted producer boundary).
+    const structureCandles = consumedRows.map((c) => ({
+      time: c.openTimeSec,
+      open: c.open,
+      high: c.high,
+      low: c.low,
+      close: c.close,
+      isClosed: true,
+    }));
+    const rebuilt = detectSwings(
+      structureCandles,
+      input.closedCount,
+      input.structureParams,
+      false,
+      { skipMaxSwingsCap: true },
+    );
+    const rebuiltClass = new Map(
+      classifyConfirmedSwings(rebuilt, input.structureParams).map((c) => [c.swingId, c]),
+    );
+    const rebuiltById = new Map(rebuilt.map((s) => [s.id, s]));
+    if (rebuilt.length !== graph.swings.length) {
+      return { ok: false, reason: "CANONICAL_GRAPH_REBUILD_COUNT_MISMATCH" };
+    }
+    for (const g of graph.swings) {
+      const r = rebuiltById.get(g.swingId);
+      if (!r) {
+        return { ok: false, reason: `CANONICAL_GRAPH_REBUILD_SWING_MISSING:${g.swingId}` };
+      }
+      if (r.kind !== g.kind || r.index !== g.candleIndex || r.time !== g.openTimeSec) {
+        return { ok: false, reason: `CANONICAL_GRAPH_REBUILD_PIVOT_MISMATCH:${g.swingId}` };
+      }
+      if (Math.abs(r.price - g.price) > 1e-9) {
+        return { ok: false, reason: `CANONICAL_GRAPH_REBUILD_PRICE_MISMATCH:${g.swingId}` };
+      }
+      const rStatus =
+        r.status === "CONFIRMED"
+          ? "CONFIRMED"
+          : r.status === "PROVISIONAL"
+            ? "PROVISIONAL"
+            : "UNCONFIRMED";
+      if (rStatus !== g.status) {
+        return { ok: false, reason: `CANONICAL_GRAPH_REBUILD_STATUS_MISMATCH:${g.swingId}` };
+      }
+      if (rStatus === "CONFIRMED") {
+        if ((r.confirmedAtIndex ?? null) !== (g.confirmedAtIndex ?? null)) {
+          return { ok: false, reason: `CANONICAL_GRAPH_REBUILD_CONFIRM_INDEX:${g.swingId}` };
+        }
+        if ((r.confirmedAtTime ?? null) !== (g.confirmedAtOpenTimeSec ?? null)) {
+          return { ok: false, reason: `CANONICAL_GRAPH_REBUILD_CONFIRM_TIME:${g.swingId}` };
+        }
+      }
+      const cls = rebuiltClass.get(g.swingId);
+      const expectedLabel = cls?.label ?? null;
+      if ((g.classification ?? null) !== expectedLabel) {
+        return { ok: false, reason: `CANONICAL_GRAPH_REBUILD_CLASSIFICATION:${g.swingId}` };
+      }
+      if ((g.priorSwingId ?? null) !== (cls?.priorSwingId ?? null)) {
+        return { ok: false, reason: `CANONICAL_GRAPH_REBUILD_PRIOR:${g.swingId}` };
+      }
+    }
+    // Digest must still match producer encoding (catches silent field mutation + recomputed digest).
+    const expectedSemantic = computeSwingSemanticDigest(graph.swings);
+    if (!graph.semanticDigest || graph.semanticDigest !== expectedSemantic) {
+      return { ok: false, reason: "CANONICAL_GRAPH_SEMANTIC_DIGEST_MISMATCH" };
     }
   }
   return { ok: true, graph };

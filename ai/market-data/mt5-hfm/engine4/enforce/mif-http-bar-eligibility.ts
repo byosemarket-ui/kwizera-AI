@@ -125,13 +125,15 @@ export function evaluateMifHttpBarConfirmedEligibility(input: {
   // CLOSED / historical labels alone are not sufficient without comparable UTC closure.
   if (openUtc == null || closeUtc == null) return "unknown_provenance";
   if (closeUtc > input.nowUtcSec) return "future_unconfirmed";
-  if (input.requireRevisionAvailability === true || input.evidenceKind === "historical") {
+  const strictRevision =
+    input.requireRevisionAvailability === true || input.evidenceKind === "historical";
+  if (strictRevision) {
     const availableAt = parseAvailableAtUtcSec(bar);
     if (availableAt == null) {
-      // Strict PIT: unknown revision availability is not confirmed_closed.
-      // Live path (requireRevisionAvailability unset/false) may still confirm by close.
-      if (input.requireRevisionAvailability === true) return "revision_unavailable";
-    } else if (availableAt > input.nowUtcSec) {
+      // Historical / strict PIT: unknown revision availability is not confirmed_closed.
+      return "revision_unavailable";
+    }
+    if (availableAt > input.nowUtcSec) {
       return "revision_unavailable";
     }
   }

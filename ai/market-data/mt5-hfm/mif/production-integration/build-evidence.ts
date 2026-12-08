@@ -218,6 +218,26 @@ function appendStructureEventTimestampProvenance(
   }
 }
 
+function primaryAvailNote(
+  ms: MifMarketStructureAssessment,
+  refId: string,
+): string | null {
+  const swing =
+    (Array.isArray(ms.swings) ? ms.swings : []).find((s) => s.swingId === refId)
+    ?? (ms.canonicalSwingGraph?.swings ?? []).find((s) => s.swingId === refId)
+    ?? null;
+  if (!swing) return null;
+  const parts = [
+    swing.availabilityStatus != null
+      ? `availabilityStatus=${swing.availabilityStatus}`
+      : null,
+    swing.evidenceUsableTime != null
+      ? `evidenceUsableTime=${swing.evidenceUsableTime}`
+      : null,
+  ].filter(Boolean);
+  return parts.length ? parts.join(";") : null;
+}
+
 /**
  * MS-008 — additive primary-swing provenance for dedicated MARKET_STRUCTURE evidence.
  * Resolves primary by exact swingId; never substitutes another swing.
@@ -859,7 +879,14 @@ export function buildProductionEvidenceRefs(
               `temporalOrder=BEFORE_SWEEP`,
               `bias=${ms.bias}`,
               `price=${pref.price}`,
-            ].join("; ");
+              ms.canonicalSwingGraph?.graphIdentity
+                ? `canonicalGraphIdentity=${ms.canonicalSwingGraph.graphIdentity}`
+                : null,
+              ms.canonicalSwingGraph?.consumedSeriesContentIdentity
+                ? `consumedSeriesContentIdentity=${ms.canonicalSwingGraph.consumedSeriesContentIdentity}`
+                : null,
+              primaryAvailNote(ms, pref.refId),
+            ].filter(Boolean).join("; ");
             levels.push(lvl(
               pref.refId,
               pref.refType || "STRUCTURE_REF",

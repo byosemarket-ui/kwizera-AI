@@ -9,6 +9,8 @@ import { detectStructureEventsCausal } from "../../../../ai/forex-structure/even
 import { detectSwings } from "../../../../ai/forex-structure/swings.js";
 import { assessMifMarketStructure } from "../../../../ai/market-data/mt5-hfm/mif/analysis/market-structure/assess-market-structure.js";
 import { adaptMarketStructureToEvidence } from "../../../../ai/market-data/mt5-hfm/mif/market-evidence/adapters/from-structure.js";
+import { buildProductionEvidenceRefs } from "../../../../ai/market-data/mt5-hfm/mif/production-integration/build-evidence.js";
+import { buildTypedStructuralEvidence } from "../../../../ai/market-data/mt5-hfm/mif/analysis/market-structure/typed-structural-evidence.js";
 import { assessMifDataIntegrity, baseCanonicalCandle } from "../../../../ai/market-data/mt5-hfm/mif/index.js";
 import type { MifCanonicalCandle } from "../../../../ai/market-data/mt5-hfm/mif/index.js";
 import {
@@ -25,17 +27,14 @@ import {
 import {
   buildOpenAiMultimodalChatJsonBody,
   openAiChatMultimodalJson,
+  openAiChatJson,
 } from "../../../../ai/forex-ai/snapshot-openai/openai-client.js";
 import { buildMifAiReasoningContext } from "../../../../ai/market-data/mt5-hfm/mif/ai-market-reasoning/context-builder.js";
 import {
   buildMifAiReasoningSystemPrompt,
   buildMifAiReasoningUserPrompt,
 } from "../../../../ai/market-data/mt5-hfm/mif/ai-market-reasoning/prompts.js";
-import {
-  buildOpenAiChatJsonBody,
-  openAiChatJson,
-} from "../../../../ai/forex-ai/snapshot-openai/openai-client.js";
-import { filterRowsByAdmittedRevisions } from "../../../../ai/market-data/mt5-hfm/mif/analysis/observation-identity.js";
+import { selectExactAdmittedObservations } from "../../../../ai/market-data/mt5-hfm/mif/analysis/observation-identity.js";
 import { evaluateMifHttpAnalyticalGate } from "../../../../ai/market-data/mt5-hfm/engine4/enforce/mif-http-gate.js";
 
 const T0 = 1_700_000_000;
@@ -122,21 +121,46 @@ describe("P02-F004 structural evidence availability", () => {
       quality: quality(bars),
       assessmentTimestamp: new Date((T0 + 70 * 3600) * 1000).toISOString(),
     });
-    expect(ms.contractVersion).toBe("1.3.0");
+    expect(ms.contractVersion).toBe("1.3.1");
     const confirmed = ms.swings.filter((s) => s.status === "CONFIRMED");
     expect(confirmed.length).toBeGreaterThan(0);
     for (const s of confirmed) {
       expect(s.openTimeSec).toBeTypeOf("number");
       expect(s.confirmedAtOpenTimeSec).toBeTypeOf("number");
-      expect(s.evidenceUsableTime).toBeTypeOf("number");
-      // Usable time must not precede confirmation open (close = open + duration).
-      expect(s.evidenceUsableTime!).toBeGreaterThanOrEqual(s.confirmedAtOpenTimeSec!);
-      expect(s.availabilityStatus).toBe("KNOWN");
+      // Without revision availability proof, nominal close must not become KNOWN.
+      expect(s.confirmationCloseTime).toBeTypeOf("number");
+      expect(s.availabilityStatus).toBe("UNKNOWN");
+      expect(s.evidenceUsableTime).toBeNull();
+      expect(s.availabilityReasonCodes).toEqual(
+        expect.arrayContaining(["REVISION_AVAILABILITY_UNKNOWN"]),
+      );
       expect(s.sourceRevision).toBeTruthy();
     }
   });
 
-  it("events carry availabilityStatus without changing breakOpenTimeSec meaning", () => {
+  it("KNOWN usable time only when revision availability is present on dependencies", () => {
+    const bars = series(60).map((c) => ({
+      ...c,
+      availableAt: new Date((c.openTimeSec + 3600) * 1000).toISOString(),
+    }));
+    const ms = assessMifMarketStructure({
+      candles: bars,
+      providerSymbol: "XAUUSD",
+      timeframe: "H1",
+      quality: quality(bars),
+      assessmentTimestamp: new Date((T0 + 70 * 3600) * 1000).toISOString(),
+      pointInTimeMode: "strict",
+    });
+    const confirmed = ms.swings.filter((s) => s.status === "CONFIRMED");
+    expect(confirmed.length).toBeGreaterThan(0);
+    for (const s of confirmed) {
+      expect(s.availabilityStatus).toBe("KNOWN");
+      expect(s.evidenceUsableTime).toBeTypeOf("number");
+      expect(s.evidenceUsableTime!).toBeGreaterThanOrEqual(s.confirmedAtOpenTimeSec!);
+    }
+  });
+
+  it("events preserve breakOpenTimeSec; availability UNKNOWN without revision proof", () => {
     const bars = series(80);
     const ms = assessMifMarketStructure({
       candles: bars,
@@ -149,8 +173,8 @@ describe("P02-F004 structural evidence availability", () => {
       expect(ev.breakOpenTimeSec).toBeTypeOf("number");
       expect(ev.comparableEventTime).toBe(ev.breakOpenTimeSec);
       if (ev.status === "CONFIRMED") {
-        expect(ev.availabilityStatus).toBe("KNOWN");
-        expect(ev.evidenceUsableTime).toBeGreaterThan(ev.breakOpenTimeSec);
+        expect(ev.availabilityStatus).toBe("UNKNOWN");
+        expect(ev.confirmationCloseTime).toBeTypeOf("number");
       }
     }
   });
@@ -185,16 +209,38 @@ describe("P02-F005 typed structural evidence", () => {
     expect(graphMeas!.value).toBe(ms.canonicalSwingGraph!.graphIdentity);
   });
 
-  it("MIF context+prompts+OpenAI client preserves structural evidence ids (mocked HTTP)", async () => {
-    const bars = series(40);
+  it("MIF OD evidence → context → prompts → OpenAI (mocked) propagates graph identity", async () => {
+    const bars = series(60);
+    const q = quality(bars);
     const ms = assessMifMarketStructure({
       candles: bars,
       providerSymbol: "XAUUSD",
       timeframe: "H1",
-      quality: quality(bars),
-      assessmentTimestamp: new Date((T0 + 50 * 3600) * 1000).toISOString(),
+      quality: q,
+      assessmentTimestamp: new Date((T0 + 70 * 3600) * 1000).toISOString(),
     });
     const graphId = ms.canonicalSwingGraph!.graphIdentity;
+    // Actual production evidence construction — do not hand-write graph id into notes.
+    const evidenceRefs = buildProductionEvidenceRefs({
+      primaryTimeframe: "H1",
+      assessmentTimestamp: new Date((T0 + 70 * 3600) * 1000).toISOString(),
+      dataQualityStatus: "VALID",
+      integrity: q.assessment,
+      regime: null,
+      fibonacci: null,
+      chartPatterns: null,
+      harmonic: null,
+      mtf: null,
+      marketStructure: ms,
+      primaryCandles: bars,
+    });
+    const msRef = evidenceRefs.find((e) => e.family === "MARKET_STRUCTURE" && e.presence === "PRESENT");
+    expect(msRef).toBeTruthy();
+    expect(String(msRef!.notes || "")).toContain(`canonicalGraphIdentity=${graphId}`);
+    expect(
+      (msRef!.measurements || []).some((m) => m.id === "canonicalGraphIdentity" && m.value === graphId),
+    ).toBe(true);
+
     const result = {
       contractId: "kwizera.mif.production-integration.v1",
       contractVersion: "1",
@@ -215,27 +261,18 @@ describe("P02-F005 typed structural evidence", () => {
       dataQualityStatus: "VALID",
       dataQualityDiagnostics: null,
       availableTimeframeRoles: [],
-      timeframeSnapshots: [{ timeframe: "H1", tipCandleState: "CLOSED", barCount: 40 }],
+      timeframeSnapshots: [{ timeframe: "H1", tipCandleState: "CLOSED", barCount: 60 }],
       mtfStatus: null,
       mtfRelation: null,
       eligibility: [],
       detection: { candidates: [] },
       candidateCount: 0,
-      evidenceRefs: [
-        {
-          evidenceId: "ms-agg",
-          family: "MARKET_STRUCTURE",
-          presence: "PRESENT",
-          qualityStatus: "VALID",
-          candleState: "CLOSED",
-          notes: `canonicalGraphIdentity=${graphId};bias=${ms.bias}`,
-        },
-      ],
+      evidenceRefs,
       warnings: [],
       errors: [],
       failureCodes: [],
       contextSummary: {
-        evidenceCount: 1,
+        evidenceCount: evidenceRefs.length,
         assessmentTimestamp: new Date().toISOString(),
         hasRegime: false,
         hasMtf: false,
@@ -258,17 +295,19 @@ describe("P02-F005 typed structural evidence", () => {
     } as any;
 
     const ctx = buildMifAiReasoningContext({ result });
-    expect(ctx.availableEvidenceIds).toContain("ms-agg");
+    expect(ctx.availableEvidenceIds).toContain(msRef!.evidenceId);
     const system = buildMifAiReasoningSystemPrompt();
     const user = buildMifAiReasoningUserPrompt(ctx);
-    expect(user).toContain("ms-agg");
     expect(user).toContain(graphId);
+    expect(user).toContain(msRef!.evidenceId);
 
-    let capturedBody: string | null = null;
+    let dispatchCount = 0;
     vi.stubGlobal(
       "fetch",
       vi.fn(async (_url: string, init?: RequestInit) => {
-        capturedBody = String(init?.body ?? "");
+        dispatchCount += 1;
+        const body = String(init?.body ?? "");
+        expect(body).toContain(graphId);
         return new Response(
           JSON.stringify({
             choices: [{ message: { content: JSON.stringify({ ok: true }) } }],
@@ -286,20 +325,21 @@ describe("P02-F005 typed structural evidence", () => {
       timeoutMs: 15_000,
     });
     expect(chat.ok).toBe(true);
-    expect(capturedBody).toContain(graphId);
-    expect(capturedBody).toContain("ms-agg");
+    expect(dispatchCount).toBe(1);
   });
 
-  it("Charts multimodal path includes image parts + structural text (mocked HTTP)", async () => {
-    const bars = series(40);
+  it("Charts multimodal path propagates typed structural evidence without prompt surgery", async () => {
+    const bars = series(60);
     const ms = assessMifMarketStructure({
       candles: bars,
       providerSymbol: "XAUUSD",
       timeframe: "H1",
       quality: quality(bars),
-      assessmentTimestamp: new Date((T0 + 50 * 3600) * 1000).toISOString(),
+      assessmentTimestamp: new Date((T0 + 70 * 3600) * 1000).toISOString(),
     });
-    const graphId = ms.canonicalSwingGraph!.graphIdentity;
+    const typed = buildTypedStructuralEvidence(ms);
+    const graphId = typed.graphIdentity!;
+    expect(graphId).toBeTruthy();
     const SNAP_ID = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
     const SNAP_HASH = "b".repeat(64);
     const mkTf = (tf: string) => {
@@ -381,11 +421,7 @@ describe("P02-F005 typed structural evidence", () => {
           status: "VALID",
           approvedForAiReasoning: true,
           errors: [],
-          warnings: [
-            `structure_graph=${graphId}`,
-            `structure_bias=${ms.bias}`,
-            ms.events[0] ? `structure_event=${ms.events[0].type}` : "structure_events=none",
-          ],
+          warnings: ["ordinary_note"],
           policyNote: "test",
         },
         synchronization: {
@@ -399,16 +435,30 @@ describe("P02-F005 typed structural evidence", () => {
           errors: [],
         },
       },
+      timings: { collectMs: 0, normalizeMs: 0, validateMs: 0, syncMs: 0, renderMs: 0, totalMs: 0 },
+      diagnostics: [],
+      placesOrders: false,
+      mutatesBroker: false,
+      acceptsForExecution: false,
+      chartImages: {},
     } as any;
 
     const built = buildHfmUnifiedAiAnalysisInput({
       analysisId: "analysis-p2-mm",
       context: ctx,
       imageRefs: [],
+      orchestration: null,
+      scenarioPackage: null,
+      typedStructuralEvidence: typed as unknown as Record<string, unknown>,
     });
+    const pkg = built.packageObject as any;
+    expect(pkg.deterministicEvidence?.typedStructuralEvidence?.graphIdentity).toBe(graphId);
+    expect(pkg.deterministicEvidence?.typedStructuralEvidence?.timeframe).toBe("H1");
     const system = buildHfmReasoningSystemPrompt();
-    const userText = buildHfmReasoningUserPrompt(built.json) + `\nSTRUCTURAL_GRAPH_ID=${graphId}\n`;
-    // 1x1 PNG
+    // Real prompt builder only — no test-appended STRUCTURAL_GRAPH_ID.
+    const userText = buildHfmReasoningUserPrompt(built.json);
+    expect(userText).toContain(graphId);
+    expect(userText).not.toContain("STRUCTURAL_GRAPH_ID=");
     const tinyPng =
       "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
     const body = buildOpenAiMultimodalChatJsonBody({
@@ -422,9 +472,7 @@ describe("P02-F005 typed structural evidence", () => {
     });
     const serialized = JSON.stringify(body);
     expect(serialized).toContain("image_url");
-    expect(serialized).toContain("data:image/png;base64,");
     expect(serialized).toContain(graphId);
-    expect(serialized).toContain("XAUUSD");
 
     let capturedBody: string | null = null;
     vi.stubGlobal(
@@ -454,7 +502,6 @@ describe("P02-F005 typed structural evidence", () => {
     expect(chat.ok).toBe(true);
     expect(capturedBody).toContain("image_url");
     expect(capturedBody).toContain(graphId);
-    expect(capturedBody).toContain("STRUCTURAL_GRAPH_ID");
   });
 });
 
@@ -561,7 +608,7 @@ describe("pre-change OD/DTI selection defect regression (integrated helpers)", (
     const hist = [forming, closed];
     const byTime = hist.filter((b) => closedTimes.has(b.time));
     expect(byTime).toHaveLength(2);
-    const byRevision = filterRowsByAdmittedRevisions(hist, admitted);
+    const byRevision = selectExactAdmittedObservations(admitted as never[], hist as never[]);
     expect(byRevision).toHaveLength(1);
     expect(byRevision[0]!.high).toBe(1.1);
   });

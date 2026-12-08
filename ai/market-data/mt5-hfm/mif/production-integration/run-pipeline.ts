@@ -1580,17 +1580,17 @@ export async function runMifHfmOpportunityPipelineLive(
     return deniedResult;
   }
   if (policyGate.outcome.enforcementActive) {
-    const { filterRowsByAdmittedRevisions } = await import(
+    const { selectExactAdmittedObservations } = await import(
       "../analysis/observation-identity.js"
     );
     for (let i = 0; i < series.length; i += 1) {
       const row = series[i]!;
       const admitted =
         policyGate.closedSeries.find((s) => s.timeframe === row.timeframe)?.bars ?? [];
-      // P02-F001: exact revision membership (time+OHLC+state), not timestamp-only reselect.
+      // P02-F001: exact admitted observations (1:1), not timestamp-only or Set-only reselect.
       series[i] = {
         ...row,
-        bars: filterRowsByAdmittedRevisions(row.bars as never[], admitted as never[]),
+        bars: selectExactAdmittedObservations(admitted as never[], row.bars as never[]),
       };
     }
   }
