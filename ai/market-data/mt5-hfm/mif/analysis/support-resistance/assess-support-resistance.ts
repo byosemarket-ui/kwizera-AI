@@ -152,17 +152,34 @@ export function assessMifSupportResistance(
 
   if (suppliedGraph || requireGraph) {
     // P02-F001/F003: validate against the same adapted closed series the graph was built from.
-    const consumedClosed = adapted.structureCandles.slice(0, adapted.closedCount).map((c) => ({
-      time: c.time,
-      openTimeSec: c.time,
-      open: c.open,
-      high: c.high,
-      low: c.low,
-      close: c.close,
-      isClosed: true,
-      closed: true,
-      candleState: "CLOSED" as const,
-    }));
+    // Preserve revision availability / timebase lineage from the exact caller candles.
+    const byOpen = new Map(input.candles.map((c) => [c.openTimeSec, c]));
+    const consumedClosed = adapted.structureCandles.slice(0, adapted.closedCount).map((c) => {
+      const src = byOpen.get(c.time);
+      return {
+        time: c.time,
+        openTimeSec: c.time,
+        open: c.open,
+        high: c.high,
+        low: c.low,
+        close: c.close,
+        closeTimeSec: src?.closeTimeSec,
+        isClosed: true,
+        closed: true,
+        candleState: "CLOSED" as const,
+        availableAt: src?.availableAt ?? null,
+        availableAtUtcSec: (src as { availableAtUtcSec?: number | null } | undefined)?.availableAtUtcSec ?? null,
+        timebase: src?.timebase ?? null,
+        timestampNormalizationStatus:
+          (src as { timestampNormalizationStatus?: string | null } | undefined)?.timestampNormalizationStatus
+          ?? null,
+        brokerUtcOffsetSec:
+          (src as { brokerUtcOffsetSec?: number | null } | undefined)?.brokerUtcOffsetSec ?? null,
+        openTimeUtc: (src as { openTimeUtc?: number | null } | undefined)?.openTimeUtc ?? null,
+        providerSymbol: src?.providerSymbol ?? providerSymbol,
+        timeframe: src?.timeframe ?? timeframe,
+      };
+    });
     const validated = validateCanonicalSwingGraphForConsumer({
       graph: suppliedGraph,
       providerSymbol,

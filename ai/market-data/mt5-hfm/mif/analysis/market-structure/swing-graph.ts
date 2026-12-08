@@ -18,6 +18,7 @@ import {
   verifySwingSemanticsAgainstConsumedCandles,
 } from "../observation-identity.js";
 import { MIF_MARKET_STRUCTURE_CAUSAL_RULE_ID } from "./contracts.js";
+import { resolveSwingEvidenceAvailability } from "./evidence-availability.js";
 import {
   MIF_MARKET_STRUCTURE_SWING_GRAPH_CONTRACT_ID,
   MIF_MARKET_STRUCTURE_SWING_GRAPH_CONTRACT_VERSION,
@@ -378,9 +379,19 @@ export function validateCanonicalSwingGraphForConsumer(input: {
         high: c.high,
         low: c.low,
         close: c.close,
+        closeTimeSec: (c as { closeTimeSec?: number }).closeTimeSec,
         candleState: (c as { candleState?: string }).candleState,
         isClosed: (c as { isClosed?: boolean }).isClosed,
         closed: (c as { closed?: boolean }).closed,
+        availableAt: (c as { availableAt?: unknown }).availableAt,
+        availableAtUtcSec: (c as { availableAtUtcSec?: unknown }).availableAtUtcSec,
+        timebase: (c as { timebase?: string | null }).timebase,
+        timestampNormalizationStatus:
+          (c as { timestampNormalizationStatus?: string | null }).timestampNormalizationStatus,
+        brokerUtcOffsetSec: (c as { brokerUtcOffsetSec?: number | null }).brokerUtcOffsetSec,
+        openTimeUtc: (c as { openTimeUtc?: number | null }).openTimeUtc,
+        providerSymbol: (c as { providerSymbol?: string | null }).providerSymbol,
+        timeframe: (c as { timeframe?: string | null }).timeframe,
       }))
       .filter((c) => c.isClosed === true || c.closed === true || String(c.candleState || "").toUpperCase() === "CLOSED")
       .slice(0, Math.max(0, input.closedCount));
@@ -423,6 +434,7 @@ export function validateCanonicalSwingGraphForConsumer(input: {
     if (rebuilt.length !== graph.swings.length) {
       return { ok: false, reason: "CANONICAL_GRAPH_REBUILD_COUNT_MISMATCH" };
     }
+    const structureOpenTimes = consumedRows.map((c) => c.openTimeSec);
     for (const g of graph.swings) {
       const r = rebuiltById.get(g.swingId);
       if (!r) {
@@ -458,6 +470,32 @@ export function validateCanonicalSwingGraphForConsumer(input: {
       }
       if ((g.priorSwingId ?? null) !== (cls?.priorSwingId ?? null)) {
         return { ok: false, reason: `CANONICAL_GRAPH_REBUILD_PRIOR:${g.swingId}` };
+      }
+      // Independent availability / lineage against trusted candles — recomputed
+      // digest alone must not authorize forged KNOWN availability or revisions.
+      const expectedAvail = resolveSwingEvidenceAvailability({
+        status: rStatus,
+        pivotIndex: r.index,
+        pivotOpenTimeSec: r.time,
+        confirmedAtIndex: typeof r.confirmedAtIndex === "number" ? r.confirmedAtIndex : null,
+        confirmedAtOpenTimeSec: typeof r.confirmedAtTime === "number" ? r.confirmedAtTime : null,
+        swingLeft: input.structureParams.swingLeft,
+        swingRight: input.structureParams.swingRight,
+        timeframe,
+        candlesByIndex: consumedRows as unknown as MifCanonicalCandle[],
+        structureOpenTimes,
+      });
+      if ((g.availabilityStatus ?? "UNKNOWN") !== expectedAvail.availabilityStatus) {
+        return { ok: false, reason: `CANONICAL_GRAPH_AVAILABILITY_MISMATCH:${g.swingId}` };
+      }
+      if ((g.evidenceUsableTime ?? null) !== expectedAvail.evidenceUsableTime) {
+        return { ok: false, reason: `CANONICAL_GRAPH_USABLE_TIME_MISMATCH:${g.swingId}` };
+      }
+      if ((g.sourceRevision ?? null) !== expectedAvail.sourceRevision) {
+        return { ok: false, reason: `CANONICAL_GRAPH_SOURCE_REVISION_MISMATCH:${g.swingId}` };
+      }
+      if ((g.confirmationCloseTime ?? null) !== expectedAvail.confirmationCloseTime) {
+        return { ok: false, reason: `CANONICAL_GRAPH_CONFIRM_CLOSE_MISMATCH:${g.swingId}` };
       }
     }
     // Digest must still match producer encoding (catches silent field mutation + recomputed digest).

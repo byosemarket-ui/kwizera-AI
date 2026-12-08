@@ -288,6 +288,83 @@ describe("P02-F003 canonical graph semantic integrity", () => {
     expect(String(ms.diagnosticsSummary || "")).toMatch(/AS_OF_REQUIRED/i);
   });
 
+  it("strict mode blocks omitted assessmentTimestamp (no wall-clock default)", () => {
+    const bars = series(20).map((c) => ({
+      ...c,
+      availableAt: new Date((c.openTimeSec + 3600) * 1000).toISOString(),
+    }));
+    const ms = assessMifMarketStructure({
+      candles: bars,
+      providerSymbol: "XAUUSD",
+      timeframe: "H1",
+      quality: quality(bars),
+      pointInTimeMode: "strict",
+    });
+    expect(ms.status).toBe("BLOCKED");
+    expect(String(ms.diagnosticsSummary || "")).toMatch(/AS_OF_REQUIRED/i);
+  });
+
+  it("strict mode withholds rows lacking revision availability proof", () => {
+    const bars = series(40); // availableAt null
+    const ms = assessMifMarketStructure({
+      candles: bars,
+      providerSymbol: "XAUUSD",
+      timeframe: "H1",
+      quality: quality(bars),
+      assessmentTimestamp: new Date((T0 + 50 * 3600) * 1000).toISOString(),
+      pointInTimeMode: "strict",
+    });
+    expect(ms.status).toBe("BLOCKED");
+    expect(String(ms.diagnosticsSummary || "")).toMatch(/AS_OF_NO_ELIGIBLE/i);
+  });
+
+  it("forged availabilityStatus with recomputed digest is rejected by S/R and Liquidity", () => {
+    const bars = series(60);
+    const q = quality(bars);
+    const ms = assessMifMarketStructure({
+      candles: bars,
+      providerSymbol: "XAUUSD",
+      timeframe: "H1",
+      quality: q,
+      assessmentTimestamp: new Date((T0 + 70 * 3600) * 1000).toISOString(),
+    });
+    expect(ms.canonicalSwingGraph).toBeTruthy();
+    const forged = {
+      ...ms.canonicalSwingGraph!,
+      swings: ms.canonicalSwingGraph!.swings.map((s) => ({
+        ...s,
+        availabilityStatus: "KNOWN" as const,
+        evidenceUsableTime: (s.confirmedAtOpenTimeSec ?? s.openTimeSec) + 3600,
+      })),
+    };
+    (forged as any).semanticDigest = computeSwingSemanticDigest(forged.swings);
+
+    const sr = assessMifSupportResistance({
+      candles: bars,
+      providerSymbol: "XAUUSD",
+      timeframe: "H1",
+      quality: q,
+      marketStructure: { ...ms, canonicalSwingGraph: forged },
+      requireCanonicalGraph: true,
+      assessmentTimestamp: new Date((T0 + 70 * 3600) * 1000).toISOString(),
+    });
+    expect(sr.status).toBe("BLOCKED");
+    expect(String(sr.diagnosticsSummary || "")).toMatch(
+      /AVAILABILITY|USABLE_TIME|SOURCE_REVISION|SEMANTIC|REBUILD/i,
+    );
+
+    const liq = assessMifLiquidityReference({
+      candles: bars,
+      providerSymbol: "XAUUSD",
+      timeframe: "H1",
+      quality: q,
+      marketStructure: { ...ms, canonicalSwingGraph: forged },
+      requireCanonicalGraph: true,
+      assessmentTimestamp: new Date((T0 + 70 * 3600) * 1000).toISOString(),
+    });
+    expect(liq.status).toBe("BLOCKED");
+  });
+
   it("strict S/R and Liquidity withhold modified swing prices with recomputed digests", () => {
     const bars = series(60);
     const q = quality(bars);
@@ -299,7 +376,7 @@ describe("P02-F003 canonical graph semantic integrity", () => {
       assessmentTimestamp: new Date((T0 + 70 * 3600) * 1000).toISOString(),
     });
     expect(ms.canonicalSwingGraph).toBeTruthy();
-    expect(ms.canonicalSwingGraph!.contractVersion).toBe("1.3.0");
+    expect(ms.canonicalSwingGraph!.contractVersion).toBe("1.3.1");
     expect(ms.canonicalSwingGraph!.semanticDigest).toBeTruthy();
 
     const tampered = {

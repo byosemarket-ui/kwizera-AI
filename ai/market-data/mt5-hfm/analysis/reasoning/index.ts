@@ -8,6 +8,7 @@ export * from "./price-precision.js";
 export * from "./prompts.js";
 export * from "./evidence.js";
 export * from "./unified-input.js";
+export * from "./structural-evidence-from-snapshot.js";
 export * from "./grounding.js";
 export * from "./validate-response.js";
 export * from "./context-gate.js";

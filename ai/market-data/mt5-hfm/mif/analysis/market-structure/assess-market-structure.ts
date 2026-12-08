@@ -25,12 +25,10 @@ import { detectSwings } from "../../../../../forex-structure/swings.js";
 import type { StructureRuleParams } from "../../../../../forex-structure/types.js";
 import {
   deriveCloseTimeSec,
-  resolveTimeframeDurationSec,
   type MifCanonicalCandle,
 } from "../../canonical/candle.js";
 import type { MifCanonicalInstrument } from "../../canonical/instrument.js";
 import { MIF_PROVIDER_ID } from "../../canonical/types.js";
-import { computeObservationRevisionKey } from "../observation-identity.js";
 import type { MifStep1DataIntegrityAssessment } from "../../quality/types.js";
 import { stableSerialize } from "../../quality/stable-identity.js";
 import { mifCandlesToStructureCandles } from "../adapter/mif-to-structure-candle.js";
@@ -51,6 +49,11 @@ import {
   MIF_MARKET_STRUCTURE_POLICY_ID,
   MIF_MARKET_STRUCTURE_POLICY_VERSION,
 } from "./contracts.js";
+import {
+  parseRevisionAvailableAtSec,
+  resolveEventEvidenceAvailability,
+  resolveSwingEvidenceAvailability,
+} from "./evidence-availability.js";
 import { buildCanonicalSwingGraph } from "./swing-graph.js";
 import type {
   MifMarketStructureAssessment,
@@ -74,9 +77,10 @@ export interface AssessMifMarketStructureInput {
   assessmentTimestamp?: string;
   assessmentId?: string;
   /**
-   * P02-F002 — strict requires valid as-of + comparable close authority.
-   * retrospective may retain estimated timing with explicit UNKNOWN availability.
-   * live (default) withholds future rows and rows without close authority.
+   * P02-F002 — strict requires an explicit valid as-of + revision availability
+   * proof for each consumed observation. retrospective may retain estimated
+   * timing with explicit UNKNOWN availability. live (default) withholds future
+   * rows and rows without comparable close authority.
    */
   pointInTimeMode?: MifStructurePointInTimeMode;
 }
@@ -106,7 +110,14 @@ export function assessMifMarketStructure(
 ): MifMarketStructureAssessment {
   const providerSymbol = String(input.providerSymbol || "").trim().toUpperCase();
   const timeframe = String(input.timeframe || "").trim().toUpperCase();
-  const assessmentTimestamp = input.assessmentTimestamp ?? new Date().toISOString();
+  const pitMode: MifStructurePointInTimeMode = input.pointInTimeMode ?? "live";
+  // Strict never defaults a missing as-of to wall-clock now.
+  const assessmentTimestamp =
+    typeof input.assessmentTimestamp === "string" && input.assessmentTimestamp.trim()
+      ? input.assessmentTimestamp.trim()
+      : pitMode === "strict"
+        ? ""
+        : new Date().toISOString();
   const params = mergeStructureParams(input.structureParams ?? DEFAULT_STRUCTURE_PARAMS);
   const instrument = input.instrument ?? null;
 
@@ -182,8 +193,8 @@ export function assessMifMarketStructure(
   }
 
   // P02-F002: CLOSED label alone is insufficient. Bind comparable close + as-of.
-  const pitMode: MifStructurePointInTimeMode = input.pointInTimeMode ?? "live";
   const asOfSec = (() => {
+    if (!assessmentTimestamp) return null;
     const ms = Date.parse(assessmentTimestamp);
     return Number.isFinite(ms) ? Math.floor(ms / 1000) : null;
   })();
@@ -202,20 +213,12 @@ export function assessMifMarketStructure(
       if (asOfSec != null && typeof c.openTimeSec === "number" && c.openTimeSec > asOfSec) {
         return false;
       }
-      // Strict: also withhold revisions available after as-of when known.
+      // Strict: every consumed revision must carry trustworthy availability evidence
+      // and that availability must not be after as-of.
       if (pitMode === "strict" && asOfSec != null) {
-        const availableRaw = (c as { availableAt?: unknown }).availableAt;
-        let availableAt: number | null = null;
-        if (typeof availableRaw === "number" && Number.isFinite(availableRaw)) {
-          availableAt =
-            availableRaw > 1_000_000_000_000
-              ? Math.floor(availableRaw / 1000)
-              : Math.trunc(availableRaw);
-        } else if (typeof availableRaw === "string" && availableRaw.trim()) {
-          const ms = Date.parse(availableRaw);
-          if (Number.isFinite(ms)) availableAt = Math.floor(ms / 1000);
-        }
-        if (availableAt != null && availableAt > asOfSec) return false;
+        const availableAt = parseRevisionAvailableAtSec(c);
+        if (availableAt == null) return false;
+        if (availableAt > asOfSec) return false;
       }
       return true;
     }
@@ -263,6 +266,14 @@ export function assessMifMarketStructure(
     false,
   );
 
+  // Index-aligned candle lookup for exact admitted revision mapping.
+  const candlesByStructureIndex: Array<MifCanonicalCandle | null> =
+    adapted.structureCandles.map((sc) => {
+      const hit = asOfBoundCandles.find((c) => c.openTimeSec === sc.time) ?? null;
+      return hit;
+    });
+  const structureOpenTimes = adapted.structureCandles.map((c) => c.time);
+
   const mapSwingRef = (s: (typeof swingsInternal)[number]): MifStructureSwingRef => {
     const cls = classById.get(s.id);
     const status =
@@ -283,87 +294,19 @@ export function assessMifMarketStructure(
       classification != null && Array.isArray(cls?.evidence)
         ? [...cls!.evidence]
         : null;
-    // P02-F004: separate estimated confirmation close from known revision availability.
-    const stepSec = resolveTimeframeDurationSec(timeframe);
-    const confirmationCloseTime =
-      status === "CONFIRMED" && confirmedAtOpenTimeSec != null && stepSec != null
-        ? confirmedAtOpenTimeSec + stepSec
-        : null;
-    const pivotCandle = asOfBoundCandles.find((c) => c.openTimeSec === s.time) ?? null;
-    const confirmCandle =
-      status === "CONFIRMED" && confirmedAtOpenTimeSec != null
-        ? asOfBoundCandles.find((c) => c.openTimeSec === confirmedAtOpenTimeSec) ?? null
-        : null;
-    const parseAvail = (c: MifCanonicalCandle | null): number | null => {
-      if (!c) return null;
-      const raw = (c as { availableAt?: unknown }).availableAt;
-      if (typeof raw === "number" && Number.isFinite(raw)) {
-        return raw > 1_000_000_000_000 ? Math.floor(raw / 1000) : Math.trunc(raw);
-      }
-      if (typeof raw === "string" && raw.trim()) {
-        const ms = Date.parse(raw);
-        return Number.isFinite(ms) ? Math.floor(ms / 1000) : null;
-      }
-      return null;
-    };
-    const pivotAvail = parseAvail(pivotCandle);
-    const confirmAvail = parseAvail(confirmCandle);
-    // Right-window dependency closes (fractal right side) when indices known.
-    const rightDeps: number[] = [];
-    if (status === "CONFIRMED" && typeof confirmedAtIndex === "number") {
-      for (let i = s.index; i <= confirmedAtIndex; i += 1) {
-        const dep = asOfBoundCandles.find((c) => c.openTimeSec === adapted.structureCandles[i]?.time);
-        const depClose =
-          dep && typeof dep.closeTimeSec === "number"
-            ? dep.closeTimeSec
-            : dep
-              ? deriveCloseTimeSec(dep.openTimeSec, timeframe)
-              : null;
-        if (depClose != null) rightDeps.push(depClose);
-        const depAvail = parseAvail(dep ?? null);
-        if (depAvail != null) rightDeps.push(depAvail);
-      }
-    }
-    const knownAvailTimes = [pivotAvail, confirmAvail].filter(
-      (n): n is number => typeof n === "number",
-    );
-    const hasAllRevisionAvailability =
-      status === "CONFIRMED"
-      && pivotAvail != null
-      && (confirmCandle == null || confirmAvail != null);
-    const estimatedCloseTimes = [
-      confirmationCloseTime,
-      ...rightDeps.filter((n) => Number.isFinite(n)),
-    ].filter((n): n is number => typeof n === "number");
-    const evidenceUsableTime =
-      status === "CONFIRMED" && hasAllRevisionAvailability && estimatedCloseTimes.length
-        ? Math.max(...estimatedCloseTimes, ...knownAvailTimes)
-        : null;
-    const availableTime =
-      knownAvailTimes.length > 0 ? Math.max(...knownAvailTimes) : null;
-    const sourceRevision = pivotCandle
-      ? computeObservationRevisionKey({
-          time: pivotCandle.openTimeSec,
-          open: pivotCandle.open,
-          high: pivotCandle.high,
-          low: pivotCandle.low,
-          close: pivotCandle.close,
-          candleState: pivotCandle.candleState,
-          availableAt: (pivotCandle as { availableAt?: string | number | null }).availableAt,
-          timebase: pivotCandle.timebase,
-        })
-      : null;
-    const availabilityReasonCodes: string[] = [];
-    if (confirmationCloseTime != null) {
-      availabilityReasonCodes.push("CONFIRMATION_CLOSE_ESTIMATED_NOMINAL");
-    }
-    if (!hasAllRevisionAvailability) {
-      availabilityReasonCodes.push("REVISION_AVAILABILITY_UNKNOWN");
-    }
-    if (stepSec == null) availabilityReasonCodes.push("TIMEFRAME_DURATION_UNSUPPORTED");
-    if (evidenceUsableTime != null) {
-      availabilityReasonCodes.push("USABLE_TIME_FROM_DEPENDENCY_MAX");
-    }
+    // P02-F004: full left+right pivot-window deps; KNOWN only with revision proof.
+    const avail = resolveSwingEvidenceAvailability({
+      status,
+      pivotIndex: s.index,
+      pivotOpenTimeSec: s.time,
+      confirmedAtIndex,
+      confirmedAtOpenTimeSec,
+      swingLeft: params.swingLeft,
+      swingRight: params.swingRight,
+      timeframe,
+      candlesByIndex: candlesByStructureIndex,
+      structureOpenTimes,
+    });
     return {
       swingId: s.id,
       kind: s.kind,
@@ -380,19 +323,13 @@ export function assessMifMarketStructure(
       classificationEvidence,
       priorPrice,
       comparableEventTime: s.time,
-      confirmationCloseTime,
-      availableTime,
-      evidenceUsableTime,
-      timebaseAuthority:
-        hasAllRevisionAvailability && stepSec != null
-          ? "REVISION_AND_NOMINAL_CLOSE"
-          : stepSec != null
-            ? "SERIES_NOMINAL_DURATION_ESTIMATE_ONLY"
-            : "UNKNOWN",
-      sourceRevision,
-      // Nominal close alone must never become KNOWN availability.
-      availabilityStatus: evidenceUsableTime != null ? "KNOWN" : "UNKNOWN",
-      availabilityReasonCodes,
+      confirmationCloseTime: avail.confirmationCloseTime,
+      availableTime: avail.availableTime,
+      evidenceUsableTime: avail.evidenceUsableTime,
+      timebaseAuthority: avail.timebaseAuthority,
+      sourceRevision: avail.sourceRevision,
+      availabilityStatus: avail.availabilityStatus,
+      availabilityReasonCodes: avail.availabilityReasonCodes,
     };
   };
 
@@ -430,48 +367,27 @@ export function assessMifMarketStructure(
     swingsFull,
   });
 
-  const eventStepSec = resolveTimeframeDurationSec(timeframe);
   const events: MifStructureEventRef[] = causal.events.map((e) => {
-    const confirmationCloseTime =
-      e.status === "CONFIRMED" && eventStepSec != null
-        ? e.breakCandleTime + eventStepSec
-        : null;
     const breakCandle =
       asOfBoundCandles.find((c) => c.openTimeSec === e.breakCandleTime) ?? null;
+    const levelSwingId = e.levelSwingId ?? null;
     const levelSwing =
-      swingsFull.find((s) => s.swingId === (e.levelSwingId ?? ""))
-      ?? null;
-    const parseAvail = (c: MifCanonicalCandle | null): number | null => {
-      if (!c) return null;
-      const raw = (c as { availableAt?: unknown }).availableAt;
-      if (typeof raw === "number" && Number.isFinite(raw)) {
-        return raw > 1_000_000_000_000 ? Math.floor(raw / 1000) : Math.trunc(raw);
-      }
-      if (typeof raw === "string" && raw.trim()) {
-        const ms = Date.parse(raw);
-        return Number.isFinite(ms) ? Math.floor(ms / 1000) : null;
-      }
-      return null;
-    };
-    const breakAvail = parseAvail(breakCandle);
-    const levelUsable =
-      levelSwing && typeof levelSwing.evidenceUsableTime === "number"
-        ? levelSwing.evidenceUsableTime
+      levelSwingId
+        ? swingsFull.find((s) => s.swingId === levelSwingId) ?? null
         : null;
-    const levelKnown = levelSwing?.availabilityStatus === "KNOWN";
-    const hasRevisionProof = breakAvail != null && (levelSwing == null || levelKnown);
-    const evidenceUsableTime =
-      e.status === "CONFIRMED" && hasRevisionProof
-        ? Math.max(
-            ...[confirmationCloseTime, breakAvail, levelUsable].filter(
-              (n): n is number => typeof n === "number",
-            ),
-          )
+    const priorTrendSwing =
+      levelSwing?.priorSwingId
+        ? swingsFull.find((s) => s.swingId === levelSwing.priorSwingId) ?? null
         : null;
-    const reasons: string[] = [];
-    if (confirmationCloseTime != null) reasons.push("BREAK_CLOSE_ESTIMATED_NOMINAL");
-    if (!hasRevisionProof) reasons.push("REVISION_OR_REFERENCE_AVAILABILITY_UNKNOWN");
-    if (evidenceUsableTime != null) reasons.push("USABLE_TIME_FROM_DEPENDENCY_MAX");
+    const avail = resolveEventEvidenceAvailability({
+      status: e.status === "CONFIRMED" ? "CONFIRMED" : "CANDIDATE",
+      breakOpenTimeSec: e.breakCandleTime,
+      timeframe,
+      breakCandle,
+      levelSwing,
+      priorTrendSwing,
+      levelSwingId,
+    });
     return {
       eventId: e.id,
       eventKey: e.eventKey,
@@ -479,7 +395,7 @@ export function assessMifMarketStructure(
       direction: e.direction === "BEARISH" ? "BEARISH" : "BULLISH",
       status: e.status === "CONFIRMED" ? "CONFIRMED" : "CANDIDATE",
       priceLevel: e.level,
-      priorLevelSwingId: e.levelSwingId ?? null,
+      priorLevelSwingId: levelSwingId,
       breakOpenTimeSec: e.breakCandleTime,
       breakCandleIndex: e.breakCandleIndex,
       trendStateAtEvent: e.trendStateAtEvent ?? null,
@@ -489,22 +405,23 @@ export function assessMifMarketStructure(
         typeof e.levelSwingConfirmedAtIndex === "number" ? e.levelSwingConfirmedAtIndex : null,
       causalRuleId: e.causalRuleId ?? MIF_MARKET_STRUCTURE_CAUSAL_RULE_ID,
       comparableEventTime: e.breakCandleTime,
-      confirmationCloseTime,
-      availableTime: breakAvail,
-      evidenceUsableTime,
-      timebaseAuthority: hasRevisionProof
-        ? "REVISION_AND_NOMINAL_CLOSE"
-        : eventStepSec != null
-          ? "SERIES_NOMINAL_DURATION_ESTIMATE_ONLY"
-          : "UNKNOWN",
+      confirmationCloseTime: avail.confirmationCloseTime,
+      availableTime: avail.availableTime,
+      evidenceUsableTime: avail.evidenceUsableTime,
+      timebaseAuthority: avail.timebaseAuthority,
       sourceRevision: null,
-      availabilityStatus: evidenceUsableTime != null ? "KNOWN" : "UNKNOWN",
-      availabilityReasonCodes: reasons,
+      availabilityStatus: avail.availabilityStatus,
+      availabilityReasonCodes: avail.availabilityReasonCodes,
     };
   });
 
   const confirmed = swings.filter((s) => s.status === "CONFIRMED");
   const provisional = swings.filter((s) => s.status === "PROVISIONAL");
+  // Strict confirmed anchors require KNOWN revision availability — geometric
+  // CONFIRMED alone is insufficient when availability remains UNKNOWN.
+  const strictAnchorEligible = confirmed.filter(
+    (s) => s.availabilityStatus === "KNOWN" && typeof s.evidenceUsableTime === "number",
+  );
 
   // MS-008: diagnostic-only provenance inconsistency checks (do not change status).
   const provenanceDiagnostics: string[] = [];
@@ -533,8 +450,9 @@ export function assessMifMarketStructure(
   }
 
   let primaryRef: MifMarketStructureAssessment["primaryRef"] = null;
-  if (confirmed.length) {
-    const tip = confirmed[confirmed.length - 1]!;
+  const anchorPool = pitMode === "strict" ? strictAnchorEligible : confirmed;
+  if (anchorPool.length) {
+    const tip = anchorPool[anchorPool.length - 1]!;
     primaryRef = {
       refId: tip.swingId,
       refType: tip.kind === "HIGH" ? "SWING_HIGH" : "SWING_LOW",

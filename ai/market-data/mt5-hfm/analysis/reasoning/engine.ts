@@ -32,6 +32,7 @@ import type { HfmReasoningInstrumentMeta } from "./price-precision.js";
 import { buildHfmReasoningSystemPrompt, buildHfmReasoningUserPrompt } from "./prompts.js";
 import { getHfmReasoningStorage } from "./storage.js";
 import type { HfmReasoningErrorCode, HfmReasoningLineage, HfmReasoningRecord } from "./types.js";
+import { buildTypedStructuralEvidenceFromChartsSnapshot } from "./structural-evidence-from-snapshot.js";
 import {
   buildHfmUnifiedAiAnalysisInput,
   extractPackagesFromLoadedArtifacts,
@@ -188,6 +189,25 @@ export async function runHfmAiReasoning(input: {
       };
     }
 
+    // P02-F005 acceptance: actual Charts structural path → typed evidence → unified input.
+    // Do not fabricate graphs or append graph ids in prompts from tests.
+    let typedStructuralEvidence: Record<string, unknown> | null = null;
+    try {
+      const snap = evidence.context.snapshot;
+      if (snap) {
+        const built = buildTypedStructuralEvidenceFromChartsSnapshot({
+          snapshot: snap,
+          assessmentTimestamp: snap.capturedAt,
+          pointInTimeMode: "live",
+        });
+        if (built.typed) {
+          typedStructuralEvidence = built.typed as unknown as Record<string, unknown>;
+        }
+      }
+    } catch {
+      typedStructuralEvidence = null;
+    }
+
     const unified = buildHfmUnifiedAiAnalysisInput({
       analysisId,
       context: evidence.context,
@@ -195,6 +215,7 @@ export async function runHfmAiReasoning(input: {
       orchestration,
       scenarioPackage,
       fundamentalPackage,
+      typedStructuralEvidence,
     });
 
     const lineageBase: HfmReasoningLineage = {
