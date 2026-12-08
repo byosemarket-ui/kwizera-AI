@@ -1,7 +1,8 @@
 /**
- * Phase 1 Step 1.2 — Charts real unified-input builder → compaction → mocked wire → validate.
+ * Phase 1 Step 1.2 — Charts real unified-input → prompt builders → OpenAI client
+ * with mocked external transport only.
  */
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi, afterEach } from "vitest";
 import {
   buildHfmUnifiedAiAnalysisInput,
   validateHfmReasoningModelResponse,
@@ -9,6 +10,14 @@ import {
   HFM_REASONING_SCHEMA_VERSION,
   HFM_REASONING_PROMPT_VERSION,
 } from "../../../../ai/market-data/mt5-hfm/analysis/reasoning/index.js";
+import {
+  buildHfmReasoningSystemPrompt,
+  buildHfmReasoningUserPrompt,
+} from "../../../../ai/market-data/mt5-hfm/analysis/reasoning/prompts.js";
+import {
+  buildOpenAiChatJsonBody,
+  openAiChatJson,
+} from "../../../../ai/forex-ai/snapshot-openai/openai-client.js";
 import type { HfmAnalysisContextResult } from "../../../../ai/market-data/mt5-hfm/analysis/index.js";
 
 const SNAP_ID = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
@@ -133,19 +142,13 @@ function expected() {
   };
 }
 
-function mockWireCapture(unifiedPackage: unknown) {
-  const serialized = JSON.stringify({
-    model: "gpt-test",
-    messages: [
-      { role: "system", content: "test" },
-      { role: "user", content: JSON.stringify(unifiedPackage) },
-    ],
-  });
-  return { serialized, bytes: Buffer.byteLength(serialized, "utf8") };
-}
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
 
 describe("Charts builder-to-wire (P01-F008)", () => {
-  it("builds real unified input and serializes a mocked provider request", () => {
+  it("executes real builder + prompts + OpenAI client with mocked transport", async () => {
     const ctx = makeContext();
     const built = buildHfmUnifiedAiAnalysisInput({
       analysisId: "analysis-1",
@@ -154,13 +157,53 @@ describe("Charts builder-to-wire (P01-F008)", () => {
     });
     expect(built.packageObject.provider).toBe("HFM_MT5");
     expect(built.packageObject.symbol).toBe(SYMBOL);
-    const wire = mockWireCapture(built.packageObject);
-    expect(wire.bytes).toBeGreaterThan(100);
-    expect(wire.serialized).toContain(SYMBOL);
-    expect(wire.serialized).toContain(SNAP_ID);
+
+    const system = buildHfmReasoningSystemPrompt();
+    const user = buildHfmReasoningUserPrompt(built.json);
+    const body = buildOpenAiChatJsonBody({
+      model: "gpt-test",
+      system,
+      user,
+      temperature: 0.1,
+    });
+    expect(JSON.stringify(body.messages)).toContain(SYMBOL);
+    expect(JSON.stringify(body.messages)).toContain(SNAP_ID);
+
+    let capturedAuth: string | null = null;
+    let capturedBody: string | null = null;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        capturedAuth = String((init?.headers as Record<string, string>)?.Authorization ?? "");
+        capturedBody = String(init?.body ?? "");
+        return new Response(
+          JSON.stringify({
+            choices: [{ message: { content: JSON.stringify({ ok: true }) } }],
+            usage: { prompt_tokens: 10, completion_tokens: 5 },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }),
+    );
+
+    const result = await openAiChatJson({
+      apiKey: "sk-test-dummy-not-paid",
+      model: "gpt-test",
+      system,
+      user,
+      timeoutMs: 15_000,
+    });
+    expect(result.ok).toBe(true);
+    expect(capturedAuth).toBe("Bearer sk-test-dummy-not-paid");
+    expect(capturedBody).toBeTruthy();
+    expect(capturedBody!).toContain(SYMBOL);
+    expect(capturedBody!).toContain(SNAP_ID);
+    expect(capturedBody!).toContain("HFM_MT5");
+    // Quality context / warnings must ride the real serialized request.
+    expect(capturedBody!).toMatch(/ordinary_note|dataQuality|quality|warnings/i);
   });
 
-  it("preserves mandatory overflow marker when critical limitations exceed excerpt budget", () => {
+  it("preserves mandatory overflow marker and marks package partial", () => {
     const ctx = makeContext({ manyLimitations: true });
     const built = buildHfmUnifiedAiAnalysisInput({
       analysisId: "analysis-overflow",
@@ -175,6 +218,8 @@ describe("Charts builder-to-wire (P01-F008)", () => {
         || joined.includes("MANDATORY_BLOCKER_OVERFLOW")
         || joined.includes("mandatoryBlockerCodes="),
     ).toBe(true);
+    // Incomplete mandatory context must not silently claim COMPLETE actionable analysis.
+    expect(built.completeness === "PARTIAL" || pkg.completeness === "PARTIAL").toBe(true);
   });
 
   it("WITHHELD disposition rejects ANALYSIS_ELIGIBLE contradiction", () => {
@@ -202,19 +247,29 @@ describe("Charts builder-to-wire (P01-F008)", () => {
     }
   });
 
-  it("legacy WAITING_FOR_CONFIRMATION remains readable without new disposition field", () => {
+  it("legacy WAITING_FOR_CONFIRMATION without qualityDisposition remains compatible", () => {
     const raw = buildMockValidReasoningPayload({
       ...expected(),
       action: "WAITING_FOR_CONFIRMATION",
     });
+    // Ensure disposition is absent for a genuine historical-compatible record.
+    delete (raw as any).qualityDisposition;
+    delete (raw as any).qualityDispositionReasons;
+    (raw as any).schemaVersion = HFM_REASONING_SCHEMA_VERSION;
+    (raw as any).promptVersion = HFM_REASONING_PROMPT_VERSION;
     const v = validateHfmReasoningModelResponse({
       raw,
       expected: expected(),
     });
-    // Legacy records without qualityDisposition must remain parseable (ok or soft-coerced).
-    expect(v.ok === true || v.ok === false).toBe(true);
+    expect(v.ok).toBe(true);
     if (v.ok) {
       expect(v.result.schemaVersion).toBe(HFM_REASONING_SCHEMA_VERSION);
+      expect(
+        v.result.qualityDisposition === undefined
+          || v.result.qualityDisposition === "LEGACY_UNSPECIFIED"
+          || v.result.qualityDisposition === "WITHHELD"
+          || v.result.qualityDisposition === "ANALYSIS_ELIGIBLE",
+      ).toBe(true);
     }
   });
 });

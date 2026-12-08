@@ -1,7 +1,7 @@
 /**
  * Phase 1 Step 1.2 — targeted final acceptance remediation regressions.
- * Covers: per-TF sync staleness, critical overflow, D65/D69/D70/D73/D77 smoke,
- * quality identity chain helpers, and Charts critical-note overflow.
+ * Covers: per-TF sync staleness, critical overflow, substantive D65/D69/D70/D73/D77,
+ * quality identity chain, and E4 OpenAI approval semantics.
  */
 import { describe, it, expect } from "vitest";
 import { synchronizeAnalysisTimeframes } from "../../../../ai/market-data/mt5-hfm/analysis/synchronization.js";
@@ -9,7 +9,25 @@ import type {
   HfmAnalysisQuoteContext,
   HfmAnalysisTfDataset,
 } from "../../../../ai/market-data/mt5-hfm/analysis/types.js";
-import { assessMifUnifiedQuality } from "../../../../ai/market-data/mt5-hfm/mif/quality/unified/assess-unified-quality.js";
+import {
+  assessMifUnifiedQuality,
+  createDefaultMifQualityPolicyRegistry,
+  MIF_POLICY_OBSERVATIONAL_HFM,
+  MIF_POLICY_HFM_ANALYSIS_SHADOW,
+  assessMifDataIntegrity,
+  baseCanonicalCandle,
+  MIF_QI_POLICY_UNAVAILABLE,
+  MIF_QI_REQUIRED_ASSESSMENT_MISSING,
+  MIF_QI_POLICY_SUBSYSTEM_BLOCKED,
+  MIF_QI_CONFIRMED_MISSING,
+  MIF_QI_UNKNOWN_SESSION_GAP,
+  MIF_QI_NO_AUTHORITATIVE_SESSION_CALENDAR,
+  MIF_QI_INVALID_INTERVAL,
+  MIF_QI_UNEXPECTED_DURATION,
+  MIF_QI_DURATION_UNSUPPORTED,
+  type MifCanonicalCandle,
+  type MifExpectedIntervalAuthority,
+} from "../../../../ai/market-data/mt5-hfm/mif/index.js";
 import { detectCandleGaps } from "../../../../ai/market-data/mt5-hfm/mif/quality/gap-detector.js";
 import { detectMissingIntervals } from "../../../../ai/market-data/mt5-hfm/mif/historical-research/quality.js";
 import { validateCandleInterval } from "../../../../ai/market-data/mt5-hfm/mif/quality/candle-interval-validator.js";
@@ -27,6 +45,41 @@ import { evaluateStoredMifClaimGate } from "../../../../ai/market-data/mt5-hfm/e
 import { resolveStructureConfirmedAnchorGate } from "../../../../ai/market-data/mt5-hfm/mif/analysis/quality/structure-confirmed-anchors.js";
 import fs from "node:fs";
 import path from "node:path";
+
+function candle(openTimeSec: number, tf = "H1", over: Partial<MifCanonicalCandle> = {}): MifCanonicalCandle {
+  const step = tf === "M15" ? 900 : tf === "D1" ? 86_400 : tf === "W1" ? 604_800 : 3600;
+  const { closeTimeSec, candleState, timebase, ...rest } = over;
+  return baseCanonicalCandle({
+    providerSymbol: "XAUUSD",
+    timeframe: tf,
+    openTimeSec,
+    closeTimeSec: closeTimeSec !== undefined ? closeTimeSec : openTimeSec + step,
+    open: 100,
+    high: 101,
+    low: 99,
+    close: 100.5,
+    tickVolume: 1,
+    realVolume: null,
+    collapsedVolume: null,
+    volumeType: "tick",
+    spread: null,
+    candleState: candleState ?? "CLOSED",
+    priceBasis: "bid",
+    timebase: timebase ?? "BROKER_SERVER",
+    timezoneOffsetSec: null,
+    brokerTimestampSec: openTimeSec,
+    receivedAt: null,
+    availableAt: null,
+    availabilityStatus: "KNOWN",
+    sourceDialect: "hfm.historical-bar",
+    sourceProvenance: "test",
+    sourceMode: "HISTORICAL",
+    sourceDataQuality: "ok",
+    validation: { status: "ok", errors: [], warnings: [] },
+    instrument: null,
+    ...rest,
+  });
+}
 
 function quote(asOf: number): HfmAnalysisQuoteContext {
   return {
@@ -126,6 +179,35 @@ describe("P01-F005 Charts per-TF sync watermark", () => {
     expect(report.errors.some((e) => e.code === "SYNC_FUTURE_TIP")).toBe(true);
     expect(report.status).toBe("INVALID");
   });
+
+  it("treats D1 natural lag within one period as non-stale heuristic watermark", () => {
+    const d1Open = asOf - 20 * 3600; // same D1 period lag, not multi-day stale
+    const report = synchronizeAnalysisTimeframes({
+      symbol: "XAUUSD",
+      quote: quote(asOf),
+      requiredTimeframes: ["H1", "D1"],
+      datasets: { H1: ds("H1", asOf - 3600), D1: ds("D1", d1Open) },
+    });
+    expect(report.errors.filter((e) => e.code === "SYNC_TF_STALE" && e.timeframe === "D1")).toHaveLength(
+      0,
+    );
+  });
+
+  it("does not invent confirmed calendar closure from sync heuristics alone", () => {
+    const report = synchronizeAnalysisTimeframes({
+      symbol: "XAUUSD",
+      quote: quote(asOf),
+      requiredTimeframes: ["H1", "W1"],
+      datasets: {
+        H1: ds("H1", asOf - 3600),
+        W1: ds("W1", asOf - 3 * 86400),
+      },
+    });
+    // Heuristic watermark may warn/allow; must not fabricate broker-calendar CONFIRMED codes.
+    expect(report.errors.every((e) => !/CONFIRMED_MISSING|SESSION_CALENDAR/i.test(e.code))).toBe(
+      true,
+    );
+  });
 });
 
 describe("P01-F007/F008 mandatory critical overflow", () => {
@@ -201,8 +283,8 @@ describe("P01-F007/F008 mandatory critical overflow", () => {
   });
 });
 
-describe("P01-F007 phase2Approved derivation (not hardcoded)", () => {
-  it("admits openai consumer when dataQuality VALID and enforcement can evaluate", () => {
+describe("P01-F007 E4 OpenAI approval semantics (VALID ≠ approval)", () => {
+  it("admits openai only when explicit phase2Approved=true accompanies VALID", () => {
     const gate = evaluateStoredMifClaimGate({
       symbol: "XAUUSD",
       dataQualityStatus: "VALID",
@@ -213,11 +295,10 @@ describe("P01-F007 phase2Approved derivation (not hardcoded)", () => {
       phase2Status: "VALID",
       env: { KWIZERA_E4_POLICY_ENFORCEMENT: "1" },
     });
-    // May still deny on formation/quality details, but must NOT be PHASE2_NOT_APPROVED
     expect(gate.outcome.reasonCodes).not.toContain("E4_POLICY_OPENAI_PHASE2_NOT_APPROVED");
   });
 
-  it("blocks openai when phase2Approved false under enforcement", () => {
+  it("blocks openai when VALID but phase2Approved=false under enforcement", () => {
     const gate = evaluateStoredMifClaimGate({
       symbol: "XAUUSD",
       dataQualityStatus: "VALID",
@@ -231,26 +312,170 @@ describe("P01-F007 phase2Approved derivation (not hardcoded)", () => {
     expect(gate.outcome.allowed).toBe(false);
     expect(gate.outcome.reasonCodes).toContain("E4_POLICY_OPENAI_PHASE2_NOT_APPROVED");
   });
+
+  it("route source must not equate dataQualityStatus===VALID with phase2Approved", () => {
+    const src = fs.readFileSync(
+      path.join(process.cwd(), "dev/server/mt5-hfm-mif-api.ts"),
+      "utf8",
+    );
+    expect(src).not.toMatch(/phase2ApprovedFromQuality\s*=\s*dqStatus\s*===\s*"VALID"/);
+    expect(src).toMatch(/approvedForAiReasoning/);
+    expect(src).toMatch(/VALID alone is NOT sufficient|fail closed/i);
+  });
 });
 
-describe("D65/D69/D70/D73/D77 source presence and smoke", () => {
-  it("D65 assessMifUnifiedQuality is exported callable", () => {
-    expect(typeof assessMifUnifiedQuality).toBe("function");
+describe("D65 assessMifUnifiedQuality behavioral coverage", () => {
+  const registry = createDefaultMifQualityPolicyRegistry();
+
+  it("blocks on missing required assessments and preserves reason codes", () => {
+    const u = assessMifUnifiedQuality({
+      providerSymbol: "XAUUSD",
+      consumerId: MIF_POLICY_HFM_ANALYSIS_SHADOW.consumerId,
+      policyId: MIF_POLICY_HFM_ANALYSIS_SHADOW.policyId,
+      policyVersion: MIF_POLICY_HFM_ANALYSIS_SHADOW.policyVersion,
+      policyRegistry: registry,
+      dataIntegrity: null,
+      quote: null,
+      instrument: null,
+      multiTimeframe: null,
+    });
+    expect(u.status).toBe("BLOCKED");
+    expect(u.findings.some((f) => f.code === MIF_QI_REQUIRED_ASSESSMENT_MISSING)).toBe(true);
+    expect(u.doesNotApproveAiReasoning).toBe(true);
   });
 
-  it("D69 detectCandleGaps is exported callable", () => {
-    expect(typeof detectCandleGaps).toBe("function");
+  it("blocks on unavailable policy and preserves blocker findings", () => {
+    const u = assessMifUnifiedQuality({
+      providerSymbol: "XAUUSD",
+      consumerId: "mif-observational",
+      policyId: "does-not-exist",
+      policyVersion: "9.9.9",
+      policyRegistry: registry,
+      dataIntegrity: assessMifDataIntegrity({
+        candles: [candle(1_700_000_000)],
+        providerSymbol: "XAUUSD",
+        timeframe: "H1",
+      }),
+    });
+    expect(u.status).toBe("BLOCKED");
+    expect(u.findings.some((f) => f.code === MIF_QI_POLICY_UNAVAILABLE)).toBe(true);
   });
 
-  it("D70 detectMissingIntervals is exported callable", () => {
-    expect(typeof detectMissingIntervals).toBe("function");
+  it("preserves conflicting/blocked subsystem outcomes without approving AI", () => {
+    const integrity = assessMifDataIntegrity({
+      candles: [candle(1_700_003_600), candle(1_700_000_000)],
+      providerSymbol: "XAUUSD",
+      timeframe: "H1",
+    });
+    expect(integrity.status).toBe("BLOCKED");
+    const u = assessMifUnifiedQuality({
+      providerSymbol: "XAUUSD",
+      consumerId: MIF_POLICY_OBSERVATIONAL_HFM.consumerId,
+      policyId: MIF_POLICY_OBSERVATIONAL_HFM.policyId,
+      policyVersion: MIF_POLICY_OBSERVATIONAL_HFM.policyVersion,
+      policyRegistry: registry,
+      dataIntegrity: integrity,
+    });
+    expect(u.status).toBe("BLOCKED");
+    expect(u.subsystems.dataIntegrity?.status).toBe("BLOCKED");
+    expect(u.findings.some((f) => f.code === MIF_QI_POLICY_SUBSYSTEM_BLOCKED)).toBe(true);
+    expect(u.doesNotApproveAiReasoning).toBe(true);
+  });
+});
+
+describe("D69 detectCandleGaps behavioral coverage", () => {
+  it("classifies large gaps as unknown session authority without inventing calendar", () => {
+    const gaps = detectCandleGaps({
+      candles: [candle(1_700_000_000), candle(1_700_000_000 + 86_400)],
+      timeframe: "H1",
+      providerSymbol: "XAUUSD",
+    });
+    expect(gaps.counters.confirmedMissingCount).toBe(0);
+    expect(gaps.counters.unknownSessionGapCount).toBeGreaterThan(0);
+    expect(gaps.findings.some((f) => f.code === MIF_QI_UNKNOWN_SESSION_GAP)).toBe(true);
   });
 
-  it("D73 validateCandleInterval is exported callable", () => {
-    expect(typeof validateCandleInterval).toBe("function");
+  it("confirms gaps only with attached expected-interval authority", () => {
+    const base = Date.UTC(2024, 0, 2, 12, 0, 0) / 1000;
+    const authority: MifExpectedIntervalAuthority = {
+      authorityId: "test-schedule",
+      authorityVersion: "1",
+      isExpectedOpen: (_s, _tf, open) => open === base + 3600,
+    };
+    const gaps = detectCandleGaps({
+      candles: [candle(base), candle(base + 7200)],
+      timeframe: "H1",
+      providerSymbol: "XAUUSD",
+      authority,
+    });
+    expect(gaps.counters.confirmedMissingCount).toBe(1);
+    expect(gaps.findings.some((f) => f.code === MIF_QI_CONFIRMED_MISSING)).toBe(true);
   });
 
-  it("D77 assessMifEvidenceQuality separates bands and never sets execution readiness", () => {
+  it("integrity path records no authoritative session calendar without authority", () => {
+    const r = assessMifDataIntegrity({
+      candles: [candle(1_700_000_000), candle(1_700_000_000 + 86_400)],
+      providerSymbol: "XAUUSD",
+      timeframe: "H1",
+    });
+    expect(r.uncertaintyCodes).toContain(MIF_QI_NO_AUTHORITATIVE_SESSION_CALENDAR);
+    expect(r.gapCounters.confirmedMissingCount).toBe(0);
+  });
+});
+
+describe("D70 detectMissingIntervals behavioral coverage", () => {
+  it("records expected missing intervals without filling bars", () => {
+    const bars = [
+      { time: 1_700_000_000, open: 1, high: 1, low: 1, close: 1, tickVolume: 1, realVolume: null, spread: null, validationStatus: "ok" as const, provenance: "native" as const, timebase: "BROKER_SERVER" as const },
+      { time: 1_700_000_000 + 3600 * 5, open: 1, high: 1, low: 1, close: 1, tickVolume: 1, realVolume: null, spread: null, validationStatus: "ok" as const, provenance: "native" as const, timebase: "BROKER_SERVER" as const },
+    ];
+    const missing = detectMissingIntervals(bars, "H1");
+    expect(missing.length).toBeGreaterThan(0);
+    expect(bars.length).toBe(2);
+    expect(missing.every((m) => m.classification !== "CONFIRMED_MISSING")).toBe(true);
+  });
+
+  it("marks large research gaps as UNKNOWN_SESSION_GAP without calendar authority", () => {
+    const bars = [
+      { time: 1_700_000_000, open: 1, high: 1, low: 1, close: 1, tickVolume: 1, realVolume: null, spread: null, validationStatus: "ok" as const, provenance: "native" as const, timebase: "BROKER_SERVER" as const },
+      { time: 1_700_000_000 + 3600 * 48, open: 1, high: 1, low: 1, close: 1, tickVolume: 1, realVolume: null, spread: null, validationStatus: "ok" as const, provenance: "native" as const, timebase: "BROKER_SERVER" as const },
+    ];
+    const missing = detectMissingIntervals(bars, "H1");
+    expect(missing.some((m) => m.classification === "UNKNOWN_SESSION_GAP")).toBe(true);
+  });
+});
+
+describe("D73 validateCandleInterval behavioral coverage", () => {
+  it("flags inverted / non-positive intervals", () => {
+    const findings = validateCandleInterval(
+      candle(1_700_000_000, "H1", { closeTimeSec: 1_700_000_000 }),
+      0,
+      "H1",
+    );
+    expect(findings.some((f) => f.code === MIF_QI_INVALID_INTERVAL)).toBe(true);
+  });
+
+  it("flags unexpected duration when close is present", () => {
+    const findings = validateCandleInterval(
+      candle(1_700_000_000, "H1", { closeTimeSec: 1_700_000_000 + 1800 }),
+      0,
+      "H1",
+    );
+    expect(findings.some((f) => f.code === MIF_QI_UNEXPECTED_DURATION)).toBe(true);
+  });
+
+  it("reports D1/W1/MN1 duration uncertainty conservatively", () => {
+    const mn1 = validateCandleInterval(
+      candle(1_700_000_000, "MN1", { closeTimeSec: null }),
+      0,
+      "MN1",
+    );
+    expect(mn1.some((f) => f.code === MIF_QI_DURATION_UNSUPPORTED)).toBe(true);
+  });
+});
+
+describe("D77 assessMifEvidenceQuality behavioral coverage", () => {
+  it("separates evidence bands, provenance, consumer eligibility from execution readiness", () => {
     const eq = assessMifEvidenceQuality({
       context: {
         providerId: "HFM_MT5",
@@ -266,6 +491,14 @@ describe("D65/D69/D70/D73/D77 source presence and smoke", () => {
             candleState: "CLOSED",
             notes: "",
           },
+          {
+            evidenceId: "e2",
+            family: "MOMENTUM",
+            presence: "PRESENT",
+            qualityStatus: "DEGRADED",
+            candleState: "CLOSED",
+            notes: "partial",
+          },
         ],
         mtfRelationships: null,
       } as any,
@@ -276,6 +509,9 @@ describe("D65/D69/D70/D73/D77 source presence and smoke", () => {
     expect(eq.executionReadiness).toBe(false);
     expect(eq.doesNotApproveAiReasoning).toBe(true);
     expect(eq.dataQuality).toBe("VALID");
+    expect(typeof eq.overallBand).toBe("string");
+    expect(eq.overallBand.length).toBeGreaterThan(0);
+    expect(eq.notWinProbability).toBe(true);
   });
 
   it("confirmed-anchor gate still fails closed on missing quality", () => {
@@ -288,32 +524,93 @@ describe("D65/D69/D70/D73/D77 source presence and smoke", () => {
   });
 });
 
-describe("P01-F006 / F007 identity chain helpers", () => {
-  it("provider identity + applicability fingerprint form a stable chain", () => {
-    const id = evaluateHfmMt5ProviderIdentity([{ providerId: "HFM_MT5" }]);
-    expect(id.ok).toBe(true);
+describe("P01-F006 / F007 full quality identity chain", () => {
+  it("observation → integrity → unified quality → policy → consumed series → AI context", () => {
+    const observed = [candle(1_700_000_000), candle(1_700_003_600), candle(1_700_007_200)];
+    const integrity = assessMifDataIntegrity({
+      candles: observed,
+      providerSymbol: "XAUUSD",
+      timeframe: "H1",
+      assessmentTimestamp: "2024-01-01T00:00:00.000Z",
+    });
+    expect(integrity.status === "VALID" || integrity.status === "WARNING").toBe(true);
+
+    const registry = createDefaultMifQualityPolicyRegistry();
+    const unified = assessMifUnifiedQuality({
+      providerSymbol: "XAUUSD",
+      consumerId: MIF_POLICY_OBSERVATIONAL_HFM.consumerId,
+      policyId: MIF_POLICY_OBSERVATIONAL_HFM.policyId,
+      policyVersion: MIF_POLICY_OBSERVATIONAL_HFM.policyVersion,
+      policyRegistry: registry,
+      dataIntegrity: integrity,
+      assessmentTimestamp: "2024-01-01T00:00:00.000Z",
+    });
+    expect(unified.doesNotApproveAiReasoning).toBe(true);
+    expect(unified.subsystems.dataIntegrity?.status).toBe(integrity.status);
+
+    const provider = evaluateHfmMt5ProviderIdentity([{ providerId: "HFM_MT5" }]);
+    expect(provider.ok).toBe(true);
+
+    const productionLike = {
+      providerId: "HFM_MT5",
+      providerSymbol: "XAUUSD",
+      processingTimestamp: "2024-01-01T00:00:00.000Z",
+      requestId: "run-chain",
+      primaryTimeframe: "H1",
+      dataQualityStatus: unified.status === "VALID" || unified.status === "WARNING" ? "VALID" : unified.status,
+      analysisStatus: "COMPLETED",
+      mtfRelation: null,
+      timeframeSnapshots: [{ timeframe: "H1", tipCandleState: "CLOSED", barCount: observed.length }],
+      evidenceRefs: [
+        {
+          evidenceId: "e-integrity",
+          family: "DATA_INTEGRITY",
+          presence: "PRESENT",
+          qualityStatus: integrity.status,
+          candleState: "CLOSED",
+          notes: `candles=${observed.length};status=${integrity.status}`,
+        },
+      ],
+      detection: { candidates: [{ candidateId: "c1", strategyId: "s1", direction: "BUY", status: "ACTIVE", notes: [] }] },
+      ranking: null,
+      placesOrders: false,
+      mutatesBroker: false,
+      acceptsForExecution: false,
+      doesNotApproveAiReasoning: true,
+    } as any;
+
+    const aiCtx = buildMifAiReasoningContext({ result: productionLike });
+    expect(aiCtx.contextIdentity.length).toBeGreaterThan(16);
+    expect(aiCtx.providerId).toBe("HFM_MT5");
+    expect(aiCtx.evidenceSummaries.some((e) => e.evidenceId === "e-integrity")).toBe(true);
+    expect(aiCtx.doesNotApproveAiReasoning).toBe(true);
+
     const fp = buildReasoningApplicabilityFingerprint({
       providerId: "HFM_MT5",
-      analysisRunId: "run-a",
+      analysisRunId: "run-chain",
       candidateId: "c1",
-      contextIdentity: "ctx-1",
-      dataQualityStatus: "VALID",
-      policyVersion: "pol-1",
+      contextIdentity: aiCtx.contextIdentity,
+      dataQualityStatus: productionLike.dataQualityStatus,
+      policyVersion: null,
       schemaVersion: "1",
       promptVersion: "p1",
       contextVersion: "c1",
     });
-    expect(fp.length).toBeGreaterThan(16);
     expect(
       isArchivedReasoningApplicable({
-        archived: { status: "SUCCESS", candidateId: "c1", applicabilityFingerprint: fp },
+        archived: {
+          status: "SUCCESS",
+          candidateId: "c1",
+          contextIdentity: aiCtx.contextIdentity,
+          applicabilityFingerprint: fp,
+        },
         required: {
           providerId: "HFM_MT5",
-          analysisRunId: "run-a",
+          analysisRunId: "run-chain",
           candidateId: "c1",
-          contextIdentity: "ctx-1",
-          dataQualityStatus: "VALID",
-          policyVersion: "pol-1",
+          contextIdentity: aiCtx.contextIdentity,
+          dataQualityStatus: productionLike.dataQualityStatus,
+          policyVersion: null,
           schemaVersion: "1",
           promptVersion: "p1",
           contextVersion: "c1",
@@ -331,5 +628,28 @@ describe("CI workflow includes Phase 1 remediation suites", () => {
       "utf8",
     );
     expect(wf).toMatch(/mt5-hfm-phase1/);
+  });
+});
+
+describe("Python mixed-version / recovery evidence (no agent restart)", () => {
+  it("identifies retained Python predecessor integrity suite and Node consumer contracts", () => {
+    const py = fs.readFileSync(
+      path.join(process.cwd(), "services/mt5-hfm-agent/tests/test_phase1_raw_integrity.py"),
+      "utf8",
+    );
+    expect(py).toMatch(/_normalize_mql_candle_bars/);
+    expect(py).toMatch(/nanOrInfRejected|exactDuplicateCount/);
+    const control = fs.readFileSync(
+      path.join(process.cwd(), "services/mt5-hfm-agent/mt5_control.py"),
+      "utf8",
+    );
+    expect(control).toMatch(/_normalize_mql_candle_bars/);
+    // Node historical engine / adapter remain the consumers of agent candle maps.
+    const engine = fs.readFileSync(
+      path.join(process.cwd(), "ai/market-data/mt5-hfm/historical-engine.ts"),
+      "utf8",
+    );
+    expect(engine.length).toBeGreaterThan(100);
+    expect(engine).toMatch(/HFM_MT5|historical|candle/i);
   });
 });

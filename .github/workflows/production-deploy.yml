@@ -74,6 +74,7 @@ jobs:
           tests/unit/ai/market-data/mt5-hfm-phase1-step12-wp1-4.test.ts
           tests/unit/ai/market-data/mt5-hfm-phase1-step12-remediation.test.ts
           tests/unit/ai/market-data/mt5-hfm-phase1-mif-route-integration.test.ts
+          tests/unit/ai/market-data/mt5-hfm-phase1-mif-engine-wire.test.ts
           tests/unit/ai/market-data/mt5-hfm-phase1-charts-builder-wire.test.ts
 
       - name: Run Phase 1 HFM Python agent quality checks

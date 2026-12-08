@@ -1,5 +1,7 @@
 /**
- * Phase 1 Step 1.2 — full MIF ai-reasoning route integration (mocked store + provider).
+ * Phase 1 Step 1.2 — MIF ai-reasoning route: deterministic dispatch / refuse / reuse.
+ * Engine is mocked here for route-gate coverage; production-equivalent engine+provider
+ * serialization lives in mt5-hfm-phase1-mif-engine-wire.test.ts.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { Readable } from "node:stream";
@@ -26,6 +28,7 @@ vi.mock("../../../../ai/market-data/mt5-hfm/mif/ai-market-reasoning/engine.js", 
 }));
 
 import { handleMt5HfmMifApi } from "../../../../dev/server/mt5-hfm-mif-api.js";
+import { buildMifAiReasoningContext } from "../../../../ai/market-data/mt5-hfm/mif/ai-market-reasoning/context-builder.js";
 import { buildReasoningApplicabilityFingerprint } from "../../../../ai/market-data/mt5-hfm/mif/ai-market-reasoning/reuse-applicability.js";
 import {
   MIF_AI_MARKET_REASONING_CONTEXT_VERSION,
@@ -72,6 +75,7 @@ function sendJson(res: any, code: number, body: unknown) {
   res.body = body;
 }
 
+/** Minimal production-shaped snapshot. Approval evidence is additive and explicit. */
 function validSnapshot(overrides: Record<string, unknown> = {}) {
   return {
     providerId: "HFM_MT5",
@@ -94,15 +98,47 @@ function validSnapshot(overrides: Record<string, unknown> = {}) {
         notes: "ok",
       },
     ],
-    detection: { candidates: [] },
+    detection: {
+      candidates: [
+        {
+          candidateId: "cand-1",
+          strategyId: "s1",
+          direction: "BUY",
+          status: "ACTIVE",
+          notes: [],
+        },
+      ],
+    },
     ranking: null,
-    contextIdentity: "ctx-abc",
-    policyVersion: "pol-1",
     placesOrders: false,
     mutatesBroker: false,
     acceptsForExecution: false,
     doesNotApproveAiReasoning: true,
+    // Explicit Phase 2 approval evidence (VALID alone is insufficient per Engine 4).
+    approvedForAiReasoning: true,
+    phase2Quality: {
+      status: "VALID",
+      approvedForAiReasoning: true,
+      errors: [],
+      warnings: [],
+      policyNote: "explicit phase2 approval for openai",
+    },
     ...overrides,
+  };
+}
+
+function applicabilityFor(snapshot: ReturnType<typeof validSnapshot>, analysisRunId = "run-1") {
+  const ctx = buildMifAiReasoningContext({ result: snapshot as any });
+  return {
+    providerId: "HFM_MT5" as const,
+    analysisRunId,
+    candidateId: null as string | null,
+    contextIdentity: ctx.contextIdentity,
+    dataQualityStatus: snapshot.dataQualityStatus as string,
+    policyVersion: null as string | null,
+    schemaVersion: MIF_AI_MARKET_REASONING_CONTRACT_VERSION,
+    promptVersion: MIF_AI_MARKET_REASONING_PROMPT_VERSION,
+    contextVersion: MIF_AI_MARKET_REASONING_CONTEXT_VERSION,
   };
 }
 
@@ -128,11 +164,15 @@ describe("MIF ai-reasoning route integration (P01-F007)", () => {
     store.getRankingRun.mockResolvedValue(null);
     store.listProbabilityAssessments.mockResolvedValue({ items: [] });
     store.persistAiMarketReasoning.mockResolvedValue(undefined);
-    runMifAiMarketReasoning.mockResolvedValue({
-      reasoningRunId: "rr-1",
-      status: "SUCCESS",
-      candidateId: null,
-      contextIdentity: "ctx-abc",
+    runMifAiMarketReasoning.mockImplementation(async (input: { result: any }) => {
+      const ctx = buildMifAiReasoningContext({ result: input.result });
+      return {
+        reasoningRunId: "rr-1",
+        status: "SUCCESS",
+        candidateId: null,
+        contextIdentity: ctx.contextIdentity,
+        doesNotApproveAiReasoning: true,
+      };
     });
   });
 
@@ -166,32 +206,71 @@ describe("MIF ai-reasoning route integration (P01-F007)", () => {
     expect(runMifAiMarketReasoning).not.toHaveBeenCalled();
   });
 
-  it("blocks fresh dispatch when dataQuality is DEGRADED (derived phase2Approved=false)", async () => {
+  it("eligible VALID + explicit Phase2 approval dispatches exactly once", async () => {
     store.getRun.mockResolvedValue({
       providerSymbol: "XAUUSD",
-      resultSnapshot: validSnapshot({ dataQualityStatus: "DEGRADED" }),
+      resultSnapshot: validSnapshot(),
+    });
+    const res = await postAi({ analysisRunId: "run-1", reuseExisting: false });
+    expect(runMifAiMarketReasoning).toHaveBeenCalledTimes(1);
+    expect(store.persistAiMarketReasoning).toHaveBeenCalledTimes(1);
+    expect(res.body?.ok).toBe(true);
+    expect(res.body?.reused).toBe(false);
+    const persisted = store.persistAiMarketReasoning.mock.calls[0]![0];
+    expect(typeof persisted.applicabilityFingerprint).toBe("string");
+    expect(persisted.applicabilityFingerprint.length).toBeGreaterThan(16);
+    expect(typeof persisted.contextIdentity).toBe("string");
+    expect(persisted.contextIdentity.length).toBeGreaterThan(16);
+  });
+
+  it("VALID without separate approval evidence must not dispatch", async () => {
+    store.getRun.mockResolvedValue({
+      providerSymbol: "XAUUSD",
+      resultSnapshot: validSnapshot({
+        approvedForAiReasoning: undefined,
+        phase2Quality: undefined,
+        dataQuality: undefined,
+      }),
     });
     const res = await postAi({ analysisRunId: "run-1", reuseExisting: false });
     expect(runMifAiMarketReasoning).not.toHaveBeenCalled();
     expect(res.body?.ok === false || res.statusCode >= 400).toBe(true);
   });
 
-  it("reuses archived reasoning only with matching applicability fingerprint", async () => {
-    const required = {
-      providerId: "HFM_MT5" as const,
-      analysisRunId: "run-1",
-      candidateId: null as string | null,
-      contextIdentity: "ctx-abc",
-      dataQualityStatus: "VALID",
-      policyVersion: "pol-1",
-      schemaVersion: MIF_AI_MARKET_REASONING_CONTRACT_VERSION,
-      promptVersion: MIF_AI_MARKET_REASONING_PROMPT_VERSION,
-      contextVersion: MIF_AI_MARKET_REASONING_CONTEXT_VERSION,
-    };
+  it("DEGRADED quality must not dispatch", async () => {
+    store.getRun.mockResolvedValue({
+      providerSymbol: "XAUUSD",
+      resultSnapshot: validSnapshot({
+        dataQualityStatus: "DEGRADED",
+        approvedForAiReasoning: true,
+        phase2Quality: { status: "VALID", approvedForAiReasoning: true },
+      }),
+    });
+    const res = await postAi({ analysisRunId: "run-1", reuseExisting: false });
+    expect(runMifAiMarketReasoning).not.toHaveBeenCalled();
+    expect(res.body?.ok === false || res.statusCode >= 400).toBe(true);
+  });
+
+  it("explicit approvedForAiReasoning=false blocks under enforcement", async () => {
+    store.getRun.mockResolvedValue({
+      providerSymbol: "XAUUSD",
+      resultSnapshot: validSnapshot({
+        approvedForAiReasoning: false,
+        phase2Quality: { status: "VALID", approvedForAiReasoning: false },
+      }),
+    });
+    const res = await postAi({ analysisRunId: "run-1", reuseExisting: false });
+    expect(runMifAiMarketReasoning).not.toHaveBeenCalled();
+    expect(res.body?.ok === false || res.statusCode >= 400).toBe(true);
+  });
+
+  it("reuses archived reasoning only with matching production context fingerprint", async () => {
+    const snap = validSnapshot();
+    const required = applicabilityFor(snap);
     const fp = buildReasoningApplicabilityFingerprint(required);
     store.getRun.mockResolvedValue({
       providerSymbol: "XAUUSD",
-      resultSnapshot: validSnapshot(),
+      resultSnapshot: snap,
     });
     store.listAiMarketReasoning.mockResolvedValue({
       items: [
@@ -199,8 +278,12 @@ describe("MIF ai-reasoning route integration (P01-F007)", () => {
           reasoningRunId: "old",
           status: "SUCCESS",
           candidateId: null,
+          contextIdentity: required.contextIdentity,
           applicabilityFingerprint: fp,
           dataQualityStatus: "VALID",
+          promptVersion: MIF_AI_MARKET_REASONING_PROMPT_VERSION,
+          contextVersion: MIF_AI_MARKET_REASONING_CONTEXT_VERSION,
+          schemaVersion: MIF_AI_MARKET_REASONING_CONTRACT_VERSION,
         },
       ],
     });
@@ -210,10 +293,22 @@ describe("MIF ai-reasoning route integration (P01-F007)", () => {
     expect(runMifAiMarketReasoning).not.toHaveBeenCalled();
   });
 
-  it("does not reuse when fingerprint drifts", async () => {
+  it("does not reuse when evidence/context fingerprint drifts", async () => {
+    const snap = validSnapshot({
+      evidenceRefs: [
+        {
+          evidenceId: "e-changed",
+          family: "MARKET_STRUCTURE",
+          presence: "PRESENT",
+          qualityStatus: "VALID",
+          candleState: "CLOSED",
+          notes: "changed",
+        },
+      ],
+    });
     store.getRun.mockResolvedValue({
       providerSymbol: "XAUUSD",
-      resultSnapshot: validSnapshot({ policyVersion: "pol-NEW" }),
+      resultSnapshot: snap,
     });
     store.listAiMarketReasoning.mockResolvedValue({
       items: [
@@ -222,29 +317,31 @@ describe("MIF ai-reasoning route integration (P01-F007)", () => {
           status: "SUCCESS",
           candidateId: null,
           applicabilityFingerprint: "deadbeef",
+          contextIdentity: "stale-ctx",
         },
       ],
     });
-    const res = await postAi({ analysisRunId: "run-1" });
+    const res = await postAi({ analysisRunId: "run-1", reuseExisting: false });
+    // Fresh path after failed reuse: with approval, should dispatch once.
     expect(res.body?.reused).not.toBe(true);
+    expect(runMifAiMarketReasoning).toHaveBeenCalledTimes(1);
   });
 
-  it("fresh VALID path persists applicability fingerprint when dispatch proceeds", async () => {
+  it("persisted fingerprint matches subsequent reuse", async () => {
+    const snap = validSnapshot();
     store.getRun.mockResolvedValue({
       providerSymbol: "XAUUSD",
-      resultSnapshot: validSnapshot(),
+      resultSnapshot: snap,
     });
-    const res = await postAi({ analysisRunId: "run-1", reuseExisting: false });
-    if (runMifAiMarketReasoning.mock.calls.length > 0) {
-      expect(store.persistAiMarketReasoning).toHaveBeenCalled();
-      const persisted = store.persistAiMarketReasoning.mock.calls[0]![0];
-      expect(typeof persisted.applicabilityFingerprint).toBe("string");
-      expect(persisted.applicabilityFingerprint.length).toBeGreaterThan(16);
-      expect(res.body?.reuseApplicabilityFingerprint).toBeTruthy();
-    } else {
-      // Policy may still refuse for formation/quality identity — must not be silent reuse
-      expect(res.body?.reused).not.toBe(true);
-      expect(res.body?.ok === false || res.statusCode >= 400).toBe(true);
-    }
+    const first = await postAi({ analysisRunId: "run-1", reuseExisting: false });
+    expect(runMifAiMarketReasoning).toHaveBeenCalledTimes(1);
+    const persisted = store.persistAiMarketReasoning.mock.calls[0]![0];
+    expect(first.body?.reuseApplicabilityFingerprint).toBe(persisted.applicabilityFingerprint);
+
+    runMifAiMarketReasoning.mockClear();
+    store.listAiMarketReasoning.mockResolvedValue({ items: [persisted] });
+    const second = await postAi({ analysisRunId: "run-1" });
+    expect(second.body?.reused).toBe(true);
+    expect(runMifAiMarketReasoning).not.toHaveBeenCalled();
   });
 });
