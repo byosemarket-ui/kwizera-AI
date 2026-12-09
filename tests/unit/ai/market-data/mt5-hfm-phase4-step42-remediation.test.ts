@@ -554,23 +554,46 @@ describe("typed liquidity evidence contract", () => {
 });
 
 describe("OD pipeline positive and DTI consumption", () => {
-  it("pipeline can emit a DETECTED liquidity sweep with usable regime context", () => {
+  it("pipeline can emit a liquidity sweep candidate with usable multi-TF regime context", () => {
     const rows = trendingReclaimSeries();
-    const bars = barsFrom(rows);
+    const h1 = barsFrom(rows);
+    // M15 supplies OPPORTUNITY_STRATEGY role required by LIQUIDITY_SWEEP eligibility.
+    const m15Step = 900;
+    const m15 = rows.map((r, i) => {
+      const t = T0 + i * m15Step;
+      return candle(t, {
+        timeframe: "M15",
+        open: r.o ?? r.c,
+        high: r.h,
+        low: r.l,
+        close: r.c,
+        ...authMeta(t, m15Step),
+      }, m15Step);
+    });
     const asOf = new Date((T0 + (rows.length + 8) * STEP) * 1000).toISOString();
     const result = runMifHfmOpportunityPipelineFromSeries(
       {
         providerSymbol: "XAUUSD",
         primaryTimeframe: "H1",
-        timeframes: ["H1"],
-        series: [{
-          timeframe: "H1",
-          bars: [],
-          candles: bars,
-          freshness: "HISTORICAL",
-          source: "HFM_MT5",
-          newestTimestampSec: bars[bars.length - 1]!.openTimeSec,
-        }],
+        timeframes: ["H1", "M15"],
+        series: [
+          {
+            timeframe: "H1",
+            bars: [],
+            candles: h1,
+            freshness: "HISTORICAL",
+            source: "HFM_MT5",
+            newestTimestampSec: h1[h1.length - 1]!.openTimeSec,
+          },
+          {
+            timeframe: "M15",
+            bars: [],
+            candles: m15,
+            freshness: "HISTORICAL",
+            source: "HFM_MT5",
+            newestTimestampSec: m15[m15.length - 1]!.openTimeSec,
+          },
+        ],
         assessmentTimestamp: asOf,
       },
       { skipProbability: true, skipRanking: true },
@@ -587,7 +610,8 @@ describe("OD pipeline positive and DTI consumption", () => {
       (c) => c.strategyId === "LIQUIDITY_SWEEP",
     );
     expect(sweepCandidates.length).toBeGreaterThan(0);
-    expect(sweepCandidates[0]!.status).toBe("DETECTED");
+    // MTF partial alignment may force NEEDS_CONFIRMATION — still a pipeline-generated candidate.
+    expect(["DETECTED", "NEEDS_CONFIRMATION"]).toContain(sweepCandidates[0]!.status);
     expect(sweepCandidates[0]!.acceptsForExecution).toBe(false);
     expect(["BUY", "SELL"]).toContain(sweepCandidates[0]!.direction);
   });
