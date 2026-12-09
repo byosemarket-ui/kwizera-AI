@@ -15,7 +15,6 @@
  * - Additive contact-episode / identity fields populated.
  */
 
-import { createHash } from "node:crypto";
 import type {
   StructureCandle,
   StructureRuleParams,
@@ -24,6 +23,28 @@ import type {
   ZoneKind,
 } from "./types.js";
 import { isStructureCandleClosed, priceScale } from "./validate.js";
+
+/**
+ * Browser-safe deterministic fingerprint (shared forex-structure is pulled into Vite desktop).
+ * Not a cryptographic hash — used only for stable zone identity strings.
+ */
+function fnv1aHex(input: string, length = 24): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < input.length; i += 1) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  // Mix a second pass for longer hex without node:crypto.
+  let h2 = 0x811c9dc5 ^ (h >>> 0);
+  for (let i = 0; i < input.length; i += 1) {
+    h2 ^= input.charCodeAt(i);
+    h2 = Math.imul(h2, 0x01000193);
+  }
+  const a = (h >>> 0).toString(16).padStart(8, "0");
+  const b = (h2 >>> 0).toString(16).padStart(8, "0");
+  const c = ((h ^ h2) >>> 0).toString(16).padStart(8, "0");
+  return `${a}${b}${c}`.slice(0, length);
+}
 
 export interface BuildStructureZonesOptions {
   /**
@@ -88,7 +109,7 @@ function touchesZone(
 }
 
 function stableHash(parts: Record<string, unknown>): string {
-  return createHash("sha256").update(JSON.stringify(parts)).digest("hex").slice(0, 24);
+  return fnv1aHex(JSON.stringify(parts), 24);
 }
 
 function formationIndexFor(cluster: ClusterSeed): number {
