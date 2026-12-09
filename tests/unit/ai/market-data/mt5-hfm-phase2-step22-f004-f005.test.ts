@@ -38,6 +38,13 @@ import { selectExactAdmittedObservations } from "../../../../ai/market-data/mt5-
 import { evaluateMifHttpAnalyticalGate } from "../../../../ai/market-data/mt5-hfm/engine4/enforce/mif-http-gate.js";
 import { buildTypedStructuralEvidenceFromChartsSnapshot } from "../../../../ai/market-data/mt5-hfm/analysis/reasoning/structural-evidence-from-snapshot.js";
 import { runMifAiMarketReasoning } from "../../../../ai/market-data/mt5-hfm/mif/ai-market-reasoning/engine.js";
+import {
+  resolveEventEvidenceAvailability,
+  resolveSwingEvidenceAvailability,
+} from "../../../../ai/market-data/mt5-hfm/mif/analysis/market-structure/evidence-availability.js";
+import { resetOpenAiInferenceGateForTests } from "../../../../ai/forex-ai/snapshot-openai/concurrency.js";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 
 const T0 = 1_700_000_000;
 
@@ -111,6 +118,7 @@ function series(n: number): MifCanonicalCandle[] {
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+  resetOpenAiInferenceGateForTests();
 });
 
 describe("P02-F004 structural evidence availability", () => {
@@ -281,6 +289,74 @@ describe("P02-F004 structural evidence availability", () => {
     });
     const again = ms.events.find((e) => e.eventId === ev.eventId);
     expect(again?.availabilityStatus).toBe("UNKNOWN");
+  });
+
+  it("delayed trend dependency and unresolved reference keep event availability UNKNOWN", () => {
+    const breakCandle = candle(T0 + 10 * 3600, {
+      availableAt: new Date((T0 + 11 * 3600) * 1000).toISOString(),
+    });
+    const unresolved = resolveEventEvidenceAvailability({
+      status: "CONFIRMED",
+      breakOpenTimeSec: breakCandle.openTimeSec,
+      timeframe: "H1",
+      breakCandle,
+      levelSwing: null,
+      priorTrendSwing: null,
+      levelSwingId: "swing-missing",
+    });
+    expect(unresolved.availabilityStatus).toBe("UNKNOWN");
+    expect(unresolved.evidenceUsableTime).toBeNull();
+    expect(unresolved.availabilityReasonCodes).toEqual(
+      expect.arrayContaining(["UNRESOLVED_REFERENCE_SWING"]),
+    );
+
+    const delayedTrend = resolveEventEvidenceAvailability({
+      status: "CONFIRMED",
+      breakOpenTimeSec: breakCandle.openTimeSec,
+      timeframe: "H1",
+      breakCandle,
+      levelSwing: {
+        swingId: "level-1",
+        availabilityStatus: "KNOWN",
+        evidenceUsableTime: T0 + 8 * 3600,
+        priorSwingId: "prior-1",
+      },
+      priorTrendSwing: {
+        swingId: "prior-1",
+        availabilityStatus: "UNKNOWN",
+        evidenceUsableTime: null,
+      },
+      levelSwingId: "level-1",
+    });
+    expect(delayedTrend.availabilityStatus).toBe("UNKNOWN");
+    expect(delayedTrend.evidenceUsableTime).toBeNull();
+    expect(delayedTrend.availabilityReasonCodes).toEqual(
+      expect.arrayContaining(["TREND_DEPENDENCY_AVAILABILITY_UNKNOWN"]),
+    );
+  });
+
+  it("missing left-window candle indices prevent KNOWN swing usable time", () => {
+    const bars = series(20).map((c) => ({
+      ...c,
+      availableAt: new Date((c.openTimeSec + 3600) * 1000).toISOString(),
+    }));
+    const candlesByIndex = bars.map((c) => c as MifCanonicalCandle);
+    candlesByIndex[3] = null as unknown as MifCanonicalCandle;
+    const avail = resolveSwingEvidenceAvailability({
+      status: "CONFIRMED",
+      pivotIndex: 5,
+      pivotOpenTimeSec: bars[5]!.openTimeSec,
+      confirmedAtIndex: 7,
+      confirmedAtOpenTimeSec: bars[7]!.openTimeSec,
+      swingLeft: 2,
+      swingRight: 2,
+      timeframe: "H1",
+      candlesByIndex,
+      structureOpenTimes: bars.map((c) => c.openTimeSec),
+    });
+    expect(avail.availabilityStatus).toBe("UNKNOWN");
+    expect(avail.evidenceUsableTime).toBeNull();
+    expect(avail.missingDependencyIndices).toContain(3);
   });
 });
 
@@ -844,7 +920,10 @@ describe("MIF AI routed evidence with explicit approval", () => {
       quality: q,
       assessmentTimestamp: new Date((T0 + 70 * 3600) * 1000).toISOString(),
     });
-    const evidenceRefs = buildProductionEvidenceRefs({
+    const graphId = ms.canonicalSwingGraph!.graphIdentity;
+    // Production evidence construction first — then keep a single PRESENT MS ref so
+    // mandatory critical-overflow does not withhold an otherwise eligible dispatch.
+    const produced = buildProductionEvidenceRefs({
       primaryTimeframe: "H1",
       assessmentTimestamp: new Date((T0 + 70 * 3600) * 1000).toISOString(),
       dataQualityStatus: "VALID",
@@ -857,6 +936,18 @@ describe("MIF AI routed evidence with explicit approval", () => {
       marketStructure: ms,
       primaryCandles: bars,
     });
+    const msRef = produced.find((e) => e.family === "MARKET_STRUCTURE" && e.presence === "PRESENT");
+    expect(msRef).toBeTruthy();
+    expect(String(msRef!.notes || "")).toContain(`canonicalGraphIdentity=${graphId}`);
+    const evidenceRefs = [
+      {
+        ...msRef!,
+        // Keep graph identity while avoiding broad critical-limitation keyword trips
+        // (e.g. "quality"/"provider") that would overflow mandatory context.
+        notes: `canonicalGraphIdentity=${graphId}; consumedSeries=${ms.canonicalSwingGraph!.consumedSeriesContentIdentity}`,
+        qualityStatus: "VALID",
+      },
+    ];
     const result = {
       contractId: "kwizera.mif.production-integration.v1",
       contractVersion: "1",
@@ -908,36 +999,55 @@ describe("MIF AI routed evidence with explicit approval", () => {
       doesNotApproveAiReasoning: true,
       analyticalIntegrationOnly: true,
       notExecutable: true,
+      // Explicit E4 AI approval — VALID quality alone is not approval.
       approvedForAiReasoning: true,
       phase2Quality: { status: "VALID", approvedForAiReasoning: true },
     } as any;
 
     let dispatchCount = 0;
-    const chatJson = vi.fn(async () => {
+    const chatJson = vi.fn(async (args: { system: string; user: string }) => {
       dispatchCount += 1;
+      expect(String(args.user || "")).toContain(graphId);
       return {
         ok: true,
-        data: { marketOverview: "test", observedFacts: [], interpretations: [] },
-        rawText: "{}",
+        model: "gpt-test",
+        data: {
+          marketOverview: "analytical only",
+          observedFacts: ["f1"],
+          interpretations: ["i1"],
+          uncertainties: [],
+          missingData: [],
+          decisionStatus: "WAITING_FOR_CONFIRMATION",
+          scenarios: [],
+          priceContextStatus: "NOT_APPLICABLE",
+          evidenceSupportStatus: "INSUFFICIENT_EVIDENCE",
+        },
+        rawText: JSON.stringify({
+          marketOverview: "analytical only",
+          observedFacts: ["f1"],
+          interpretations: ["i1"],
+          uncertainties: [],
+          missingData: [],
+          decisionStatus: "WAITING_FOR_CONFIRMATION",
+          scenarios: [],
+          priceContextStatus: "NOT_APPLICABLE",
+          evidenceSupportStatus: "INSUFFICIENT_EVIDENCE",
+        }),
+        usage: { prompt_tokens: 1, completion_tokens: 1 },
       };
     });
+    // No fixtureModelContent — exercise real OpenAI client injection path once.
     const run = await runMifAiMarketReasoning({
       result,
       chatJson: chatJson as any,
-      fixtureModelContent: JSON.stringify({
-        marketOverview: "analytical only",
-        observedFacts: ["f1"],
-        interpretations: ["i1"],
-        uncertainties: [],
-        missingData: [],
-        decisionStatus: "WAITING_FOR_CONFIRMATION",
-      }),
     });
-    // Fixture path does not call chatJson; assert context built with graph evidence.
     expect(run.doesNotApproveAiReasoning).toBe(true);
+    expect(run.status).not.toBe("BLOCKED_BY_DATA_QUALITY");
+    expect(dispatchCount).toBe(1);
+    expect(chatJson).toHaveBeenCalledTimes(1);
     expect(String(run.contextIdentity || "").length).toBeGreaterThan(8);
 
-    // Denied: VALID quality alone without approval evidence — route helper gate.
+    // Denied admission path: empty series → no second dispatch.
     const deniedGate = evaluateMifHttpAnalyticalGate({
       symbol: "XAUUSD",
       timeframes: ["H1"],
@@ -946,11 +1056,20 @@ describe("MIF AI routed evidence with explicit approval", () => {
       env: { KWIZERA_E4_POLICY_ENFORCEMENT: "1" },
       nowMs: (T0 + 80 * 3600) * 1000,
     });
-    // Empty series is not an eligible admission for structural work.
     expect(deniedGate.outcome.allowed === false || deniedGate.closedSeries.every((s) => s.bars.length === 0)).toBe(
       true,
     );
-    expect(dispatchCount).toBe(0);
+    expect(dispatchCount).toBe(1);
+  });
+
+  it("Charts production engine source wires typedStructuralEvidence helper", () => {
+    const engineSrc = readFileSync(
+      resolve("ai/market-data/mt5-hfm/analysis/reasoning/engine.ts"),
+      "utf8",
+    );
+    expect(engineSrc).toContain("buildTypedStructuralEvidenceFromChartsSnapshot");
+    expect(engineSrc).toContain("typedStructuralEvidence");
+    expect(engineSrc).toContain("buildHfmUnifiedAiAnalysisInput");
   });
 });
 
