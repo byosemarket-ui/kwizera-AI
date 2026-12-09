@@ -97,6 +97,7 @@ jobs:
           tests/unit/ai/market-data/mt5-hfm-phase4-step42-sweep-detector.test.ts
           tests/unit/ai/market-data/mt5-hfm-phase4-step42-integration.test.ts
           tests/unit/ai/market-data/mt5-hfm-phase4-step42-ai-http.test.ts
+          tests/unit/ai/market-data/mt5-hfm-phase4-step42-remediation.test.ts
           tests/unit/ai/market-data/mt5-hfm-mif-step10-ms002-canonical-swing-graph.test.ts
           tests/unit/ai/market-data/mt5-hfm-mif-step10-p1-ms003-quality-gates.test.ts
 

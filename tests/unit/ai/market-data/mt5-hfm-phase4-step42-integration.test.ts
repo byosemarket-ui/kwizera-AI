@@ -200,8 +200,8 @@ describe("Twelve HFM timeframes A3 path", () => {
       const primaryPrice = 101 + Math.sin(45 / 3) * 2 + 3;
       expect(ms.status).toBe("VALID");
       expect(lr.status).toBe("VALID");
-      expect(lr.contractVersion).toBe("1.2.1");
-      expect(lr.engineVersion).toBe("1.2.1");
+      expect(lr.contractVersion).toBe("1.2.2");
+      expect(lr.engineVersion).toBe("1.2.2");
       expect(lr.derivationMode).toBe("CANONICAL_GRAPH");
       expect(lr.historicalCoverageComplete).toBe(true);
       expect(lr.coverageLimitations).toEqual([]);
@@ -368,12 +368,13 @@ describe("Charts typed liquidity", () => {
     });
     expect(out.typed).toBeTruthy();
     expect(out.typedLiquidity).toBeTruthy();
-    expect(out.typedLiquidity!.contractVersion).toBe("1.2.1");
+    expect(out.typedLiquidity!.contractVersion).toBe("1.2.2");
     expect(out.typedLiquidity!.doesNotClaimRestingOrders).toBe(true);
     expect(out.typedLiquidity!.inferredStructuralReferenceOnly).toBe(true);
     expect(out.typedLiquidity).toHaveProperty("analyticalEligible");
     expect(out.typedLiquidity).toHaveProperty("eligibleSweepEvents");
     expect(out.typedLiquidity).toHaveProperty("primaryReference");
+    expect(out.typedLiquidity!.consumedSeriesIdentity).not.toBe(out.typedLiquidity!.inputIdentity);
     expect(out.typedLiquidity!.limitations.join(" ")).toMatch(/doesNotClaimRestingOrders|resting/i);
   });
 });

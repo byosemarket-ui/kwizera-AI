@@ -2,7 +2,7 @@
  * Phase 4 Step 4.2 remediation — historical lifecycle, causal eligibility,
  * admitted tip lineage, strict B7 proof, event selection, typed evidence.
  */
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi, afterEach } from "vitest";
 import {
   assessMifDataIntegrity,
   assessMifDeepTechnicalIntelligence,
@@ -16,12 +16,19 @@ import {
   type MifOpportunityDetectionContext,
 } from "../../../../ai/market-data/mt5-hfm/mif/index.js";
 import {
+  applyCurrentEligibilityInvalidation,
   selectPrimaryEligibleSweepEvent,
 } from "../../../../ai/market-data/mt5-hfm/mif/analysis/liquidity-reference/assess-liquidity-reference.js";
 import { buildTypedLiquidityEvidence } from "../../../../ai/market-data/mt5-hfm/mif/analysis/liquidity-reference/typed-liquidity-evidence.js";
 import { buildProductionEvidenceRefs } from "../../../../ai/market-data/mt5-hfm/mif/production-integration/build-evidence.js";
 import { adaptHfmHistoricalBar } from "../../../../ai/market-data/mt5-hfm/mif/adapters/historical-adapter.js";
 import { resolveComparableClose } from "../../../../ai/market-data/mt5-hfm/mif/analysis/market-structure/evidence-availability.js";
+import { buildMifAiReasoningContext } from "../../../../ai/market-data/mt5-hfm/mif/ai-market-reasoning/context-builder.js";
+import { runMifAiMarketReasoning } from "../../../../ai/market-data/mt5-hfm/mif/ai-market-reasoning/engine.js";
+import { validateAndGroundMifAiReasoningOutput } from "../../../../ai/market-data/mt5-hfm/mif/ai-market-reasoning/validate-output.js";
+import type { MifAiReasoningContext } from "../../../../ai/market-data/mt5-hfm/mif/ai-market-reasoning/types.js";
+import { openAiChatJson } from "../../../../ai/forex-ai/snapshot-openai/openai-client.js";
+import { buildTypedStructuralEvidenceFromChartsSnapshot } from "../../../../ai/market-data/mt5-hfm/analysis/reasoning/structural-evidence-from-snapshot.js";
 
 const T0 = 1_700_000_000;
 const STEP = 3600;
@@ -534,90 +541,444 @@ describe("deterministic event selection", () => {
   });
 });
 
+describe("causal confirmed lifecycle authority", () => {
+  it("missing revision availability cannot establish confirmed lifecycle", () => {
+    const rows = swingHighThen({ h: 140, l: 110, c: 120 });
+    const bars = barsFrom(rows);
+    for (const b of bars) {
+      b.availableAt = null;
+      delete (b as { availableAtUtcSec?: number }).availableAtUtcSec;
+    }
+    const q = quality(bars);
+    const asOf = new Date((T0 + (rows.length + 8) * STEP) * 1000).toISOString();
+    const ms = assessMifMarketStructure({
+      candles: bars,
+      providerSymbol: "XAUUSD",
+      timeframe: "H1",
+      quality: q,
+      assessmentTimestamp: asOf,
+    });
+    const lr = assessMifLiquidityReference({
+      candles: bars,
+      providerSymbol: "XAUUSD",
+      timeframe: "H1",
+      quality: q,
+      marketStructure: ms,
+      requireCanonicalGraph: true,
+      assessmentTimestamp: asOf,
+    });
+    expect(lr.references.some((r) => r.lifecycle === "RECLAIMED")).toBe(false);
+    expect(lr.eligibleSweepEvents).toHaveLength(0);
+    for (const e of lr.sweepEvents) {
+      expect(e.causallyConfirmed).toBe(false);
+      expect(e.confirmationStatus).not.toBe("CONFIRMED");
+      expect(e.withholdingReasons.join(",")).toMatch(/AVAILABILITY_UNKNOWN|USABLE_TIME/);
+    }
+  });
+
+  it("unsupported comparable closure cannot establish confirmed lifecycle", () => {
+    const rows = swingHighThen({ h: 140, l: 110, c: 120 });
+    const bars = barsFrom(rows);
+    for (const b of bars) {
+      b.closeTimeSec = null;
+      b.timebase = "BROKER_SERVER";
+      (b as { timestampNormalizationStatus?: string | null }).timestampNormalizationStatus = "RAW";
+      (b as { openTimeUtc?: number | null }).openTimeUtc = null;
+      (b as { brokerUtcOffsetSec?: number | null }).brokerUtcOffsetSec = null;
+    }
+    const q = quality(bars);
+    const asOf = new Date((T0 + (rows.length + 8) * STEP) * 1000).toISOString();
+    const ms = assessMifMarketStructure({
+      candles: bars,
+      providerSymbol: "XAUUSD",
+      timeframe: "H1",
+      quality: q,
+      assessmentTimestamp: asOf,
+    });
+    const lr = assessMifLiquidityReference({
+      candles: bars,
+      providerSymbol: "XAUUSD",
+      timeframe: "H1",
+      quality: q,
+      marketStructure: ms,
+      requireCanonicalGraph: true,
+      assessmentTimestamp: asOf,
+    });
+    expect(lr.references.some((r) => r.lifecycle === "RECLAIMED")).toBe(false);
+    for (const e of lr.sweepEvents) {
+      expect(e.causallyConfirmed).toBe(false);
+      expect(e.analyticalEligible).toBe(false);
+    }
+  });
+
+  it("valid accepted-through updates confirmed lifecycle; later invalidates current reclaim eligibility", () => {
+    const rows = swingHighThen({ h: 140, l: 110, c: 120 }); // reclaim
+    rows.push({ h: 118, l: 108, c: 112 }); // quiet
+    rows.push({ h: 145, l: 132, c: 138 }); // accepted-through
+    const { lr } = assess(rows);
+    const reclaim = lr.sweepEvents.find((e) => e.reclaim === "YES" && e.causallyConfirmed);
+    const accepted = lr.sweepEvents.find((e) => e.accepted && e.causallyConfirmed);
+    expect(reclaim).toBeTruthy();
+    expect(accepted).toBeTruthy();
+    expect(lr.references.some((r) => r.lifecycle === "ACCEPTED_THROUGH")).toBe(true);
+    expect(lr.eligibleSweepEvents).toHaveLength(0);
+    expect(
+      lr.sweepEvents.some((e) =>
+        e.reclaim === "YES"
+        && e.withholdingReasons.includes("CURRENT_INVALIDATED_BY_LATER_ACCEPTED_THROUGH"),
+      ),
+    ).toBe(true);
+    // Historical reclaim remains traceable
+    expect(reclaim!.eventId).toMatch(/^lse:/);
+  });
+
+  it("earlier valid reclaim survives quiet tip with current eligibility retained", () => {
+    const { lr } = assess(reclaimThenQuiet());
+    expect(lr.tipObservation?.excursion).toBe("NONE");
+    expect(lr.references.some((r) => r.lifecycle === "RECLAIMED")).toBe(true);
+    expect(lr.eligibleSweepEvents.length).toBeGreaterThan(0);
+    expect(lr.eligibleSweepEvents.every((e) => e.causallyConfirmed && e.analyticalEligible)).toBe(true);
+  });
+
+  it("late observation after cutoff cannot establish confirmed lifecycle", () => {
+    const rows = swingHighThen({ h: 140, l: 110, c: 120 });
+    const bars = barsFrom(rows);
+    const q = quality(bars);
+    // asOf before event usable time (close + availability of tip)
+    const earlyAsOf = new Date((T0 + (rows.length - 1) * STEP + 60) * 1000).toISOString();
+    const ms = assessMifMarketStructure({
+      candles: bars,
+      providerSymbol: "XAUUSD",
+      timeframe: "H1",
+      quality: q,
+      assessmentTimestamp: new Date((T0 + (rows.length + 8) * STEP) * 1000).toISOString(),
+    });
+    const lr = assessMifLiquidityReference({
+      candles: bars,
+      providerSymbol: "XAUUSD",
+      timeframe: "H1",
+      quality: q,
+      marketStructure: ms,
+      requireCanonicalGraph: true,
+      requireAsOfApplicability: true,
+      assessmentTimestamp: earlyAsOf,
+    });
+    expect(lr.eligibleSweepEvents).toHaveLength(0);
+    const beyond = lr.sweepEvents.filter((e) => e.excursion === "BEYOND_HIGH" || e.excursion === "BEYOND_LOW");
+    expect(beyond.length).toBeGreaterThan(0);
+    for (const e of beyond) {
+      expect(e.causallyConfirmed).toBe(false);
+      expect(e.confirmationStatus).not.toBe("CONFIRMED");
+      expect(e.withholdingReasons).toContain("EVENT_USABLE_AFTER_CONSUMER_ASOF");
+    }
+    expect(lr.references.some((r) => r.lifecycle === "RECLAIMED")).toBe(false);
+  });
+
+  it("formation-spanning observation cannot establish a causal wick sweep", () => {
+    const rows = swingHighThen({ h: 140, l: 110, c: 120 });
+    const bars = barsFrom(rows);
+    const tip = bars[bars.length - 1]!;
+    // Force swing confirmation usable mid-reclaim-bar by shifting all earlier availableAts
+    // into the tip open→close window (formation-spanning).
+    for (let i = 0; i < bars.length - 1; i++) {
+      const mid = tip.openTimeSec + Math.floor(STEP / 2);
+      bars[i]!.availableAtUtcSec = mid;
+      bars[i]!.availableAt = new Date(mid * 1000).toISOString();
+      bars[i]!.closeTimeSec = mid;
+    }
+    const q = quality(bars);
+    const asOf = new Date((T0 + (rows.length + 8) * STEP) * 1000).toISOString();
+    const ms = assessMifMarketStructure({
+      candles: bars,
+      providerSymbol: "XAUUSD",
+      timeframe: "H1",
+      quality: q,
+      assessmentTimestamp: asOf,
+    });
+    const lr = assessMifLiquidityReference({
+      candles: bars,
+      providerSymbol: "XAUUSD",
+      timeframe: "H1",
+      quality: q,
+      marketStructure: ms,
+      requireCanonicalGraph: true,
+      assessmentTimestamp: asOf,
+    });
+    const tipEvents = lr.sweepEvents.filter(
+      (e) => e.observationOpenTimeSec === tip.openTimeSec,
+    );
+    expect(tipEvents.length).toBeGreaterThan(0);
+    for (const e of tipEvents) {
+      expect(e.causallyConfirmed).toBe(false);
+      expect(e.analyticalEligible).toBe(false);
+      expect(
+        e.withholdingReasons.some((w) =>
+          w === "REFERENCE_FORMED_WITHIN_SWEEP_INTERVAL"
+          || w === "TEMPORAL_ORDER_UNPROVEN",
+        ),
+      ).toBe(true);
+    }
+    expect(lr.references.some((r) => r.lifecycle === "RECLAIMED")).toBe(false);
+  });
+
+  it("incomplete required historical coverage cannot establish unsupported eligibility", () => {
+    const rows = swingHighThen({ h: 140, l: 110, c: 120 });
+    const bars = barsFrom(rows);
+    // Introduce an observation gap so coverage is explicitly incomplete.
+    const mid = Math.floor(bars.length / 2);
+    bars[mid]!.openTimeSec = bars[mid - 1]!.openTimeSec + STEP * 5;
+    bars[mid]!.closeTimeSec = bars[mid]!.openTimeSec + STEP;
+    bars[mid]!.availableAtUtcSec = bars[mid]!.closeTimeSec;
+    bars[mid]!.availableAt = new Date((bars[mid]!.closeTimeSec as number) * 1000).toISOString();
+    bars[mid]!.openTimeUtc = bars[mid]!.openTimeSec;
+    bars[mid]!.brokerTimestampSec = bars[mid]!.openTimeSec;
+    for (let i = mid + 1; i < bars.length; i++) {
+      const t = bars[mid]!.openTimeSec + (i - mid) * STEP;
+      bars[i]!.openTimeSec = t;
+      bars[i]!.closeTimeSec = t + STEP;
+      bars[i]!.availableAtUtcSec = t + STEP;
+      bars[i]!.availableAt = new Date((t + STEP) * 1000).toISOString();
+      bars[i]!.openTimeUtc = t;
+      bars[i]!.brokerTimestampSec = t;
+    }
+    const q = quality(bars);
+    const asOf = new Date((bars[bars.length - 1]!.openTimeSec + 8 * STEP) * 1000).toISOString();
+    const ms = assessMifMarketStructure({
+      candles: bars,
+      providerSymbol: "XAUUSD",
+      timeframe: "H1",
+      quality: q,
+      assessmentTimestamp: asOf,
+    });
+    const lr = assessMifLiquidityReference({
+      candles: bars,
+      providerSymbol: "XAUUSD",
+      timeframe: "H1",
+      quality: q,
+      marketStructure: ms,
+      requireCanonicalGraph: true,
+      assessmentTimestamp: asOf,
+    });
+    expect(lr.historicalCoverageComplete).toBe(false);
+    expect(lr.coverageLimitations.join(",")).toMatch(/OBSERVATION_GAP|INSUFFICIENT|COVERAGE/i);
+    expect(lr.eligibleSweepEvents).toHaveLength(0);
+    for (const e of lr.sweepEvents) {
+      expect(e.analyticalEligible).toBe(false);
+      expect(e.withholdingReasons).toContain("INCOMPLETE_HISTORICAL_COVERAGE");
+    }
+  });
+});
+
+describe("current event freshness and invalidation", () => {
+  it("stale reference with recent interaction is not current eligible evidence", () => {
+    const rows: Row[] = [
+      { h: 100, l: 90, c: 95 },
+      { h: 110, l: 91, c: 100 },
+      { h: 130, l: 92, c: 120 },
+      { h: 120, l: 93, c: 110 },
+      { h: 119, l: 94, c: 110 },
+    ];
+    for (let i = 0; i < 90; i++) rows.push({ h: 115, l: 100, c: 108 });
+    rows.push({ h: 140, l: 110, c: 120 }); // recent reclaim far after swing
+    const { lr } = assess(rows);
+    const reclaim = lr.sweepEvents.filter((e) => e.reclaim === "YES");
+    expect(reclaim.length).toBeGreaterThan(0);
+    for (const e of reclaim) {
+      expect(e.referenceFreshnessBars).toBeGreaterThan(80);
+      expect(e.eventFreshnessBars).toBeLessThanOrEqual(80);
+      expect(e.withholdingReasons).toContain("REFERENCE_STALE");
+      expect(e.analyticalEligible).toBe(false);
+    }
+    expect(lr.eligibleSweepEvents).toHaveLength(0);
+  });
+
+  it("opposing same-observation events remain historical without invented sequence", () => {
+    const { lr } = assess(swingHighThen({ h: 140, l: 110, c: 120 }));
+    const byOpen = new Map<number, typeof lr.sweepEvents>();
+    for (const e of lr.sweepEvents) {
+      const list = byOpen.get(e.observationOpenTimeSec) ?? [];
+      list.push(e);
+      byOpen.set(e.observationOpenTimeSec, list);
+    }
+    for (const [, group] of byOpen) {
+      if (group.length < 2) continue;
+      const sides = new Set(group.map((e) => e.refSide));
+      if (sides.size < 2) continue;
+      const sortedA = selectPrimaryEligibleSweepEvent(group);
+      const sortedB = selectPrimaryEligibleSweepEvent([...group].reverse());
+      expect(sortedA?.eventId).toBe(sortedB?.eventId);
+    }
+    // Dedup: identity is not merely eventId uniqueness in one array — re-select is stable.
+    const once = selectPrimaryEligibleSweepEvent(lr.sweepEvents);
+    const twice = selectPrimaryEligibleSweepEvent(lr.sweepEvents);
+    expect(once?.eventId).toBe(twice?.eventId);
+  });
+});
+
 describe("typed liquidity evidence contract", () => {
-  it("includes observation revision, usable times, and withholding fields", () => {
+  it("maps observation vs reference availability and distinct series identity", () => {
     const { lr } = assess(swingHighThen({ h: 140, l: 110, c: 120 }));
     const typed = buildTypedLiquidityEvidence(lr);
     expect(typed).toBeTruthy();
-    expect(typed!.contractVersion).toBe("1.2.1");
+    expect(typed!.contractVersion).toBe("1.2.2");
     expect(typed!.consumedSeriesIdentity).toBeTruthy();
+    expect(typed!.consumedSeriesIdentity).not.toBe(typed!.inputIdentity);
     expect(typed!.primaryReference?.structuralAnchorLineage?.length).toBeGreaterThan(0);
     expect(typed!.eligibleSweepEvents.length).toBeGreaterThan(0);
     const e = typed!.eligibleSweepEvents[0]!;
     expect(e.observationRevisionKey).toBeTruthy();
+    expect(e.observationAvailabilityStatus).toBe("KNOWN");
+    expect(e.referenceAvailabilityStatus).toBe("KNOWN");
     expect(e.eventUsableTimeSec).toBeTruthy();
     expect(e.referenceUsableTimeSec).toBeTruthy();
     expect(e.reclaimQualified).toBe(true);
+    expect(e.causallyConfirmed).toBe(true);
+    expect(e.provisional).toBe(false);
     expect(Array.isArray(e.withholdingReasons)).toBe(true);
     expect(typed!.doesNotClaimRestingOrders).toBe(true);
   });
 });
 
+function validMifPayload(ctx: MifAiReasoningContext) {
+  const eid = ctx.availableEvidenceIds.includes("ls.liquidity_ref")
+    ? "ls.liquidity_ref"
+    : ctx.availableEvidenceIds[0]!;
+  return {
+    marketOverview: "HFM_MT5 XAUUSD analytical overview from supplied liquidity context.",
+    higherTimeframeAnalysis: "Higher timeframe context is not independently asserted.",
+    intermediateTimeframeAnalysis: "Intermediate liquidity reference is engine-derived.",
+    lowerTimeframeAnalysis: "Lower timeframe confirmation is not separately supplied.",
+    marketStructureAnalysis: "Structure is only what the supplied evidence states.",
+    marketRegimeAnalysis: "Regime is not claimed beyond the supplied context.",
+    liquidityAnalysis: "Liquidity notes are candle-derived structural references only.",
+    momentumAnalysis: "Momentum is not invented.",
+    displacementAnalysis: "Displacement follows closed excursion notes only.",
+    patternAnalysis: "No additional pattern is claimed.",
+    opportunityAnalysis: "Opportunity remains analytical and non-executable.",
+    rankingInterpretation:
+      "Ranking score measures analytical setup quality only; it is distinct from historical probability and is not win probability.",
+    probabilityInterpretation: "Probability unavailable (null); null is not zero.",
+    evidenceSummary: "Evidence summarized from supplied liquidity and candle refs.",
+    bullishScenario: {
+      side: "BULLISH",
+      status: "WAITING_FOR_CONFIRMATION",
+      summary: "Bullish path stays conditional on the supplied evidence.",
+      supportingEvidenceRefs: [eid],
+      contradictingEvidenceRefs: [],
+      missingEvidence: ["levels"],
+      confirmationConditions: ["CLOSED confirmation"],
+      invalidationConditions: ["Opposite structure"],
+      claimKinds: ["ENGINE_DERIVED"],
+      priceContextStatus: "LEVELS_NOT_PROVIDED",
+      priceContextNotes: ["No structured execution prices"],
+    },
+    bearishScenario: {
+      side: "BEARISH",
+      status: "DEVELOPING",
+      summary: "Bearish path is also considered.",
+      supportingEvidenceRefs: [],
+      contradictingEvidenceRefs: [eid],
+      missingEvidence: [],
+      confirmationConditions: ["CLOSED confirmation"],
+      invalidationConditions: ["Reclaim holds"],
+      claimKinds: ["HYPOTHESIS"],
+      priceContextStatus: "LEVELS_NOT_PROVIDED",
+      priceContextNotes: [],
+    },
+    scenarioComparison: "Neither side is an execution instruction.",
+    confirmationConditions: ["CLOSED confirmation"],
+    invalidationConditions: ["Opposite structure"],
+    missingInformation: ["Structured levels are not provided"],
+    contradictions: [],
+    reasoningConclusion: "Analytical only.",
+    reasoningLimitations: ["doesNotClaimRestingOrders"],
+    evidenceSupportStatus: "MODERATE_EVIDENCE_SUPPORT",
+    citedEvidenceRefs: [eid],
+  };
+}
+
+function pipelineWithLiquiditySweep() {
+  const rows = trendingReclaimSeries();
+  const h1 = barsFrom(rows);
+  const m15Step = 900;
+  const m15 = rows.map((r, i) => {
+    const t = T0 + i * m15Step;
+    return candle(t, {
+      timeframe: "M15",
+      open: r.o ?? r.c,
+      high: r.h,
+      low: r.l,
+      close: r.c,
+      ...authMeta(t, m15Step),
+    }, m15Step);
+  });
+  const asOf = new Date((T0 + (rows.length + 8) * STEP) * 1000).toISOString();
+  const result = runMifHfmOpportunityPipelineFromSeries(
+    {
+      providerSymbol: "XAUUSD",
+      primaryTimeframe: "H1",
+      timeframes: ["H1", "M15"],
+      series: [
+        {
+          timeframe: "H1",
+          bars: [],
+          candles: h1,
+          freshness: "HISTORICAL",
+          source: "HFM_MT5",
+          newestTimestampSec: h1[h1.length - 1]!.openTimeSec,
+        },
+        {
+          timeframe: "M15",
+          bars: [],
+          candles: m15,
+          freshness: "HISTORICAL",
+          source: "HFM_MT5",
+          newestTimestampSec: m15[m15.length - 1]!.openTimeSec,
+        },
+      ],
+      assessmentTimestamp: asOf,
+    },
+    { skipProbability: true, skipRanking: true },
+  );
+  return { result, asOf, h1 };
+}
+
 describe("OD pipeline positive and DTI consumption", () => {
-  it("pipeline can emit a liquidity sweep candidate with usable multi-TF regime context", () => {
-    const rows = trendingReclaimSeries();
-    const h1 = barsFrom(rows);
-    // M15 supplies OPPORTUNITY_STRATEGY role required by LIQUIDITY_SWEEP eligibility.
-    const m15Step = 900;
-    const m15 = rows.map((r, i) => {
-      const t = T0 + i * m15Step;
-      return candle(t, {
-        timeframe: "M15",
-        open: r.o ?? r.c,
-        high: r.h,
-        low: r.l,
-        close: r.c,
-        ...authMeta(t, m15Step),
-      }, m15Step);
-    });
-    const asOf = new Date((T0 + (rows.length + 8) * STEP) * 1000).toISOString();
-    const result = runMifHfmOpportunityPipelineFromSeries(
-      {
-        providerSymbol: "XAUUSD",
-        primaryTimeframe: "H1",
-        timeframes: ["H1", "M15"],
-        series: [
-          {
-            timeframe: "H1",
-            bars: [],
-            candles: h1,
-            freshness: "HISTORICAL",
-            source: "HFM_MT5",
-            newestTimestampSec: h1[h1.length - 1]!.openTimeSec,
-          },
-          {
-            timeframe: "M15",
-            bars: [],
-            candles: m15,
-            freshness: "HISTORICAL",
-            source: "HFM_MT5",
-            newestTimestampSec: m15[m15.length - 1]!.openTimeSec,
-          },
-        ],
-        assessmentTimestamp: asOf,
-      },
-      { skipProbability: true, skipRanking: true },
-    );
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it("pipeline emits explicit SELL liquidity-sweep candidate for controlled BUY_SIDE reclaim", () => {
+    const { result } = pipelineWithLiquiditySweep();
     expect(result.placesOrders).toBe(false);
     expect(result.acceptsForExecution).toBe(false);
-    expect(result.contextSummary?.hasLiquidityReference).toBe(true);
     const liq = (result.evidenceRefs ?? []).find((e) => e.family === "LIQUIDITY_REFERENCE");
     expect(liq?.presence).toBe("PRESENT");
-    const regimeEv = (result.evidenceRefs ?? []).find((e) => e.evidenceId === "ls.regime");
-    expect(regimeEv?.presence).not.toBe("INVALID");
-    expect(String(liq?.notes ?? "")).toMatch(/analyticalEligible=TRUE|eventId=/);
+    const notes = String(liq?.notes ?? "");
+    expect(notes).toContain("refSide=BUY_SIDE");
+    expect(notes).toContain("analyticalEligible=TRUE");
+    const eventId = /eventId=([^;]+)/.exec(notes)?.[1];
+    const refId = /refId=([^;]+)/.exec(notes)?.[1];
+    expect(eventId).toBeTruthy();
+    expect(refId).toBeTruthy();
     const sweepCandidates = (result.detection?.candidates ?? []).filter(
       (c) => c.strategyId === "LIQUIDITY_SWEEP",
     );
-    expect(sweepCandidates.length).toBeGreaterThan(0);
-    // MTF partial alignment may force NEEDS_CONFIRMATION — still a pipeline-generated candidate.
-    expect(["DETECTED", "NEEDS_CONFIRMATION"]).toContain(sweepCandidates[0]!.status);
-    expect(sweepCandidates[0]!.acceptsForExecution).toBe(false);
-    expect(["BUY", "SELL"]).toContain(sweepCandidates[0]!.direction);
+    expect(sweepCandidates).toHaveLength(1);
+    const cand = sweepCandidates[0]!;
+    expect(cand.direction).toBe("SELL");
+    expect(["DETECTED", "NEEDS_CONFIRMATION"]).toContain(cand.status);
+    expect(cand.acceptsForExecution).toBe(false);
+    // noteValue uppercases identity tokens; compare case-insensitively.
+    expect(String(cand.rationale ?? "").toUpperCase()).toContain(`EVENTID=${eventId!.toUpperCase()}`);
+    expect(String(cand.rationale ?? "").toUpperCase()).toContain(`REFID=${refId!.toUpperCase()}`);
   });
 
-  it("DTI reuses liquidity reference assessment identity without inventing events", () => {
+  it("DTI reuses liquidity assessment and retains lifecycle applicability", () => {
     const { lr, ms, asOf, q } = assess(swingHighThen({ h: 140, l: 110, c: 120 }));
+    expect(lr.primaryReference?.lifecycle).toBe("RECLAIMED");
+    expect(lr.eligibleSweepEvents[0]?.eventId).toBeTruthy();
     const dti = assessMifDeepTechnicalIntelligence({
       providerSymbol: "XAUUSD",
       primaryTimeframe: "H1",
@@ -631,6 +992,222 @@ describe("OD pipeline positive and DTI consumption", () => {
     });
     expect(dti.primarySnapshot?.liquidityAssessmentId).toBe(lr.assessmentId);
     expect(dti.capabilityMatrix.liquidity).toBe("REUSED_AND_VERIFIED");
-    expect(String(JSON.stringify(dti))).toContain(lr.assessmentId);
+    const serialized = JSON.stringify(dti);
+    expect(serialized).toContain(lr.assessmentId);
+    // Limited consumer contract: DTI reuses assessment identity; event ledger is A3/OD scope.
+    expect(dti.limitations.join(" ")).toMatch(/orchestrator|reuses existing|does not recompute/i);
+    expect(lr.eligibleSweepEvents[0]!.analyticalEligible).toBe(true);
+    expect(lr.eligibleSweepEvents[0]!.causallyConfirmed).toBe(true);
+  });
+
+  it("MIF route from genuine pipeline OD: one HTTP eligible, zero when denied", async () => {
+    const { result: pipeline } = pipelineWithLiquiditySweep();
+    const sweep = (pipeline.detection?.candidates ?? []).find((c) => c.strategyId === "LIQUIDITY_SWEEP");
+    expect(sweep).toBeTruthy();
+    const liq = (pipeline.evidenceRefs ?? []).find((e) => e.family === "LIQUIDITY_REFERENCE");
+    const candleEv = (pipeline.evidenceRefs ?? []).find((e) => e.family === "CANDLE_CONFIRMATION");
+    expect(liq).toBeTruthy();
+    const liqNotes = String(liq?.notes ?? "");
+    const eventId = /eventId=([^;]+)/.exec(liqNotes)?.[1];
+    const refId = /refId=([^;]+)/.exec(liqNotes)?.[1];
+    expect(eventId).toBeTruthy();
+    expect(refId).toBeTruthy();
+
+    const eligibleResult = {
+      ...pipeline,
+      providerId: "HFM_MT5",
+      dataQualityStatus: "VALID",
+      approvedForAiReasoning: true,
+      phase2Quality: { status: "VALID", approvedForAiReasoning: true },
+      evidenceRefs: [liq!, candleEv].filter(Boolean),
+      detection: {
+        candidates: [{
+          candidateId: sweep!.candidateId,
+          strategyId: "LIQUIDITY_SWEEP",
+          direction: sweep!.direction,
+          status: sweep!.status,
+          notes: [liqNotes, String(candleEv?.notes ?? "")],
+        }],
+      },
+      candidateCount: 1,
+      placesOrders: false,
+      mutatesBroker: false,
+      acceptsForExecution: false,
+      doesNotApproveAiReasoning: true,
+    };
+
+    const ctx = buildMifAiReasoningContext({ result: eligibleResult as never });
+    const payload = validMifPayload(ctx);
+    const grounded = validateAndGroundMifAiReasoningOutput(JSON.stringify(payload), ctx);
+    expect(grounded.ok).toBe(true);
+
+    let http = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        http += 1;
+        const body = String(init?.body ?? "");
+        expect(body).toContain(eventId!);
+        expect(body).toContain(refId!);
+        return new Response(
+          JSON.stringify({
+            choices: [{ message: { content: JSON.stringify(payload) } }],
+            usage: { prompt_tokens: 1, completion_tokens: 1 },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }),
+    );
+    const chatJson = vi.fn(async (input: { system: string; user: string }) => {
+      expect(input.user).toContain(eventId!);
+      return openAiChatJson({
+        apiKey: "sk-test-dummy-not-paid",
+        model: "gpt-test",
+        system: input.system,
+        user: input.user,
+        timeoutMs: 15_000,
+      });
+    });
+    const run = await runMifAiMarketReasoning({
+      result: eligibleResult as never,
+      chatJson: chatJson as never,
+    });
+    expect(chatJson).toHaveBeenCalledTimes(1);
+    expect(http).toBe(1);
+    expect(run.status).toBe("SUCCESS");
+    expect(run.placesOrders).toBe(false);
+
+    http = 0;
+    chatJson.mockClear();
+    const denied = await runMifAiMarketReasoning({
+      result: {
+        ...eligibleResult,
+        dataQualityStatus: "BLOCKED",
+        approvedForAiReasoning: false,
+        phase2Quality: { status: "BLOCKED", approvedForAiReasoning: false },
+      } as never,
+      chatJson: chatJson as never,
+    });
+    expect(chatJson).toHaveBeenCalledTimes(0);
+    expect(http).toBe(0);
+    expect(denied.status).toBe("BLOCKED_BY_DATA_QUALITY");
+
+    const invalid = validateAndGroundMifAiReasoningOutput(
+      JSON.stringify({ status: "SUCCESS", placesOrders: true }),
+      ctx,
+    );
+    expect(invalid.ok).toBe(false);
+  });
+
+  it("Charts typed liquidity preserves distinct observation/reference availability", () => {
+    const rows = swingHighThen({ h: 140, l: 110, c: 120 });
+    const historical = rows.map((r, i) => {
+      const t = T0 + i * STEP;
+      return {
+        symbol: "XAUUSD",
+        provider: "HFM_MT5" as const,
+        timeframe: "H1",
+        timestamp: t,
+        open: r.o ?? r.c,
+        high: r.h,
+        low: r.l,
+        close: r.c,
+        tickVolume: 10,
+        realVolume: null,
+        volumeType: "tick" as const,
+        provenance: "native" as const,
+        isCurrent: false,
+        sourceTimestamp: t,
+        normalizedAt: new Date((t + STEP) * 1000).toISOString(),
+        closeTimeSec: t + STEP,
+        availableAtUtcSec: t + STEP,
+        availabilityStatus: "KNOWN",
+        timebase: "UTC",
+        timestampNormalizationStatus: "NORMALIZED",
+        openTimeUtc: t,
+        brokerUtcOffsetSec: 0,
+      };
+    });
+    const capturedAt = new Date((T0 + (rows.length + 8) * STEP) * 1000).toISOString();
+    const snapshot = {
+      snapshotId: "snap-p42-remediation",
+      snapshotHash: "e".repeat(64),
+      hashVersion: "hfm-analysis-snapshot-v1",
+      provider: "HFM_MT5",
+      symbol: "XAUUSD",
+      capturedAt,
+      chartTimeframeAtStart: "H1",
+      timeframes: {
+        H1: {
+          timeframe: "H1",
+          symbol: "XAUUSD",
+          historical,
+          current: null,
+          candleCount: historical.length,
+          oldestTimestamp: historical[0]!.timestamp,
+          newestTimestamp: historical[historical.length - 1]!.timestamp,
+          freshness: "LIVE" as const,
+          connectionStatus: "CONNECTED",
+          validationStatus: "ok" as const,
+          sourceProvenance: "HFM_MT5",
+          errors: [],
+        },
+      },
+      quote: {
+        symbol: "XAUUSD",
+        bid: 112,
+        ask: 112.1,
+        spread: 0.1,
+        brokerTimestamp: T0 + rows.length * STEP,
+        receiveTimestamp: capturedAt,
+        freshness: "LIVE",
+        acquisition: "test",
+      },
+      dataQuality: {
+        status: "VALID",
+        approvedForAiReasoning: true,
+        errors: [],
+        warnings: [],
+        policyNote: "test",
+      },
+      synchronization: {
+        status: "VALID",
+        symbol: "XAUUSD",
+        timeframesPresent: ["H1"],
+        timeframesMissing: [],
+        latestQuoteTimestamp: T0 + rows.length * STEP,
+        latestCandleByTf: {},
+        warnings: [],
+        errors: [],
+      },
+      placesOrders: false,
+      mutatesBroker: false,
+      acceptsForExecution: false,
+    };
+    const out = buildTypedStructuralEvidenceFromChartsSnapshot({
+      snapshot: snapshot as never,
+      assessmentTimestamp: capturedAt,
+    });
+    expect(out.typedLiquidity).toBeTruthy();
+    expect(out.typedLiquidity!.contractVersion).toBe("1.2.2");
+    expect(out.typedLiquidity!.consumedSeriesIdentity).not.toBe(out.typedLiquidity!.inputIdentity);
+    if (out.typedLiquidity!.eligibleSweepEvents.length > 0) {
+      const e = out.typedLiquidity!.eligibleSweepEvents[0]!;
+      expect(e.observationAvailabilityStatus).toBeTruthy();
+      expect(e.referenceAvailabilityStatus).toBeTruthy();
+      expect(e.causallyConfirmed).toBe(true);
+      expect(e.provisional).toBe(false);
+    }
+  });
+});
+
+describe("current eligibility invalidation helper", () => {
+  it("applyCurrentEligibilityInvalidation is deterministic for repeated evaluation", () => {
+    const { lr } = assess(swingHighThen({ h: 140, l: 110, c: 120 }));
+    const once = applyCurrentEligibilityInvalidation(lr.sweepEvents ?? []);
+    const twice = applyCurrentEligibilityInvalidation(once);
+    expect(twice.map((e) => e.eventId)).toEqual(once.map((e) => e.eventId));
+    expect(selectPrimaryEligibleSweepEvent(twice)?.eventId)
+      .toBe(selectPrimaryEligibleSweepEvent(once)?.eventId);
   });
 });
