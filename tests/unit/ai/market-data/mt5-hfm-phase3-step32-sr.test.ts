@@ -909,13 +909,19 @@ describe("Twelve HFM timeframes A2 path", () => {
       expect(sr.contractVersion).toBe("1.2.0");
       expect(sr.engineVersion).toBe("1.2.0");
       if (tf === "D1" || tf === "W1") {
-        // Session authority may withhold strict confirmation; disposition must be explicit.
+        // Session calendars are not invented; unverified weekend-sized continuity cannot
+        // be represented as proven-complete analytical eligibility.
         if (sr.status === "BLOCKED" || sr.status === "INSUFFICIENT_DATA") {
           expect(String(sr.diagnosticsSummary || "").length).toBeGreaterThan(0);
           expect(sr.analyticalPrimaryBoundary).toBeNull();
         } else if (sr.analyticalPrimaryBoundary) {
-          expect(sr.analyticalPrimaryBoundary.lifecycle).toBe("ACTIVE");
           expect(sr.analyticalPrimaryBoundary.zoneRevisionId).toBeTruthy();
+          if (sr.analyticalPrimaryBoundary.lifecycleCoverageComplete === true) {
+            expect(sr.analyticalPrimaryBoundary.lifecycle).toBe("ACTIVE");
+            expect(sr.analyticalPrimaryBoundary.analyticalEligible).toBe(true);
+          } else {
+            expect(sr.analyticalPrimaryBoundary.analyticalEligible).not.toBe(true);
+          }
         }
       } else if (sr.analyticalPrimaryBoundary) {
         expect(sr.analyticalPrimaryBoundary.lifecycle).toBe("ACTIVE");

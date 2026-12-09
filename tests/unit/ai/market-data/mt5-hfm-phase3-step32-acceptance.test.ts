@@ -2,6 +2,9 @@
  * Phase 3 Step 3.2 final focused contract/integration acceptance.
  */
 import { describe, it, expect, vi, afterEach } from "vitest";
+import { promises as fs } from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { DEFAULT_STRUCTURE_PARAMS } from "../../../../ai/forex-structure/params.js";
 import { buildStructureZones } from "../../../../ai/forex-structure/zones.js";
 import { assessMifMarketStructure } from "../../../../ai/market-data/mt5-hfm/mif/analysis/market-structure/assess-market-structure.js";
@@ -10,6 +13,8 @@ import { buildTypedSrEvidence } from "../../../../ai/market-data/mt5-hfm/mif/ana
 import { buildProductionEvidenceRefs } from "../../../../ai/market-data/mt5-hfm/mif/production-integration/build-evidence.js";
 import { assessMifDataIntegrity, baseCanonicalCandle } from "../../../../ai/market-data/mt5-hfm/mif/index.js";
 import type { MifCanonicalCandle } from "../../../../ai/market-data/mt5-hfm/mif/index.js";
+import { resolveComparableClose } from "../../../../ai/market-data/mt5-hfm/mif/analysis/market-structure/evidence-availability.js";
+import { mifCandlesToStructureCandles } from "../../../../ai/market-data/mt5-hfm/mif/analysis/adapter/mif-to-structure-candle.js";
 import { buildMifAiReasoningContext } from "../../../../ai/market-data/mt5-hfm/mif/ai-market-reasoning/context-builder.js";
 import {
   buildMifAiReasoningSystemPrompt,
@@ -22,19 +27,38 @@ import {
   openAiChatJson,
   openAiChatMultimodalJson,
 } from "../../../../ai/forex-ai/snapshot-openai/openai-client.js";
+import * as openAiConfig from "../../../../ai/forex-ai/snapshot-openai/config-store.js";
 import { buildTypedStructuralEvidenceFromChartsSnapshot } from "../../../../ai/market-data/mt5-hfm/analysis/reasoning/structural-evidence-from-snapshot.js";
 import { buildHfmUnifiedAiAnalysisInput } from "../../../../ai/market-data/mt5-hfm/analysis/reasoning/unified-input.js";
 import {
   buildHfmReasoningSystemPrompt,
   buildHfmReasoningUserPrompt,
 } from "../../../../ai/market-data/mt5-hfm/analysis/reasoning/prompts.js";
-import { validateHfmReasoningModelResponse } from "../../../../ai/market-data/mt5-hfm/analysis/reasoning/validate-response.js";
+import {
+  buildMockValidReasoningPayload,
+  validateHfmReasoningModelResponse,
+} from "../../../../ai/market-data/mt5-hfm/analysis/reasoning/validate-response.js";
+import * as reasoningContextGate from "../../../../ai/market-data/mt5-hfm/analysis/reasoning/context-gate.js";
+import {
+  __resetReasoningJobStateForTests,
+  __setHfmReasoningStorageForTests,
+  HfmReasoningStorage,
+  runHfmAiReasoning,
+} from "../../../../ai/market-data/mt5-hfm/analysis/reasoning/index.js";
+import {
+  __setHfmAnalysisStorageForTests,
+  HfmAnalysisStorage,
+} from "../../../../ai/market-data/mt5-hfm/analysis/index.js";
 import { runMifHfmOpportunityPipelineFromSeries } from "../../../../ai/market-data/mt5-hfm/mif/production-integration/run-pipeline.js";
 
 const T0 = 1_700_000_000;
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  __resetReasoningJobStateForTests();
+  __setHfmReasoningStorageForTests(null);
+  __setHfmAnalysisStorageForTests(null);
 });
 
 function authBar(
@@ -286,23 +310,137 @@ describe("Causal observation authority + formation boundary", () => {
   });
 });
 
+describe("Shared timestamp authority contract", () => {
+  it("contradictory raw/normalized yields UNAVAILABLE before AUTHORITATIVE stamp", () => {
+    const c = candle(T0, {
+      timebase: "UTC",
+      timestampNormalizationStatus: "NORMALIZED",
+      brokerUtcOffsetSec: 0,
+      openTimeUtc: T0 + 7200, // contradicts openTimeSec
+      closeTimeSec: T0 + 3600,
+    });
+    const r = resolveComparableClose(c, "H1");
+    expect(r.kind).toBe("UNAVAILABLE");
+    expect(r.reasonCodes).toContain("CONTRADICTORY_RAW_AND_NORMALIZED_TIME");
+
+    const adapted = mifCandlesToStructureCandles({
+      candles: [c],
+      providerSymbol: "XAUUSD",
+      timeframe: "H1",
+    });
+    expect(adapted.structureCandles[0]?.comparableCloseKind).toBe("UNAVAILABLE");
+    const z = buildStructureZones(
+      adapted.structureCandles,
+      adapted.closedCount,
+      knownSwings(0, T0),
+      DEFAULT_STRUCTURE_PARAMS,
+      { mode: "causal" },
+    );
+    // Precomputed UNAVAILABLE stamp cannot establish contacts; coverage incomplete.
+    expect((z[0]?.rawOverlapCount ?? 0)).toBe(0);
+    expect(z[0]?.lifecycleCoverageComplete).not.toBe(true);
+  });
+
+  it("valid negative and positive broker offsets with openTimeUtc are AUTHORITATIVE", () => {
+    const neg = candle(T0, {
+      timebase: "BROKER_SERVER" as never,
+      timestampNormalizationStatus: "RAW" as never,
+      brokerUtcOffsetSec: -3600,
+      openTimeUtc: T0 + 3600,
+      closeTimeSec: T0 + 3600,
+    });
+    expect(resolveComparableClose(neg, "H1").kind).toBe("AUTHORITATIVE_CLOSE");
+    const pos = candle(T0, {
+      timebase: "BROKER_SERVER" as never,
+      timestampNormalizationStatus: "RAW" as never,
+      brokerUtcOffsetSec: 3600,
+      openTimeUtc: T0 - 3600,
+      closeTimeSec: T0 + 3600,
+    });
+    expect(resolveComparableClose(pos, "H1").kind).toBe("AUTHORITATIVE_CLOSE");
+  });
+
+  it("forged AUTHORITATIVE stamp still fails C25 contradiction gate", () => {
+    const usable = T0 + 6 * 3600;
+    const bars = Array.from({ length: 12 }, (_, i) =>
+      authBar(i, {
+        openTimeUtc: T0 + i * 3600 + 7200,
+        brokerUtcOffsetSec: 0,
+        comparableCloseKind: "AUTHORITATIVE_CLOSE",
+        comparableCloseSec: T0 + i * 3600 + 3600,
+      }),
+    );
+    const z = buildStructureZones(bars, 12, knownSwings(5, usable), DEFAULT_STRUCTURE_PARAMS, {
+      mode: "causal",
+    });
+    expect(z[0]?.rawOverlapCount ?? 0).toBe(0);
+    expect(z[0]?.lifecycleCoverageComplete).toBe(false);
+    expect(z[0]?.status).toBe("UNKNOWN");
+  });
+});
+
 describe("Lifecycle as-of with string availableAt only", () => {
   it("late availableAt string after cutoff cannot contribute contact/break", () => {
-    const bars = series(40);
-    // Final non-swing observation: close before as-of, availableAt after, no availableAtUtcSec.
-    const tip = bars[35]!;
-    const asOfSec = tip.closeTimeSec!; // close at as-of
+    const usable = T0 + 6 * 3600;
+    const asOfSec = T0 + 10 * 3600;
+    const baseline = Array.from({ length: 16 }, (_, i) => authBar(i));
+    const zBase = buildStructureZones(
+      baseline,
+      16,
+      knownSwings(5, usable),
+      DEFAULT_STRUCTURE_PARAMS,
+      { mode: "causal", consumerAsOfSec: asOfSec },
+    );
+    expect(zBase[0]).toBeTruthy();
+    expect(zBase[0]!.lifecycleCoverageComplete).toBe(true);
+    expect(zBase[0]!.status).toBe("ACTIVE");
+    const baseOverlap = zBase[0]!.rawOverlapCount;
+    const baseBreak = zBase[0]!.firstBreakOpenTimeSec ?? null;
+    const baseRev = zBase[0]!.zoneRevisionId;
+
+    // Late observation: close at as-of, availableAt after, string-only availability (no UtcSec).
+    const late = Array.from({ length: 16 }, (_, i) => authBar(i));
+    const tip = late[10]!;
+    const tipOpen = tip.time;
     delete (tip as { availableAtUtcSec?: number | null }).availableAtUtcSec;
     (tip as { availableAt?: string }).availableAt = new Date((asOfSec + 7200) * 1000).toISOString();
+    tip.low = 50;
+    tip.close = 50;
+    tip.high = 50.2;
+
+    const zLate = buildStructureZones(
+      late,
+      16,
+      knownSwings(5, usable),
+      DEFAULT_STRUCTURE_PARAMS,
+      { mode: "causal", consumerAsOfSec: asOfSec },
+    );
+    expect(zLate[0]).toBeTruthy();
+    expect(zLate[0]!.rawOverlapCount).toBe(baseOverlap);
+    expect(zLate[0]!.firstBreakOpenTimeSec ?? null).toBe(baseBreak);
+    expect(zLate[0]!.zoneRevisionId).toBe(baseRev);
+    // Exclusion is proven by unchanged counts/revision — not by equality with tip open.
+    expect(zLate[0]!.firstBreakOpenTimeSec === tipOpen).toBe(false);
+    expect(zLate[0]!.rawOverlapCount).toBe(4); // bars 6..9 only under asOf=10h
+
+    // A2 path: string availableAt after cutoff cannot create a new eligible primary from tip.
+    const bars = series(60);
+    const tipIdx = 50;
+    const asOfIso = new Date((T0 + 70 * 3600) * 1000).toISOString();
+    const tipBar = bars[tipIdx]!;
+    delete (tipBar as { availableAtUtcSec?: number | null }).availableAtUtcSec;
+    (tipBar as { availableAt?: string }).availableAt = new Date((T0 + 80 * 3600) * 1000).toISOString();
+    tipBar.low = 50;
+    tipBar.close = 50;
     const q = quality(bars);
     const ms = assessMifMarketStructure({
       candles: bars,
       providerSymbol: "XAUUSD",
       timeframe: "H1",
       quality: q,
-      assessmentTimestamp: new Date(asOfSec * 1000).toISOString(),
+      assessmentTimestamp: asOfIso,
     });
-    const srEarly = assessMifSupportResistance({
+    const sr = assessMifSupportResistance({
       candles: bars,
       providerSymbol: "XAUUSD",
       timeframe: "H1",
@@ -310,53 +448,96 @@ describe("Lifecycle as-of with string availableAt only", () => {
       marketStructure: ms,
       requireCanonicalGraph: true,
       requireAsOfApplicability: true,
-      assessmentTimestamp: new Date(asOfSec * 1000).toISOString(),
+      assessmentTimestamp: asOfIso,
     });
-    // Tip with availability after as-of must not drive strength via that observation.
-    if (srEarly.boundaries[0]) {
-      const b = srEarly.boundaries[0]!;
-      expect(b.lastTouchOpenTimeSec == null || b.lastTouchOpenTimeSec <= tip.openTimeSec).toBe(true);
-      if (b.firstBreakOpenTimeSec != null) {
-        expect(b.firstBreakOpenTimeSec).toBeLessThanOrEqual(tip.openTimeSec);
-      }
+    if (sr.analyticalPrimaryBoundary) {
+      expect(sr.analyticalPrimaryBoundary.analyticalEligible).toBe(true);
+      expect(sr.analyticalPrimaryBoundary.firstBreakOpenTimeSec === tipBar.openTimeSec).toBe(false);
+      expect(sr.analyticalPrimaryBoundary.lastTouchOpenTimeSec === tipBar.openTimeSec).toBe(false);
+    } else {
+      expect(sr.analyticalPrimaryBoundary).toBeNull();
+      expect(String(sr.diagnosticsSummary || "").length).toBeGreaterThan(0);
     }
   });
 });
 
 describe("Production gap coverage via adapter", () => {
   it("unresolved missing interval on HFM series yields incomplete causal coverage", () => {
-    const bars = series(30);
-    // Remove bars 15-17 to create an H1 gap without inventing session calendars.
-    const gapped = [...bars.slice(0, 15), ...bars.slice(18)];
-    const q = quality(gapped);
-    const asOf = new Date((T0 + 40 * 3600) * 1000).toISOString();
-    const ms = assessMifMarketStructure({
+    const usable = T0 + 6 * 3600;
+    // Continuous H1 bars with an unresolved missing interval inside post-formation window.
+    const bars = Array.from({ length: 20 }, (_, i) => authBar(i));
+    bars[10] = { ...bars[10]!, observationGapAfter: true };
+    const z = buildStructureZones(bars, 20, knownSwings(5, usable), DEFAULT_STRUCTURE_PARAMS, {
+      mode: "causal",
+    });
+    expect(z[0]?.lifecycleCoverageComplete).toBe(false);
+    expect(z[0]?.status).toBe("UNKNOWN");
+
+    // Real adapter path: remove bars to create H1 discontinuity, then C25 via A2.
+    const src = series(40);
+    const gapped = [...src.slice(0, 12), ...src.slice(15)];
+    const adapted = mifCandlesToStructureCandles({
       candles: gapped,
       providerSymbol: "XAUUSD",
       timeframe: "H1",
-      quality: q,
-      assessmentTimestamp: asOf,
     });
-    const sr = assessMifSupportResistance({
-      candles: gapped,
+    expect(adapted.structureCandles.some((c) => c.observationGapAfter === true)).toBe(true);
+    const gapIdx = adapted.structureCandles.findIndex((c) => c.observationGapAfter === true);
+    expect(gapIdx).toBeGreaterThanOrEqual(0);
+    // Zone formed before the gap so lifecycle scan must observe the gap marker.
+    const earlyUsable = adapted.structureCandles[Math.max(0, gapIdx - 3)]!.time;
+    const earlyFormation = Math.max(0, gapIdx - 4);
+    const z2 = buildStructureZones(
+      adapted.structureCandles,
+      adapted.closedCount,
+      knownSwings(earlyFormation, earlyUsable),
+      DEFAULT_STRUCTURE_PARAMS,
+      { mode: "causal" },
+    );
+    expect(z2[0]?.lifecycleCoverageComplete).toBe(false);
+    // Break may still be recorded; incomplete coverage must not claim ACTIVE eligibility.
+    expect(z2[0]?.status === "UNKNOWN" || z2[0]?.lifecycleCoverageComplete === false).toBe(true);
+  });
+
+  it("D1 weekend-sized jump is not proven-complete coverage", () => {
+    const step = 86400;
+    const bars: MifCanonicalCandle[] = [];
+    for (let i = 0; i < 20; i++) {
+      // Insert a 2-day jump after bar 10 (weekend-sized; not invented as observationGap).
+      const t = i <= 10 ? T0 + i * step : T0 + (i + 1) * step;
+      bars.push(
+        candle(t, {
+          timeframe: "D1" as never,
+          closeTimeSec: t + step,
+          availableAt: new Date((t + step) * 1000).toISOString(),
+          open: 100 + Math.sin(i / 3),
+          high: 101 + Math.sin(i / 3),
+          low: 99 + Math.sin(i / 3),
+          close: 100.2 + Math.sin(i / 3),
+        }),
+      );
+    }
+    const adapted = mifCandlesToStructureCandles({
+      candles: bars,
       providerSymbol: "XAUUSD",
-      timeframe: "H1",
-      quality: q,
-      marketStructure: ms,
-      requireCanonicalGraph: true,
-      assessmentTimestamp: asOf,
+      timeframe: "D1",
     });
-    // With a real adapter-marked gap, analytical primary must not claim complete coverage.
-    if (sr.boundaries.length) {
-      const anyIncomplete = sr.boundaries.some((b) => b.lifecycleCoverageComplete === false);
-      const anyUnknown = sr.boundaries.some((b) => b.lifecycle === "UNKNOWN");
-      expect(anyIncomplete || anyUnknown || sr.analyticalPrimaryBoundary == null).toBe(true);
-    }
-    expect(sr.analyticalPrimaryBoundary == null || sr.analyticalPrimaryBoundary.lifecycleCoverageComplete === true)
-      .toBe(true);
-    if (sr.analyticalPrimaryBoundary) {
-      expect(sr.analyticalPrimaryBoundary.analyticalEligible).toBe(true);
-    }
+    expect(adapted.structureCandles.some((c) => c.coverageContinuityUnverifiedAfter === true)).toBe(true);
+    expect(adapted.structureCandles.some((c) => c.observationGapAfter === true)).toBe(false);
+    const unverifiedIdx = adapted.structureCandles.findIndex(
+      (c) => c.coverageContinuityUnverifiedAfter === true,
+    );
+    const earlyUsable = adapted.structureCandles[Math.max(0, unverifiedIdx - 3)]!.time;
+    const earlyFormation = Math.max(0, unverifiedIdx - 4);
+    const z = buildStructureZones(
+      adapted.structureCandles,
+      adapted.closedCount,
+      knownSwings(earlyFormation, earlyUsable),
+      DEFAULT_STRUCTURE_PARAMS,
+      { mode: "causal" },
+    );
+    expect(z[0]?.lifecycleCoverageComplete).toBe(false);
+    expect(z[0]?.status === "UNKNOWN" || z[0]?.lifecycleCoverageComplete === false).toBe(true);
   });
 });
 
@@ -558,25 +739,6 @@ describe("MIF wire from genuine evidence builder output", () => {
       citedEvidenceRefs: [srRef.evidenceId],
     };
 
-    const chatJson = vi.fn(async (input: { user: string }) => {
-      expect(input.user).toContain(zoneRev);
-      return {
-        ok: true,
-        model: "fixture",
-        latencyMs: 1,
-        data: grounded,
-        error: null,
-        requestId: "r1",
-        attempts: 1,
-        retryable: false,
-        usage: { prompt_tokens: 1, completion_tokens: 1 },
-        rawText: JSON.stringify(grounded),
-      };
-    });
-    const run = await runMifAiMarketReasoning({ result, chatJson: chatJson as any });
-    expect(chatJson).toHaveBeenCalledTimes(1);
-    expect(run.placesOrders).toBe(false);
-
     let http = 0;
     vi.stubGlobal(
       "fetch",
@@ -585,29 +747,54 @@ describe("MIF wire from genuine evidence builder output", () => {
         expect(String(init?.body ?? "")).toContain(zoneRev);
         return new Response(
           JSON.stringify({
-            choices: [{ message: { content: JSON.stringify({ ok: true }) } }],
+            choices: [{ message: { content: JSON.stringify(grounded) } }],
             usage: { prompt_tokens: 1, completion_tokens: 1 },
           }),
           { status: 200, headers: { "content-type": "application/json" } },
         );
       }),
     );
-    const system = buildMifAiReasoningSystemPrompt();
-    const body = buildOpenAiChatJsonBody({ model: "gpt-test", system, user });
-    expect(JSON.stringify(body)).toContain(zoneRev);
-    const chat = await openAiChatJson({
-      apiKey: "sk-test-dummy-not-paid",
-      model: "gpt-test",
-      system,
-      user,
-      timeoutMs: 15_000,
+    // Actual admission/engine boundary: chatJson delegates to real OpenAI client (intercepted HTTP).
+    const chatJson = vi.fn(async (input: { system: string; user: string }) => {
+      expect(input.user).toContain(zoneRev);
+      return openAiChatJson({
+        apiKey: "sk-test-dummy-not-paid",
+        model: "gpt-test",
+        system: input.system,
+        user: input.user,
+        timeoutMs: 15_000,
+      });
     });
-    expect(chat.ok).toBe(true);
+    const run = await runMifAiMarketReasoning({ result, chatJson: chatJson as any });
+    expect(chatJson).toHaveBeenCalledTimes(1);
     expect(http).toBe(1);
+    expect(run.placesOrders).toBe(false);
+    expect(run.status).not.toBe("BLOCKED_BY_DATA_QUALITY");
+    expect(JSON.stringify(buildOpenAiChatJsonBody({
+      model: "gpt-test",
+      system: buildMifAiReasoningSystemPrompt(),
+      user,
+    }))).toContain(zoneRev);
   });
 
   it("denied BLOCKED quality → zero chatJson dispatches", async () => {
-    const chatJson = vi.fn(async () => ({ ok: true, data: {}, rawText: "{}" }));
+    let http = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        http += 1;
+        return new Response("{}", { status: 200 });
+      }),
+    );
+    const chatJson = vi.fn(async (input: { system: string; user: string }) =>
+      openAiChatJson({
+        apiKey: "sk-test-dummy-not-paid",
+        model: "gpt-test",
+        system: input.system,
+        user: input.user,
+        timeoutMs: 15_000,
+      }),
+    );
     const run = await runMifAiMarketReasoning({
       result: {
         contractId: "kwizera.mif.production-integration.v1",
@@ -643,6 +830,7 @@ describe("MIF wire from genuine evidence builder output", () => {
     });
     expect(run.status).toBe("BLOCKED_BY_DATA_QUALITY");
     expect(chatJson).toHaveBeenCalledTimes(0);
+    expect(http).toBe(0);
   });
 });
 
@@ -794,26 +982,22 @@ describe("Charts multimodal with validator-compatible response", () => {
     const tinyPng =
       "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
     const analysisId = "analysis-acc";
-    const synthetic = {
-      schemaVersion: "hfm-reasoning-response-v1",
-      analysisId,
+    const expectedIds = {
+      symbol: "XAUUSD",
       contextId: "ctx-acc",
       snapshotId: "snap-acc",
       snapshotHash: "d".repeat(64),
-      symbol: "XAUUSD",
-      model: "gpt-test",
-      marketOverview: "analytical only",
+      model: "gpt-6-luna",
+      analysisId,
+    };
+    const synthetic = buildMockValidReasoningPayload({
+      ...expectedIds,
+      action: "NO_TRADE",
+    });
+    // Preserve critical S/R limitations into validator-visible uncertainties/evidence.
+    (synthetic as { evidence?: { observedFacts?: string[]; uncertainties?: string[] } }).evidence = {
       observedFacts: [`zoneRevisionId=${zoneRev}`],
-      interpretations: ["structure context"],
       uncertainties: fromSnap.typedSr!.limitations.slice(0, 2),
-      missingData: [],
-      decisionStatus: "WAITING_FOR_CONFIRMATION",
-      scenarios: [],
-      priceContextStatus: "NOT_APPLICABLE",
-      evidenceSupportStatus: "INSUFFICIENT_EVIDENCE",
-      placesOrders: false,
-      mutatesBroker: false,
-      acceptsForExecution: false,
     };
 
     let captured: string | null = null;
@@ -832,7 +1016,7 @@ describe("Charts multimodal with validator-compatible response", () => {
     );
     const chat = await openAiChatMultimodalJson({
       apiKey: "sk-test-dummy-not-paid",
-      model: "gpt-test",
+      model: "gpt-6-luna",
       system,
       userText,
       images: [
@@ -847,7 +1031,7 @@ describe("Charts multimodal with validator-compatible response", () => {
     expect(captured).toContain("image_url");
     expect(captured).toContain(String(zoneRev));
     expect(JSON.stringify(buildOpenAiMultimodalChatJsonBody({
-      model: "gpt-test",
+      model: "gpt-6-luna",
       system,
       userText,
       images: [{ mimeType: "image/png", base64: tinyPng }],
@@ -855,48 +1039,210 @@ describe("Charts multimodal with validator-compatible response", () => {
 
     const validated = validateHfmReasoningModelResponse({
       raw: synthetic,
+      expected: expectedIds,
+      instrument: null,
+      grounding: null,
+    });
+    expect(validated.ok).toBe(true);
+
+    // Actual production Charts reasoning engine (isolated gate/config/transport).
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "hfm-acc-reason-"));
+    const reasonStore = new HfmReasoningStorage(tmp);
+    const analysisStore = new HfmAnalysisStorage(tmp);
+    __setHfmReasoningStorageForTests(reasonStore);
+    __setHfmAnalysisStorageForTests(analysisStore);
+    await reasonStore.ensureReady();
+    await analysisStore.ensureReady();
+
+    vi.spyOn(reasoningContextGate, "loadAndValidateHfmReasoningContext").mockResolvedValue({
+      ok: true,
+      evidence: {
+        context: {
+          ok: true,
+          state: "COMPLETED",
+          job: {
+            jobId: "j",
+            provider: "HFM_MT5",
+            symbolAtStart: "XAUUSD",
+            selectedSymbolVersion: 1,
+            chartTimeframeAtStart: "H1",
+            analysisTimeframes: ["H1", "H4", "M30", "M15", "M5"],
+            startedAt: new Date().toISOString(),
+            completedAt: new Date().toISOString(),
+            status: "COMPLETED",
+            placesOrders: false,
+            mutatesBroker: false,
+            acceptsForExecution: false,
+          },
+          snapshot,
+          timings: { collectMs: 0, normalizeMs: 0, validateMs: 0, syncMs: 0, renderMs: 0, totalMs: 0 },
+          diagnostics: [],
+          placesOrders: false,
+          mutatesBroker: false,
+          acceptsForExecution: false,
+          chartImages: {},
+        } as any,
+        contextId: "snap-acc",
+        snapshotId: "snap-acc",
+        snapshotHash: "d".repeat(64),
+        symbol: "XAUUSD",
+        imageRefs: [
+          { timeframe: "H1", imageId: "i1", imageHash: "a".repeat(64), snapshotId: "snap-acc", snapshotHash: "d".repeat(64), validationStatus: "ok" },
+          { timeframe: "M30", imageId: "i2", imageHash: "b".repeat(64), snapshotId: "snap-acc", snapshotHash: "d".repeat(64), validationStatus: "ok" },
+          { timeframe: "M15", imageId: "i3", imageHash: "c".repeat(64), snapshotId: "snap-acc", snapshotHash: "d".repeat(64), validationStatus: "ok" },
+          { timeframe: "M5", imageId: "i4", imageHash: "e".repeat(64), snapshotId: "snap-acc", snapshotHash: "d".repeat(64), validationStatus: "ok" },
+        ],
+        images: [
+          { timeframe: "H1", mimeType: "image/png", base64: tinyPng, imageId: "i1" },
+          { timeframe: "M30", mimeType: "image/png", base64: tinyPng, imageId: "i2" },
+          { timeframe: "M15", mimeType: "image/png", base64: tinyPng, imageId: "i3" },
+          { timeframe: "M5", mimeType: "image/png", base64: tinyPng, imageId: "i4" },
+        ],
+      },
+    });
+    vi.spyOn(openAiConfig, "getForexOpenAiConfigStore").mockReturnValue({
+      getPublicStatus: async () => ({
+        configured: true,
+        vaultUnlocked: true,
+        model: "gpt-6-luna",
+        modelEligible: true,
+        updatedAt: null,
+        lastValidatedAt: null,
+        lastValidationStatus: "ok",
+        verificationDisplay: "VERIFIED",
+        lastVerificationNote: null,
+        modelsDiscoveredAt: null,
+        eligibleModelCount: 1,
+        note: "test",
+      }),
+      getApiKey: async () => "sk-test-dummy-not-paid",
+    } as never);
+
+    let engineHttp = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        engineHttp += 1;
+        const body = String(init?.body ?? "");
+        expect(body).toContain(String(zoneRev));
+        // Engine generates a fresh analysisId; adapt mock identity from request when present.
+        const idMatch = body.match(/analysisId["\s:=]+([a-f0-9-]{8,})/i);
+        const dynamic = buildMockValidReasoningPayload({
+          symbol: "XAUUSD",
+          contextId: "snap-acc",
+          snapshotId: "snap-acc",
+          snapshotHash: "d".repeat(64),
+          model: "gpt-6-luna",
+          analysisId: idMatch?.[1] ?? "snap-acc",
+          action: "NO_TRADE",
+        });
+        return new Response(
+          JSON.stringify({
+            choices: [{ message: { content: JSON.stringify(dynamic) } }],
+            usage: { prompt_tokens: 1, completion_tokens: 1 },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }),
+    );
+
+    const record = await runHfmAiReasoning({ contextId: "snap-acc" });
+    expect(["COMPLETED", "COMPLETED_WITH_GAPS"]).toContain(record.status);
+    expect(record.placesOrders).toBe(false);
+    expect(engineHttp).toBeGreaterThanOrEqual(1);
+    await fs.rm(tmp, { recursive: true, force: true });
+  });
+
+  it("rejects invalid Charts reasoning response", () => {
+    const invalid = {
+      schemaVersion: "wrong-schema",
+      provider: "HFM_MT5",
+      symbol: "XAUUSD",
+      contextId: "ctx-acc",
+      snapshotId: "snap-acc",
+      snapshotHash: "d".repeat(64),
+      model: "gpt-6-luna",
+    };
+    const validated = validateHfmReasoningModelResponse({
+      raw: invalid,
       expected: {
         symbol: "XAUUSD",
         contextId: "ctx-acc",
         snapshotId: "snap-acc",
         snapshotHash: "d".repeat(64),
-        model: "gpt-test",
-        analysisId,
+        model: "gpt-6-luna",
       },
       instrument: null,
       grounding: null,
     });
-    // Accept ok or structured validation errors that still prove the validator ran on the payload.
-    expect(validated).toHaveProperty("ok");
-    if (validated.ok) {
-      expect(validated).toBeTruthy();
-    } else {
-      expect(Array.isArray((validated as { errors?: unknown }).errors) || typeof validated === "object").toBe(true);
-    }
+    expect(validated.ok).toBe(false);
   });
 });
 
 describe("OD route orchestration with isolated series", () => {
   it("runMifHfmOpportunityPipelineFromSeries consumes A2 evidence without live IO", () => {
     const bars = series(60);
+    const asOf = new Date((T0 + 70 * 3600) * 1000).toISOString();
     const r = runMifHfmOpportunityPipelineFromSeries({
+      providerId: "HFM_MT5",
       providerSymbol: "XAUUSD",
       primaryTimeframe: "H1",
       timeframes: ["H1"],
       series: [{ timeframe: "H1", bars }],
-      assessmentTimestamp: new Date((T0 + 70 * 3600) * 1000).toISOString(),
-    } as never);
+      assessmentTimestamp: asOf,
+    });
     expect(r).toBeTruthy();
     expect(r.placesOrders).toBe(false);
     expect(r.acceptsForExecution).toBe(false);
-    const refs = r.evidenceRefs ?? [];
+    expect(r.mutatesBroker).toBe(false);
+    // Pipeline must not create live opportunities in this isolated series path.
+    expect(r.analysisStatus === "FAILED_VALIDATION" || typeof r.candidateCount === "number").toBe(true);
+
+    // Exact S/R analytical disposition via the same evidence builder the pipeline uses.
+    const q = quality(bars);
+    const ms = assessMifMarketStructure({
+      candles: bars,
+      providerSymbol: "XAUUSD",
+      timeframe: "H1",
+      quality: q,
+      assessmentTimestamp: asOf,
+    });
+    const sr = assessMifSupportResistance({
+      candles: bars,
+      providerSymbol: "XAUUSD",
+      timeframe: "H1",
+      quality: q,
+      marketStructure: ms,
+      requireCanonicalGraph: true,
+      assessmentTimestamp: asOf,
+    });
+    const refs = buildProductionEvidenceRefs({
+      primaryTimeframe: "H1",
+      assessmentTimestamp: asOf,
+      dataQualityStatus: "VALID",
+      integrity: q.assessment,
+      regime: null,
+      fibonacci: null,
+      chartPatterns: null,
+      harmonic: null,
+      mtf: null,
+      marketStructure: ms,
+      supportResistance: sr,
+      primaryCandles: bars,
+    });
     const srRef = refs.find((e) => e.family === "SUPPORT_RESISTANCE");
-    // Pipeline may withhold under E4/policy; assert structured disposition exists when present.
-    if (srRef) {
-      expect(["PRESENT", "ABSENT", "PARTIAL"]).toContain(String(srRef.presence));
-      if (srRef.presence === "PRESENT") {
-        expect(String(srRef.notes || "")).toMatch(/zoneRevisionId=|boundaryId=|DEDICATED_SR|NOT_CANONICAL/);
+    expect(srRef).toBeTruthy();
+    expect(["PRESENT", "ABSENT"]).toContain(String(srRef!.presence));
+    if (srRef!.presence === "PRESENT") {
+      const notes = String(srRef!.notes || "");
+      if (notes.includes("analyticalEligible=true")) {
+        expect(notes).toMatch(/zoneRevisionId=/);
+        expect(srRef!.measurements?.find((m) => m.id === "zoneRevisionId")?.value).toBeTruthy();
+      } else {
+        expect(notes).toMatch(/DEDICATED_SR|NOT_CANONICAL_A2_ZONE/);
       }
+    } else {
+      expect(String(srRef!.notes || "")).toMatch(/DEDICATED_SR|ABSENT|WITHHOLD|INELIGIBLE|QUALITY|SUPPORT_RESISTANCE/i);
     }
   });
 });

@@ -290,9 +290,12 @@ export function mifCandlesToStructureCandles(input: {
       if (!(delta > stepSec)) continue;
       const expectedBars = Math.max(0, Math.round(delta / stepSec) - 1);
       if (expectedBars <= 0) continue;
-      // Without broker session calendars, treat large D1/W1 jumps conservatively
-      // (only extreme gaps) so weekend/holiday closures are not fabricated as proof.
-      if (sessionSensitive && expectedBars < 3) continue;
+      // Without broker session calendars, do not invent D1/W1 weekend/holiday gaps
+      // as observation discontinuities — but also do not claim proven-complete coverage.
+      if (sessionSensitive && expectedBars < 3) {
+        prev.coverageContinuityUnverifiedAfter = true;
+        continue;
+      }
       prev.observationGapAfter = true;
     }
   }

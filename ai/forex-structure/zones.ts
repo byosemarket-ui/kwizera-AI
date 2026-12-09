@@ -181,19 +181,6 @@ function resolveStructureComparableClose(candle: StructureCandle): {
   closeSec: number | null;
   reason: string;
 } {
-  if (candle.comparableCloseKind === "AUTHORITATIVE_CLOSE"
-    && typeof candle.comparableCloseSec === "number"
-    && Number.isFinite(candle.comparableCloseSec)) {
-    return {
-      kind: "AUTHORITATIVE_CLOSE",
-      closeSec: candle.comparableCloseSec,
-      reason: "ADAPTER_PRECOMPUTED_AUTHORITATIVE",
-    };
-  }
-  if (candle.comparableCloseKind === "UNAVAILABLE") {
-    return { kind: "UNAVAILABLE", closeSec: null, reason: "ADAPTER_PRECOMPUTED_UNAVAILABLE" };
-  }
-
   const timebase = String(candle.timebase || "").toUpperCase();
   const norm = String(candle.timestampNormalizationStatus || "").toUpperCase();
   const offset = candle.brokerUtcOffsetSec;
@@ -205,18 +192,36 @@ function resolveStructureComparableClose(candle: StructureCandle): {
     || norm === "NORMALIZED"
     || (hasTrustedOffset && hasOpenUtc);
 
+  // Shared consistency gate — even an adapter AUTHORITATIVE stamp cannot bypass this.
+  let contradictoryRawNormalized = false;
   if (hasOpenUtc && typeof candle.time === "number" && Number.isFinite(candle.time)) {
     const reconciled = hasTrustedOffset
       ? Math.abs((candle.time - (offset as number)) - openUtc!) <= 1
         || Math.abs(candle.time - openUtc!) <= 1
       : Math.abs(candle.time - openUtc!) <= 1;
     if (!reconciled && (timebase === "UTC" || norm === "NORMALIZED" || hasTrustedOffset)) {
-      return {
-        kind: "UNAVAILABLE",
-        closeSec: null,
-        reason: "CONTRADICTORY_RAW_AND_NORMALIZED_TIME",
-      };
+      contradictoryRawNormalized = true;
     }
+  }
+  if (contradictoryRawNormalized) {
+    return {
+      kind: "UNAVAILABLE",
+      closeSec: null,
+      reason: "CONTRADICTORY_RAW_AND_NORMALIZED_TIME",
+    };
+  }
+
+  if (candle.comparableCloseKind === "AUTHORITATIVE_CLOSE"
+    && typeof candle.comparableCloseSec === "number"
+    && Number.isFinite(candle.comparableCloseSec)) {
+    return {
+      kind: "AUTHORITATIVE_CLOSE",
+      closeSec: candle.comparableCloseSec,
+      reason: "ADAPTER_PRECOMPUTED_AUTHORITATIVE",
+    };
+  }
+  if (candle.comparableCloseKind === "UNAVAILABLE") {
+    return { kind: "UNAVAILABLE", closeSec: null, reason: "ADAPTER_PRECOMPUTED_UNAVAILABLE" };
   }
 
   const explicit =
@@ -357,6 +362,7 @@ export function buildStructureZones(
     let firstBreakIndex: number | null = null;
     let firstBreakOpenTimeSec: number | null = null;
     let observedGap = false;
+    let coverageContinuityUnverified = false;
     let missingObservationAuthority = false;
     let retainedKnownBreakOutsideWindow = false;
 
@@ -365,6 +371,9 @@ export function buildStructureZones(
       if (candle.observationGapAfter === true) {
         observedGap = true;
         if (inEpisode) inEpisode = false; // unresolved gap ends episode certainty
+      }
+      if (candle.coverageContinuityUnverifiedAfter === true) {
+        coverageContinuityUnverified = true;
       }
       if (!isStructureCandleClosed(candle)) {
         if (inEpisode) inEpisode = false;
@@ -489,6 +498,7 @@ export function buildStructureZones(
         ? true
         : formationInsideWindow
           && !observedGap
+          && !coverageContinuityUnverified
           && !missingObservationAuthority
           && usable.availabilityStatus === "KNOWN"
           && usable.usable != null

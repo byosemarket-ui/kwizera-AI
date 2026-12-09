@@ -73,15 +73,35 @@ export function resolveComparableClose(
     || norm === "NORMALIZED"
     || (hasTrustedOffset && hasOpenUtc);
 
+  // Raw-versus-normalized consistency must fail closed before AUTHORITATIVE_CLOSE.
+  // Adapter stamps this result; consumers must not receive a contradictory stamp.
+  const openSec =
+    typeof c.openTimeSec === "number" && Number.isFinite(c.openTimeSec)
+      ? c.openTimeSec
+      : null;
+  if (hasOpenUtc && openSec != null) {
+    const reconciled = hasTrustedOffset
+      ? Math.abs((openSec - (offset as number)) - (openUtc as number)) <= 1
+        || Math.abs(openSec - (openUtc as number)) <= 1
+      : Math.abs(openSec - (openUtc as number)) <= 1;
+    if (!reconciled && (timebase === "UTC" || norm === "NORMALIZED" || hasTrustedOffset)) {
+      return {
+        closeSec: null,
+        kind: "UNAVAILABLE",
+        timebaseAuthority: "UNKNOWN",
+        reasonCodes: [
+          "CONTRADICTORY_RAW_AND_NORMALIZED_TIME",
+          "COMPARABLE_CLOSE_UNAVAILABLE",
+        ],
+      };
+    }
+  }
+
   const explicit =
     typeof c.closeTimeSec === "number" && Number.isFinite(c.closeTimeSec)
       ? c.closeTimeSec
       : null;
   if (explicit != null) {
-    const openSec =
-      typeof c.openTimeSec === "number" && Number.isFinite(c.openTimeSec)
-        ? c.openTimeSec
-        : null;
     if (openSec != null && explicit < openSec) {
       return {
         closeSec: null,

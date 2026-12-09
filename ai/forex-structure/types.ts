@@ -43,6 +43,12 @@ export interface StructureCandle {
   /** Explicit gap / missing-interval marker for coverage (causal). */
   observationGapAfter?: boolean;
   /**
+   * D1/W1 (or similar) interval jump where session calendars are unavailable.
+   * Does not invent an observation gap for contact counting, but prevents
+   * claiming proven-complete lifecycle coverage.
+   */
+  coverageContinuityUnverifiedAfter?: boolean;
+  /**
    * Optional precomputed comparable-close authority from HFM adapter
    * (AUTHORITATIVE_CLOSE | NOMINAL_DURATION_ESTIMATE | UNAVAILABLE).
    */
