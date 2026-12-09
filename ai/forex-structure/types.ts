@@ -42,6 +42,12 @@ export interface StructureCandle {
   openTimeUtc?: number | null;
   /** Explicit gap / missing-interval marker for coverage (causal). */
   observationGapAfter?: boolean;
+  /**
+   * Optional precomputed comparable-close authority from HFM adapter
+   * (AUTHORITATIVE_CLOSE | NOMINAL_DURATION_ESTIMATE | UNAVAILABLE).
+   */
+  comparableCloseKind?: string | null;
+  comparableCloseSec?: number | null;
 }
 
 export interface StructureRuleParams {

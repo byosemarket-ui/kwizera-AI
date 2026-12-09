@@ -59,6 +59,8 @@ export interface BuildStructureZonesOptions {
     timeframe?: string;
     clusteringRuleId?: string;
   };
+  /** When set, observations available/closed after this cutoff cannot contribute lifecycle. */
+  consumerAsOfSec?: number | null;
 }
 
 interface ClusterSeed {
@@ -171,11 +173,77 @@ function zoneUsableTimeSecFor(cluster: ClusterSeed): {
 }
 
 /**
+ * Shared comparable-close authority check (mirrors HFM resolveComparableClose semantics
+ * without importing MIF into the provider-agnostic zones module).
+ */
+function resolveStructureComparableClose(candle: StructureCandle): {
+  kind: "AUTHORITATIVE_CLOSE" | "NOMINAL_DURATION_ESTIMATE" | "UNAVAILABLE";
+  closeSec: number | null;
+  reason: string;
+} {
+  if (candle.comparableCloseKind === "AUTHORITATIVE_CLOSE"
+    && typeof candle.comparableCloseSec === "number"
+    && Number.isFinite(candle.comparableCloseSec)) {
+    return {
+      kind: "AUTHORITATIVE_CLOSE",
+      closeSec: candle.comparableCloseSec,
+      reason: "ADAPTER_PRECOMPUTED_AUTHORITATIVE",
+    };
+  }
+  if (candle.comparableCloseKind === "UNAVAILABLE") {
+    return { kind: "UNAVAILABLE", closeSec: null, reason: "ADAPTER_PRECOMPUTED_UNAVAILABLE" };
+  }
+
+  const timebase = String(candle.timebase || "").toUpperCase();
+  const norm = String(candle.timestampNormalizationStatus || "").toUpperCase();
+  const offset = candle.brokerUtcOffsetSec;
+  const openUtc = candle.openTimeUtc;
+  const hasTrustedOffset = typeof offset === "number" && Number.isFinite(offset);
+  const hasOpenUtc = typeof openUtc === "number" && Number.isFinite(openUtc);
+  const hasUtcAuthority =
+    timebase === "UTC"
+    || norm === "NORMALIZED"
+    || (hasTrustedOffset && hasOpenUtc);
+
+  if (hasOpenUtc && typeof candle.time === "number" && Number.isFinite(candle.time)) {
+    const reconciled = hasTrustedOffset
+      ? Math.abs((candle.time - (offset as number)) - openUtc!) <= 1
+        || Math.abs(candle.time - openUtc!) <= 1
+      : Math.abs(candle.time - openUtc!) <= 1;
+    if (!reconciled && (timebase === "UTC" || norm === "NORMALIZED" || hasTrustedOffset)) {
+      return {
+        kind: "UNAVAILABLE",
+        closeSec: null,
+        reason: "CONTRADICTORY_RAW_AND_NORMALIZED_TIME",
+      };
+    }
+  }
+
+  const explicit =
+    typeof candle.closeTimeSec === "number" && Number.isFinite(candle.closeTimeSec)
+      ? candle.closeTimeSec
+      : null;
+  if (explicit != null) {
+    if (typeof candle.time === "number" && explicit < candle.time) {
+      return { kind: "UNAVAILABLE", closeSec: null, reason: "EXPLICIT_CLOSE_BEFORE_OPEN" };
+    }
+    if (!hasUtcAuthority) {
+      return {
+        kind: "UNAVAILABLE",
+        closeSec: null,
+        reason: "EXPLICIT_CLOSE_WITHOUT_COMPARABLE_UTC_AUTHORITY",
+      };
+    }
+    return { kind: "AUTHORITATIVE_CLOSE", closeSec: explicit, reason: "EXPLICIT_CLOSE_WITH_AUTHORITY" };
+  }
+  return { kind: "UNAVAILABLE", closeSec: null, reason: "COMPARABLE_CLOSE_UNAVAILABLE" };
+}
+
+/**
  * Conservative post-formation eligibility without inventing intrabar ordering.
- * Formation-establishing candle (i === formationIndex) is never a prior reaction.
- * When zone usable time is KNOWN, require authority-backed close and revision
- * availability both at/after usable time; otherwise observation is ineligible
- * for confirmed post-formation contact/break accounting.
+ * Formation-establishing candle is never a prior reaction.
+ * Wick/overlap contact requires the candle open at/after zone usable time.
+ * Close-based break may use a spanning candle whose close/availability are at/after usable time.
  */
 function isPostFormationEligibleObservation(
   candle: StructureCandle,
@@ -183,30 +251,57 @@ function isPostFormationEligibleObservation(
   formationIndex: number,
   zoneUsableTimeSec: number | null,
   availabilityStatus: "KNOWN" | "UNKNOWN",
-): { eligible: boolean; reason: string } {
-  if (index < formationIndex) {
-    return { eligible: false, reason: "PRE_FORMATION" };
-  }
-  // Formation-establishing confirmation candle is not a prior reaction to the zone.
-  if (index === formationIndex) {
-    return { eligible: false, reason: "FORMATION_ESTABLISHING_CANDLE" };
-  }
+  consumerAsOfSec?: number | null,
+): {
+  contactEligible: boolean;
+  breakEligible: boolean;
+  reason: string;
+} {
+  const deny = (reason: string) => ({
+    contactEligible: false,
+    breakEligible: false,
+    reason,
+  });
+  if (index < formationIndex) return deny("PRE_FORMATION");
+  if (index === formationIndex) return deny("FORMATION_ESTABLISHING_CANDLE");
   if (availabilityStatus !== "KNOWN" || zoneUsableTimeSec == null || !Number.isFinite(zoneUsableTimeSec)) {
-    return { eligible: false, reason: "ZONE_USABLE_TIME_UNKNOWN" };
+    return deny("ZONE_USABLE_TIME_UNKNOWN");
   }
-  const closeSec =
-    typeof candle.closeTimeSec === "number" && Number.isFinite(candle.closeTimeSec)
-      ? candle.closeTimeSec
-      : null;
+
+  const closeResolved = resolveStructureComparableClose(candle);
+  if (closeResolved.kind !== "AUTHORITATIVE_CLOSE" || closeResolved.closeSec == null) {
+    return deny(closeResolved.reason || "OBSERVATION_CLOSURE_AUTHORITY_MISSING");
+  }
+  const closeSec = closeResolved.closeSec;
   const availSec = parseCandleAvailableSec(candle);
-  if (closeSec == null || availSec == null) {
-    return { eligible: false, reason: "OBSERVATION_CLOSURE_OR_AVAILABILITY_MISSING" };
+  if (availSec == null) {
+    return deny("OBSERVATION_AVAILABILITY_MISSING");
   }
-  // Conservative: both closure and revision availability must be at/after usable time.
   if (closeSec < zoneUsableTimeSec || availSec < zoneUsableTimeSec) {
-    return { eligible: false, reason: "PRE_USABLE_TIME" };
+    return deny("PRE_USABLE_TIME");
   }
-  return { eligible: true, reason: "POST_FORMATION_ELIGIBLE" };
+  if (
+    consumerAsOfSec != null
+    && Number.isFinite(consumerAsOfSec)
+    && (closeSec > consumerAsOfSec || availSec > consumerAsOfSec)
+  ) {
+    return deny("AFTER_CONSUMER_ASOF");
+  }
+
+  const openSec = candle.time;
+  // Spanning candle: open before usable, close after → close-based break only (no wick contact).
+  if (typeof openSec === "number" && Number.isFinite(openSec) && openSec < zoneUsableTimeSec) {
+    return {
+      contactEligible: false,
+      breakEligible: true,
+      reason: "SPANNING_FORMATION_CLOSE_ONLY",
+    };
+  }
+  return {
+    contactEligible: true,
+    breakEligible: true,
+    reason: "POST_FORMATION_ELIGIBLE",
+  };
 }
 
 export function buildStructureZones(
@@ -217,6 +312,10 @@ export function buildStructureZones(
   options?: BuildStructureZonesOptions,
 ): StructureZone[] {
   const mode = options?.mode ?? "legacy";
+  const consumerAsOfSec =
+    typeof options?.consumerAsOfSec === "number" && Number.isFinite(options.consumerAsOfSec)
+      ? options.consumerAsOfSec
+      : null;
   const confirmed = swings
     .filter((s) => s.status === "CONFIRMED")
     .sort((a, b) => a.index - b.index);
@@ -309,10 +408,18 @@ export function buildStructureZones(
         formationIndex,
         usable.usable,
         usable.availabilityStatus,
+        consumerAsOfSec,
       );
-      if (!eligibility.eligible) {
+      if (!eligibility.contactEligible && !eligibility.breakEligible) {
         if (
-          eligibility.reason === "OBSERVATION_CLOSURE_OR_AVAILABILITY_MISSING"
+          (
+            eligibility.reason === "OBSERVATION_CLOSURE_AUTHORITY_MISSING"
+            || eligibility.reason === "OBSERVATION_AVAILABILITY_MISSING"
+            || eligibility.reason === "EXPLICIT_CLOSE_WITHOUT_COMPARABLE_UTC_AUTHORITY"
+            || eligibility.reason === "COMPARABLE_CLOSE_UNAVAILABLE"
+            || eligibility.reason === "CONTRADICTORY_RAW_AND_NORMALIZED_TIME"
+            || eligibility.reason === "ADAPTER_PRECOMPUTED_UNAVAILABLE"
+          )
           && i > formationIndex
         ) {
           missingObservationAuthority = true;
@@ -321,7 +428,7 @@ export function buildStructureZones(
         continue;
       }
 
-      const hit = touchesZone(candle, low, high);
+      const hit = eligibility.contactEligible && touchesZone(candle, low, high);
       if (hit) {
         // Causal touchCount aliases eligible post-formation raw overlap (versioned semantics).
         touchCount += 1;
@@ -335,18 +442,20 @@ export function buildStructureZones(
         inEpisode = false;
       }
 
-      let isBreak = false;
-      if (kind === "SUPPORT" || kind === "PIVOT") {
-        if (candle.close < low) isBreak = true;
-      }
-      if (kind === "RESISTANCE" || kind === "PIVOT") {
-        if (candle.close > high) isBreak = true;
-      }
-      if (isBreak) {
-        broken = true;
-        if (firstBreakIndex == null) {
-          firstBreakIndex = i;
-          firstBreakOpenTimeSec = candle.time;
+      if (eligibility.breakEligible) {
+        let isBreak = false;
+        if (kind === "SUPPORT" || kind === "PIVOT") {
+          if (candle.close < low) isBreak = true;
+        }
+        if (kind === "RESISTANCE" || kind === "PIVOT") {
+          if (candle.close > high) isBreak = true;
+        }
+        if (isBreak) {
+          broken = true;
+          if (firstBreakIndex == null) {
+            firstBreakIndex = i;
+            firstBreakOpenTimeSec = candle.time;
+          }
         }
       }
     }

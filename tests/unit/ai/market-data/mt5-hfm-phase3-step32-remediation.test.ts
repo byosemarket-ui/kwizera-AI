@@ -34,6 +34,18 @@ import {
 
 const T0 = 1_700_000_000;
 
+function authMeta(t: number) {
+  return {
+    closeTimeSec: t + 3600,
+    availableAtUtcSec: t + 3600,
+    availableAt: new Date((t + 3600) * 1000).toISOString(),
+    timebase: "UTC" as const,
+    timestampNormalizationStatus: "NORMALIZED" as const,
+    openTimeUtc: t,
+    brokerUtcOffsetSec: 0,
+  };
+}
+
 afterEach(() => {
   vi.unstubAllGlobals();
 });
@@ -123,8 +135,7 @@ describe("P03-F001 usable-time causal lifecycle remediation", () => {
         low: 99.8,
         close: 100,
         isClosed: true as const,
-        closeTimeSec: t + 3600,
-        availableAtUtcSec: t + 3600,
+        ...authMeta(t),
       };
     });
     const swings = [
@@ -174,8 +185,7 @@ describe("P03-F001 usable-time causal lifecycle remediation", () => {
         low: 99,
         close: i === 12 ? 98 : 100.5,
         isClosed: true as const,
-        closeTimeSec: t + 3600,
-        availableAtUtcSec: t + 3600,
+        ...authMeta(t),
       };
     });
     const swings = [
@@ -225,8 +235,7 @@ describe("P03-F001 usable-time causal lifecycle remediation", () => {
         low: 99.8,
         close: 100,
         isClosed: true as const,
-        closeTimeSec: t + 3600,
-        availableAtUtcSec: t + 3600,
+        ...authMeta(t),
         observationGapAfter: i === 10,
       };
     });

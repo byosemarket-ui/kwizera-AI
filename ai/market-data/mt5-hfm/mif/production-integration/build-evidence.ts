@@ -18,6 +18,7 @@ import type { MifMtfRelationshipsAssessment } from "../analysis/mtf-relationship
 import type { MifChartPatternAssessment } from "../analysis/patterns/types.js";
 import type { MifMarketRegimeAssessment } from "../analysis/regime/types.js";
 import type { MifSupportResistanceAssessment } from "../analysis/support-resistance/types.js";
+import { buildTypedSrEvidence } from "../analysis/support-resistance/typed-sr-evidence.js";
 import type { MifUnifiedChartAnalysisAssessment } from "../analysis/unified/types.js";
 import type { MifStep1DataIntegrityAssessment } from "../quality/types.js";
 import { getDefaultMifStrategyIntelligenceRegistry } from "../strategy-intelligence/registry.js";
@@ -591,15 +592,10 @@ export function buildProductionEvidenceRefs(
   const srAnalyticalEligible =
     !!srAnalyticalPrimary
     && srAnalyticalPrimary.lifecycle === "ACTIVE"
-    && srAnalyticalPrimary.analyticalEligible !== false
-    && (
-      (srAnalyticalPrimary as { availabilityStatus?: string | null }).availabilityStatus == null
-      || (srAnalyticalPrimary as { availabilityStatus?: string | null }).availabilityStatus === "KNOWN"
-    )
-    && (
-      (srAnalyticalPrimary as { lifecycleCoverageComplete?: boolean | null }).lifecycleCoverageComplete
-      !== false
-    );
+    && srAnalyticalPrimary.analyticalEligible === true
+    && (srAnalyticalPrimary as { availabilityStatus?: string | null }).availabilityStatus === "KNOWN"
+    && (srAnalyticalPrimary as { lifecycleCoverageComplete?: boolean | null }).lifecycleCoverageComplete
+      === true;
   const srEnginePresent =
     !!input.supportResistance
     && usableQuality(srQ)
@@ -1216,15 +1212,22 @@ export function buildProductionEvidenceRefs(
         case "SUPPORT_RESISTANCE": {
           if (srEnginePresent) {
             const b = srAnalyticalPrimary!;
+            const typedSr = buildTypedSrEvidence(input.supportResistance!);
             const active = input.supportResistance!.boundaries.filter(
-              (x) => x.lifecycle === "ACTIVE" && (x.analyticalEligible !== false),
+              (x) =>
+                x.lifecycle === "ACTIVE"
+                && x.analyticalEligible === true
+                && x.availabilityStatus === "KNOWN"
+                && x.lifecycleCoverageComplete === true,
             );
             const bestSupport = active
               .filter((x) => x.kind === "SUPPORT")
-              .sort((a, c) => c.touchCount - a.touchCount)[0] ?? null;
+              .sort((a, c) => (c.rawOverlapCount ?? c.touchCount) - (a.rawOverlapCount ?? a.touchCount))[0]
+              ?? null;
             const bestResistance = active
               .filter((x) => x.kind === "RESISTANCE")
-              .sort((a, c) => c.touchCount - a.touchCount)[0] ?? null;
+              .sort((a, c) => (c.rawOverlapCount ?? c.touchCount) - (a.rawOverlapCount ?? a.touchCount))[0]
+              ?? null;
             presence = "PRESENT";
             qualityStatus = srQ;
             sourceEngine = input.supportResistance!.engineId;
@@ -1239,20 +1242,33 @@ export function buildProductionEvidenceRefs(
               `mid=${b.mid}`,
               `high=${b.high}`,
               `low=${b.low}`,
+              `zoneRevisionId=${b.zoneRevisionId ?? typedSr.analyticalPrimary?.zoneRevisionId ?? ""}`,
+              `logicalZoneId=${b.logicalZoneId ?? ""}`,
+              `zoneUsableTimeSec=${b.zoneUsableTimeSec ?? ""}`,
+              `availabilityStatus=${b.availabilityStatus ?? ""}`,
+              `lifecycleCoverageComplete=${b.lifecycleCoverageComplete === true}`,
+              `rawOverlapCount=${b.rawOverlapCount ?? ""}`,
+              `contactEpisodeCount=${b.contactEpisodeCount ?? ""}`,
+              `touchCountLegacy=${b.touchCount}`,
+              `analyticalEligible=true`,
               bestSupport ? `supportMid=${bestSupport.mid}` : null,
               bestResistance ? `resistanceMid=${bestResistance.mid}` : null,
               `lifecycle=${b.lifecycle}`,
-              `touchCount=${b.touchCount}`,
               input.supportResistance!.derivationMode
                 ? `derivationMode=${input.supportResistance!.derivationMode}`
                 : null,
+              typedSr.graphIdentity ? `graphIdentity=${typedSr.graphIdentity}` : null,
+              typedSr.consumedSeriesIdentity
+                ? `consumedSeriesIdentity=${typedSr.consumedSeriesIdentity}`
+                : null,
+              ...(typedSr.limitations ?? []).slice(0, 4),
             ].filter(Boolean).join("; ");
             levels.push(lvl(
               b.boundaryId,
               b.kind,
               b.mid,
               "MID",
-              `high=${b.high};low=${b.low};lifecycle=${b.lifecycle};touchCount=${b.touchCount}`,
+              `high=${b.high};low=${b.low};lifecycle=${b.lifecycle};zoneRevisionId=${b.zoneRevisionId ?? ""};rawOverlapCount=${b.rawOverlapCount ?? ""}`,
             ));
             if (bestSupport) {
               levels.push(lvl(
@@ -1260,7 +1276,7 @@ export function buildProductionEvidenceRefs(
                 "SUPPORT",
                 bestSupport.mid,
                 "LOW",
-                `touchCount=${bestSupport.touchCount};lifecycle=${bestSupport.lifecycle}`,
+                `zoneRevisionId=${bestSupport.zoneRevisionId ?? ""};lifecycle=${bestSupport.lifecycle};analyticalEligible=true`,
               ));
             }
             if (bestResistance) {
@@ -1269,7 +1285,7 @@ export function buildProductionEvidenceRefs(
                 "RESISTANCE",
                 bestResistance.mid,
                 "HIGH",
-                `touchCount=${bestResistance.touchCount};lifecycle=${bestResistance.lifecycle}`,
+                `zoneRevisionId=${bestResistance.zoneRevisionId ?? ""};lifecycle=${bestResistance.lifecycle};analyticalEligible=true`,
               ));
             }
             measurements.push(
@@ -1278,7 +1294,18 @@ export function buildProductionEvidenceRefs(
               meas("supportMid", bestSupport?.mid ?? null, "price", null),
               meas("resistanceMid", bestResistance?.mid ?? null, "price", null),
               meas("primaryMid", b.mid, "price", `kind=${b.kind}`),
+              meas("primaryLow", b.low, "price", null),
+              meas("primaryHigh", b.high, "price", null),
+              meas("zoneRevisionId", b.zoneRevisionId ?? null, null, null),
+              meas("logicalZoneId", b.logicalZoneId ?? null, null, null),
+              meas("zoneUsableTimeSec", b.zoneUsableTimeSec ?? null, "sec", null),
+              meas("rawOverlapCount", b.rawOverlapCount ?? null, "count", "eligible post-formation intersections"),
+              meas("contactEpisodeCount", b.contactEpisodeCount ?? null, "count", "independent visits"),
+              meas("uniqueAnchorCount", b.uniqueAnchorCount ?? null, "count", null),
+              meas("firstBreakOpenTimeSec", b.firstBreakOpenTimeSec ?? null, "sec", null),
+              meas("typedSrContractVersion", typedSr.contractVersion, null, null),
               meas("calculationStatus", input.supportResistance!.status, null, null),
+              meas("sourceSwingIds", (b.sourceSwingIds ?? []).join(","), null, null),
             );
             // MS-002: prove S/R consumed the MS canonical graph (or explicit fallback).
             appendCanonicalGraphConsumerProvenance(

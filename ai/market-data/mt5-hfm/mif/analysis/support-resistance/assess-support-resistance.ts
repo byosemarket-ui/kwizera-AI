@@ -82,8 +82,8 @@ function mapZoneToBoundary(z: ReturnType<typeof buildStructureZones>[number]): M
           : "ACTIVE";
   const analyticalEligible =
     lifecycle === "ACTIVE"
-    && (z.availabilityStatus == null || z.availabilityStatus === "KNOWN")
-    && z.lifecycleCoverageComplete !== false;
+    && z.availabilityStatus === "KNOWN"
+    && z.lifecycleCoverageComplete === true;
   return {
     boundaryId: z.id,
     kind: z.kind,
@@ -290,23 +290,9 @@ export function assessMifSupportResistance(
     if (requireAsOf && (consumerAsOfSec == null || !Number.isFinite(consumerAsOfSec))) {
       return empty("BLOCKED", "REQUIRED_ASOF_CUTOFF_INVALID");
     }
-    // Also reject lifecycle candles whose close/availability exceed the required cutoff.
-    if (requireAsOf && consumerAsOfSec != null) {
-      for (const row of consumedClosed) {
-        if (!row) continue;
-        const close =
-          typeof row.closeTimeSec === "number" && Number.isFinite(row.closeTimeSec)
-            ? row.closeTimeSec
-            : null;
-        if (close != null && close > consumerAsOfSec) {
-          return empty("BLOCKED", "LIFECYCLE_OBSERVATION_AFTER_ASOF_CUTOFF");
-        }
-        const availUtc = (row as { availableAtUtcSec?: number | null }).availableAtUtcSec;
-        if (typeof availUtc === "number" && Number.isFinite(availUtc) && availUtc > consumerAsOfSec) {
-          return empty("BLOCKED", "LIFECYCLE_AVAILABILITY_AFTER_ASOF_CUTOFF");
-        }
-      }
-    }
+    // Lifecycle as-of is enforced inside C25 via consumerAsOfSec (shared availability parser
+    // stamped by the adapter). Late non-swing revisions are excluded from contact/break/strength,
+    // not used to silently fail-open or invent earlier evidence.
     const validated = validateCanonicalSwingGraphForConsumer({
       graph: suppliedGraph,
       providerSymbol,
@@ -353,6 +339,8 @@ export function assessMifSupportResistance(
         timeframe,
         clusteringRuleId: `greedy-mean-tol=${params.zoneToleranceRel}`,
       },
+      // Apply cutoff whenever a finite consumer as-of is known (required or live assessment timestamp).
+      consumerAsOfSec,
     },
   );
 

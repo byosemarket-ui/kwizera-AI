@@ -15,6 +15,19 @@ import { computeSwingSemanticDigest } from "../../../../ai/market-data/mt5-hfm/m
 
 const T0 = 1_700_000_000;
 
+/** Stamp comparable UTC authority fields onto structure-candle fixtures. */
+function authMeta(t: number) {
+  return {
+    closeTimeSec: t + 3600,
+    availableAtUtcSec: t + 3600,
+    availableAt: new Date((t + 3600) * 1000).toISOString(),
+    timebase: "UTC" as const,
+    timestampNormalizationStatus: "NORMALIZED" as const,
+    openTimeUtc: t,
+    brokerUtcOffsetSec: 0,
+  };
+}
+
 function quality(series: MifCanonicalCandle[]) {
   const assessment = assessMifDataIntegrity({
     candles: series,
@@ -159,9 +172,7 @@ describe("P03-F001 causal zone formation and rolling coverage", () => {
         low: 99.5,
         close: i === 18 ? 98 : 100.5,
         isClosed: true,
-        closeTimeSec: t + 3600,
-        availableAt: new Date((t + 3600) * 1000).toISOString(),
-        availableAtUtcSec: t + 3600,
+        ...authMeta(t),
       });
     }
     const swings = [
@@ -216,9 +227,7 @@ describe("P03-F001 causal zone formation and rolling coverage", () => {
         low: 99.5,
         close: i === 15 ? 98 : 100.5, // break after formation, before usable
         isClosed: true,
-        closeTimeSec: t + 3600,
-        availableAtUtcSec: t + 3600,
-        availableAt: new Date((t + 3600) * 1000).toISOString(),
+        ...authMeta(t),
       });
     }
     const swings = [
@@ -267,8 +276,7 @@ describe("P03-F001 causal zone formation and rolling coverage", () => {
         low: 99,
         close: 100,
         isClosed: true,
-        closeTimeSec: t + 3600,
-        availableAtUtcSec: t + 3600,
+        ...authMeta(t),
       };
     });
     const z = buildStructureZones(
@@ -323,9 +331,7 @@ describe("P03-F002 contact episodes", () => {
         low: 99.8,
         close: 100,
         isClosed: true,
-        closeTimeSec: t + 3600,
-        availableAtUtcSec: t + 3600,
-        availableAt: new Date((t + 3600) * 1000).toISOString(),
+        ...authMeta(t),
       });
     }
     const swings = [
@@ -377,8 +383,7 @@ describe("P03-F002 contact episodes", () => {
         low: inZone ? 99.8 : 101.5,
         close: inZone ? 100 : 102,
         isClosed: true,
-        closeTimeSec: t + 3600,
-        availableAtUtcSec: t + 3600,
+        ...authMeta(t),
       });
     }
     const swings = [
@@ -589,7 +594,7 @@ describe("Phase 2 dependency protections for S&R", () => {
     expect(sr.canonicalGraphRef?.graphIdentity).toBeTruthy();
   });
 
-  it("P02-DEP-REV: ambiguous same-OHLC different availableAt without unique index is rejected", () => {
+  it("P02-DEP-REV: duplicate openTime CLOSED sibling is skipped; retained index binds first admitted row", () => {
     const bars = series(40);
     const dup = candle(bars[10]!.openTimeSec, {
       open: bars[10]!.open,
@@ -619,9 +624,11 @@ describe("Phase 2 dependency protections for S&R", () => {
       requireCanonicalGraph: true,
       assessmentTimestamp: new Date((T0 + 50 * 3600) * 1000).toISOString(),
     });
-    // Adapter skips duplicate open time; exact index mapping to admitted CLOSED row remains valid.
+    // Policy: reject ambiguous openTime-only remapping by skipping the duplicate at adaptation;
+    // retained sourceInputIndex keeps a single exact admitted CLOSED revision (not BLOCKED).
     expect(["VALID", "WARNING", "INSUFFICIENT_DATA"]).toContain(sr.status);
     expect(sr.status).not.toBe("BLOCKED");
+    if (sr.derivationMode) expect(sr.derivationMode).toBe("CANONICAL_GRAPH");
   });
 
   it("P02-DEP-GRAPH-ASOF: invalid required cutoff fails closed", () => {
@@ -913,12 +920,18 @@ describe("Twelve HFM timeframes A2 path", () => {
       } else if (sr.analyticalPrimaryBoundary) {
         expect(sr.analyticalPrimaryBoundary.lifecycle).toBe("ACTIVE");
         expect(sr.analyticalPrimaryBoundary.analyticalEligible).toBe(true);
+        expect(sr.analyticalPrimaryBoundary.availabilityStatus).toBe("KNOWN");
+        expect(sr.analyticalPrimaryBoundary.lifecycleCoverageComplete).toBe(true);
         expect(sr.analyticalPrimaryBoundary.zoneRevisionId).toBeTruthy();
         expect(typeof sr.analyticalPrimaryBoundary.low).toBe("number");
         expect(typeof sr.analyticalPrimaryBoundary.high).toBe("number");
+        expect(sr.analyticalPrimaryBoundary.high).toBeGreaterThanOrEqual(sr.analyticalPrimaryBoundary.low);
       } else {
-        expect(sr.displayPrimaryBoundary == null || sr.displayPrimaryBoundary.lifecycle !== "ACTIVE" || true).toBe(true);
         expect(sr.analyticalPrimaryBoundary).toBeNull();
+        if (sr.displayPrimaryBoundary) {
+          expect(sr.displayPrimaryBoundary.analyticalEligible).not.toBe(true);
+        }
+        expect(String(sr.diagnosticsSummary || "").length).toBeGreaterThan(0);
       }
     });
   }

@@ -3,10 +3,14 @@
  * Does not fork the swing engine. Does not mutate inputs. Does not silently repair.
  */
 import type { MifCanonicalCandle } from "../../canonical/candle.js";
-import { isFiniteOhlc } from "../../canonical/candle.js";
+import { isFiniteOhlc, resolveTimeframeDurationSec } from "../../canonical/candle.js";
 import { MIF_PROVIDER_ID } from "../../canonical/types.js";
 import type { StructureCandle } from "../../../../../forex-structure/types.js";
 import { computeObservationRevisionKey } from "../observation-identity.js";
+import {
+  parseRevisionAvailableAtSec,
+  resolveComparableClose,
+} from "../market-structure/evidence-availability.js";
 
 export type MifStructureAdapterIssueCode =
   | "EMPTY_INPUT"
@@ -231,13 +235,8 @@ export function mifCandlesToStructureCandles(input: {
     seenTimes.add(c.openTimeSec);
     lastOpenTime = c.openTimeSec;
 
-    const availableAtUtcSec = (() => {
-      const utc = (c as { availableAtUtcSec?: unknown }).availableAtUtcSec;
-      if (typeof utc === "number" && Number.isFinite(utc) && utc > 0) {
-        return utc > 1_000_000_000_000 ? Math.floor(utc / 1000) : Math.trunc(utc);
-      }
-      return null;
-    })();
+    const availableAtUtcSec = parseRevisionAvailableAtSec(c);
+    const closeResolved = resolveComparableClose(c, timeframe);
     structureCandles.push({
       time: c.openTimeSec,
       open: c.open,
@@ -273,7 +272,29 @@ export function mifCandlesToStructureCandles(input: {
       brokerUtcOffsetSec:
         (c as { brokerUtcOffsetSec?: number | null }).brokerUtcOffsetSec ?? null,
       openTimeUtc: (c as { openTimeUtc?: number | null }).openTimeUtc ?? null,
+      comparableCloseKind: closeResolved.kind,
+      comparableCloseSec: closeResolved.closeSec,
     });
+  }
+
+  // Connect Phase 1-style interval continuity: mark unresolved gaps for causal coverage.
+  // Do not invent D1/W1 session calendars — only mark clear step discontinuities.
+  const stepSec = resolveTimeframeDurationSec(timeframe);
+  const tfUpper = String(timeframe || "").trim().toUpperCase();
+  const sessionSensitive = tfUpper === "D1" || tfUpper === "W1";
+  if (stepSec != null && stepSec > 0 && structureCandles.length >= 2) {
+    for (let i = 1; i < structureCandles.length; i += 1) {
+      const prev = structureCandles[i - 1]!;
+      const next = structureCandles[i]!;
+      const delta = next.time - prev.time;
+      if (!(delta > stepSec)) continue;
+      const expectedBars = Math.max(0, Math.round(delta / stepSec) - 1);
+      if (expectedBars <= 0) continue;
+      // Without broker session calendars, treat large D1/W1 jumps conservatively
+      // (only extreme gaps) so weekend/holiday closures are not fabricated as proof.
+      if (sessionSensitive && expectedBars < 3) continue;
+      prev.observationGapAfter = true;
+    }
   }
 
   const closedCount = structureCandles.filter((c) => c.isClosed === true || c.closed === true).length;
