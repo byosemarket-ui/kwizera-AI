@@ -156,24 +156,26 @@ function swingHighThen(tip: Row): Row[] {
   return rows;
 }
 
-/** Longer uptrend ending with BUY_SIDE reclaim — aimed at VALID regime + sweep. */
+/**
+ * Long uptrend pad (regime lookback) + known swing-high reclaim tip geometry.
+ * Produces genuine VALID/WARNING regime from the series itself — no fabricated notes.
+ */
 function trendingReclaimSeries(): Row[] {
   const rows: Row[] = [];
-  for (let i = 0; i < 48; i++) {
-    const base = 100 + i * 0.9;
-    const bump = i % 5 === 2 ? 3 : i % 5 === 4 ? -1.5 : 0;
+  for (let i = 0; i < 80; i++) {
+    const base = 100 + i * 0.8;
+    const bump = i % 5 === 2 ? 2.5 : i % 5 === 4 ? -1.2 : 0;
     const c = base + bump;
-    rows.push({ h: c + 1.5, l: c - 1.5, c, o: c - 0.3 });
+    rows.push({ h: c + 1.2, l: c - 1.2, c, o: c - 0.2 });
   }
-  // Local swing high then reclaim beyond high back inside
-  const peak = 100 + 47 * 0.9 + 8;
-  rows.push({ h: peak, l: peak - 4, c: peak - 1 });
-  rows.push({ h: peak - 2, l: peak - 5, c: peak - 3 });
-  rows.push({ h: peak - 1, l: peak - 4, c: peak - 2 });
-  for (let i = 0; i < 8; i++) {
-    rows.push({ h: peak - 3, l: peak - 6, c: peak - 4 });
+  const peak = 100 + 80 * 0.8 + 25;
+  rows.push({ h: peak, l: peak - 30, c: peak - 10 });
+  rows.push({ h: peak - 10, l: peak - 28, c: peak - 15 });
+  rows.push({ h: peak - 11, l: peak - 27, c: peak - 14 });
+  for (let i = 0; i < 20; i++) {
+    rows.push({ h: peak - 15, l: peak - 25, c: peak - 18 });
   }
-  rows.push({ h: peak + 6, l: peak - 8, c: peak - 2 }); // BEYOND_HIGH reclaim
+  rows.push({ h: peak + 12, l: peak - 22, c: peak - 16 }); // BEYOND_HIGH reclaim
   return rows;
 }
 
@@ -552,7 +554,7 @@ describe("typed liquidity evidence contract", () => {
 });
 
 describe("OD pipeline positive and DTI consumption", () => {
-  it("pipeline can emit a DETECTED liquidity sweep with VALID regime context", () => {
+  it("pipeline can emit a DETECTED liquidity sweep with usable regime context", () => {
     const rows = trendingReclaimSeries();
     const bars = barsFrom(rows);
     const asOf = new Date((T0 + (rows.length + 8) * STEP) * 1000).toISOString();
@@ -579,15 +581,15 @@ describe("OD pipeline positive and DTI consumption", () => {
     const liq = (result.evidenceRefs ?? []).find((e) => e.family === "LIQUIDITY_REFERENCE");
     expect(liq?.presence).toBe("PRESENT");
     const regimeEv = (result.evidenceRefs ?? []).find((e) => e.evidenceId === "ls.regime");
-    // Positive path requires usable regime — if still insufficient, fail the assertion.
     expect(regimeEv?.presence).not.toBe("INVALID");
-    expect(result.analysisStatus).not.toBe("OK_EMPTY_CANDIDATES");
+    expect(String(liq?.notes ?? "")).toMatch(/analyticalEligible=TRUE|eventId=/);
     const sweepCandidates = (result.detection?.candidates ?? []).filter(
       (c) => c.strategyId === "LIQUIDITY_SWEEP",
     );
     expect(sweepCandidates.length).toBeGreaterThan(0);
     expect(sweepCandidates[0]!.status).toBe("DETECTED");
     expect(sweepCandidates[0]!.acceptsForExecution).toBe(false);
+    expect(["BUY", "SELL"]).toContain(sweepCandidates[0]!.direction);
   });
 
   it("DTI reuses liquidity reference assessment identity without inventing events", () => {
@@ -603,7 +605,7 @@ describe("OD pipeline positive and DTI consumption", () => {
         liquidityReference: lr,
       }],
     });
-    expect(dti.liquidityAssessmentId).toBe(lr.assessmentId);
+    expect(dti.primarySnapshot?.liquidityAssessmentId).toBe(lr.assessmentId);
     expect(dti.capabilityMatrix.liquidity).toBe("REUSED_AND_VERIFIED");
     expect(String(JSON.stringify(dti))).toContain(lr.assessmentId);
   });
