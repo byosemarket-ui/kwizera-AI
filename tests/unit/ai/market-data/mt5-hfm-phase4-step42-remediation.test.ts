@@ -29,6 +29,7 @@ import { validateAndGroundMifAiReasoningOutput } from "../../../../ai/market-dat
 import type { MifAiReasoningContext } from "../../../../ai/market-data/mt5-hfm/mif/ai-market-reasoning/types.js";
 import { openAiChatJson } from "../../../../ai/forex-ai/snapshot-openai/openai-client.js";
 import { buildTypedStructuralEvidenceFromChartsSnapshot } from "../../../../ai/market-data/mt5-hfm/analysis/reasoning/structural-evidence-from-snapshot.js";
+import { evaluateStoredMifClaimGate } from "../../../../ai/market-data/mt5-hfm/engine4/enforce/mif-http-gate.js";
 
 const T0 = 1_700_000_000;
 const STEP = 3600;
@@ -792,26 +793,97 @@ describe("current event freshness and invalidation", () => {
     expect(lr.eligibleSweepEvents).toHaveLength(0);
   });
 
-  it("opposing same-observation events remain historical without invented sequence", () => {
-    const { lr } = assess(swingHighThen({ h: 140, l: 110, c: 120 }));
-    const byOpen = new Map<number, typeof lr.sweepEvents>();
-    for (const e of lr.sweepEvents) {
-      const list = byOpen.get(e.observationOpenTimeSec) ?? [];
-      list.push(e);
-      byOpen.set(e.observationOpenTimeSec, list);
-    }
-    for (const [, group] of byOpen) {
-      if (group.length < 2) continue;
-      const sides = new Set(group.map((e) => e.refSide));
-      if (sides.size < 2) continue;
-      const sortedA = selectPrimaryEligibleSweepEvent(group);
-      const sortedB = selectPrimaryEligibleSweepEvent([...group].reverse());
-      expect(sortedA?.eventId).toBe(sortedB?.eventId);
-    }
-    // Dedup: identity is not merely eventId uniqueness in one array — re-select is stable.
-    const once = selectPrimaryEligibleSweepEvent(lr.sweepEvents);
-    const twice = selectPrimaryEligibleSweepEvent(lr.sweepEvents);
-    expect(once?.eventId).toBe(twice?.eventId);
+  /**
+   * Dual-structure fixture: confirmed swing high + swing low, then one wide bar that
+   * reclaim-sweeps both sides on the same observation (beyond high+low, close between).
+   */
+  function opposingSameObservationRows(): Row[] {
+    const rows: Row[] = [
+      { h: 105, l: 95, c: 100 },
+      { h: 108, l: 96, c: 102 },
+      { h: 130, l: 100, c: 120 }, // swing high region
+      { h: 122, l: 98, c: 110 },
+      { h: 118, l: 80, c: 90 }, // swing low region
+      { h: 112, l: 88, c: 100 },
+      { h: 114, l: 92, c: 104 },
+    ];
+    for (let i = 0; i < 20; i++) rows.push({ h: 112, l: 98, c: 105 });
+    // Same observation: beyond BUY_SIDE high and SELL_SIDE low; close reclaims both.
+    rows.push({ h: 145, l: 70, c: 108 });
+    return rows;
+  }
+
+  it("opposing same-observation BUY/SELL eligibility withholds current directional candidate", () => {
+    const { lr, bars, asOf } = assess(opposingSameObservationRows());
+    const tipOpen = bars[bars.length - 1]!.openTimeSec;
+    const buy = lr.sweepEvents.filter(
+      (e) =>
+        e.observationOpenTimeSec === tipOpen
+        && e.refSide === "BUY_SIDE"
+        && e.reclaim === "YES"
+        && e.causallyConfirmed,
+    );
+    const sell = lr.sweepEvents.filter(
+      (e) =>
+        e.observationOpenTimeSec === tipOpen
+        && e.refSide === "SELL_SIDE"
+        && e.reclaim === "YES"
+        && e.causallyConfirmed,
+    );
+    // Fixture must actually establish both opposing historical reclaims.
+    expect(buy.length).toBeGreaterThan(0);
+    expect(sell.length).toBeGreaterThan(0);
+    expect(buy[0]!.causallyConfirmed).toBe(true);
+    expect(sell[0]!.causallyConfirmed).toBe(true);
+
+    // Current A3 selection: no unambiguous primary; ambiguity withholding present.
+    expect(selectPrimaryEligibleSweepEvent(lr.sweepEvents)).toBeNull();
+    expect(lr.eligibleSweepEvents).toHaveLength(0);
+    expect(
+      lr.sweepEvents.some((e) =>
+        e.withholdingReasons.includes("CURRENT_DIRECTION_AMBIGUOUS_OPPOSING_SAME_OBSERVATION"),
+      ),
+    ).toBe(true);
+
+    const refs = buildProductionEvidenceRefs({
+      primaryTimeframe: "H1",
+      assessmentTimestamp: asOf,
+      dataQualityStatus: "VALID",
+      integrity: null,
+      regime: null,
+      fibonacci: null,
+      chartPatterns: null,
+      harmonic: null,
+      mtf: null,
+      liquidityReference: lr,
+      primaryCandles: bars,
+    });
+    const liq = refs.find((e) => e.evidenceId === "ls.liquidity_ref")!;
+    const candle = refs.find((e) => e.evidenceId === "ls.candle")!;
+    const notes = String(liq.notes ?? "");
+    expect(notes).toContain("analyticalEligible=FALSE");
+    expect(notes).toContain("CURRENT_DIRECTION_AMBIGUOUS_OPPOSING_SAME_OBSERVATION=TRUE");
+
+    const result = mifLiquiditySweepDetector.evaluate({
+      contextVersion: "1.0.0",
+      providerId: "HFM_MT5",
+      providerSymbol: "XAUUSD",
+      instrument: null,
+      assessmentTimestamp: asOf,
+      timebase: "UTC",
+      dataQualityStatus: "VALID",
+      availableTimeframeRoles: ["INTERMEDIATE_STRUCTURE", "OPPORTUNITY_STRATEGY"],
+      evidence: [liq, candle],
+      placesOrders: false,
+      mutatesBroker: false,
+      acceptsForExecution: false,
+      doesNotApproveAiReasoning: true,
+      analyticalDetectionContextOnly: true,
+    } as MifOpportunityDetectionContext);
+    expect(result.candidate).toBeNull();
+    expect(String(result.diagnostics ?? "") + String(result.warnings ?? "")).toMatch(
+      /eligible|analyticalEligible/i,
+    );
   });
 });
 
@@ -1000,7 +1072,10 @@ describe("OD pipeline positive and DTI consumption", () => {
     expect(lr.eligibleSweepEvents[0]!.causallyConfirmed).toBe(true);
   });
 
-  it("MIF route from genuine pipeline OD: one HTTP eligible, zero when denied", async () => {
+  it("MIF engine wire from genuine pipeline OD: one HTTP eligible, zero when denied (not full server-route admission)", async () => {
+    // Scope: engine-level OpenAI wire with genuine OD evidence identities.
+    // This reconstructs phase2 approval for the engine call and is NOT a claim of
+    // verified full HTTP server-route admission / persistence / reuse certification.
     const { result: pipeline } = pipelineWithLiquiditySweep();
     const sweep = (pipeline.detection?.candidates ?? []).find((c) => c.strategyId === "LIQUIDITY_SWEEP");
     expect(sweep).toBeTruthy();
@@ -1097,6 +1172,44 @@ describe("OD pipeline positive and DTI consumption", () => {
       ctx,
     );
     expect(invalid.ok).toBe(false);
+  });
+
+  it("MIF claim-gate admission on genuine pipeline quality: allow VALID+phase2, deny without approval", () => {
+    // Exercises the same evaluateStoredMifClaimGate predicate used by the HTTP ai-reasoning
+    // route, with candleFormation from genuine pipeline output. Full shared HTTP
+    // route/persistence/reuse certification remains a carry-forward (Phase 29 / shared
+    // admission boundary) — not claimed complete here.
+    const { result: pipeline } = pipelineWithLiquiditySweep();
+    expect(pipeline.placesOrders).toBe(false);
+    expect(pipeline.acceptsForExecution).toBe(false);
+    const tip =
+      (pipeline as { candleLifecycle?: string }).candleLifecycle
+      ?? "closed";
+    const e4Env = { KWIZERA_E4_POLICY_ENFORCEMENT: "1" };
+    const eligibleGate = evaluateStoredMifClaimGate({
+      symbol: "XAUUSD",
+      dataQualityStatus: "VALID",
+      candleFormation: tip,
+      capability: "openai_analysis",
+      consumer: "openai",
+      phase2Approved: true,
+      phase2Status: "VALID",
+      env: e4Env,
+    });
+    expect(eligibleGate.outcome.allowed).toBe(true);
+
+    const deniedGate = evaluateStoredMifClaimGate({
+      symbol: "XAUUSD",
+      dataQualityStatus: "VALID",
+      candleFormation: tip,
+      capability: "openai_analysis",
+      consumer: "openai",
+      phase2Approved: false,
+      phase2Status: "VALID",
+      env: e4Env,
+    });
+    expect(deniedGate.outcome.allowed).toBe(false);
+    expect(deniedGate.outcome.reasonCodes).toContain("E4_POLICY_OPENAI_PHASE2_NOT_APPROVED");
   });
 
   it("Charts typed liquidity preserves distinct observation/reference availability", () => {

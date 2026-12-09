@@ -103,6 +103,7 @@ export function buildTypedLiquidityEvidence(
         || w === "EVENT_STALE"
         || w === "CONTRADICTORY_ACCEPTED_AND_RECLAIM"
         || w === "CURRENT_INVALIDATED_BY_LATER_ACCEPTED_THROUGH"
+        || w === "CURRENT_DIRECTION_AMBIGUOUS_OPPOSING_SAME_OBSERVATION"
         || w === "REFERENCE_FORMED_WITHIN_SWEEP_INTERVAL"
         || w === "OBSERVATION_REVISION_AVAILABILITY_UNKNOWN"
       ) {

@@ -700,14 +700,71 @@ export function applyCurrentEligibilityInvalidation(
 }
 
 /**
- * Prefer current eligible reclaim events. Opposing same-observation events are
- * retained historically but never invent intrabar order — stable eventId break.
+ * Opposing BUY_SIDE and SELL_SIDE events on the same observation may both be
+ * causally confirmed historically. Hash/eventId order is not directional evidence.
+ * Clear *current* eligibility with an explicit ambiguity reason; preserve history.
+ */
+export function applyOpposingSameObservationAmbiguity(
+  events: readonly MifLiquiditySweepEvent[],
+): MifLiquiditySweepEvent[] {
+  const eligibleByOpen = new Map<number, MifLiquiditySweepEvent[]>();
+  for (const e of events) {
+    if (!e.analyticalEligible) continue;
+    const list = eligibleByOpen.get(e.observationOpenTimeSec) ?? [];
+    list.push(e);
+    eligibleByOpen.set(e.observationOpenTimeSec, list);
+  }
+  const ambiguousOpens = new Set<number>();
+  for (const [open, group] of eligibleByOpen) {
+    const sides = new Set(group.map((e) => e.refSide));
+    if (sides.has("BUY_SIDE") && sides.has("SELL_SIDE")) {
+      ambiguousOpens.add(open);
+    }
+  }
+  if (!ambiguousOpens.size) return [...events];
+  return events.map((e) => {
+    if (!e.analyticalEligible || !ambiguousOpens.has(e.observationOpenTimeSec)) {
+      return e;
+    }
+    return {
+      ...e,
+      analyticalEligible: false,
+      withholdingReasons: [
+        ...new Set([
+          ...e.withholdingReasons,
+          "CURRENT_DIRECTION_AMBIGUOUS_OPPOSING_SAME_OBSERVATION",
+        ]),
+      ],
+    };
+  });
+}
+
+/**
+ * Prefer current eligible reclaim events.
+ * Returns null when no unambiguous current directional selection exists —
+ * including opposing same-observation eligibility (after ambiguity apply).
+ * Does not invent directional superiority from eventId ordering.
  */
 export function selectPrimaryEligibleSweepEvent(
   events: readonly MifLiquiditySweepEvent[],
 ): MifLiquiditySweepEvent | null {
   const eligible = events.filter((e) => e.analyticalEligible);
   if (!eligible.length) return null;
+
+  // Defense in depth: refuse current selection if opposing sides remain eligible
+  // on the same observation (caller should have applied ambiguity clearing).
+  const byOpen = new Map<number, Set<string>>();
+  for (const e of eligible) {
+    const sides = byOpen.get(e.observationOpenTimeSec) ?? new Set<string>();
+    sides.add(e.refSide);
+    byOpen.set(e.observationOpenTimeSec, sides);
+  }
+  for (const sides of byOpen.values()) {
+    if (sides.has("BUY_SIDE") && sides.has("SELL_SIDE")) {
+      return null;
+    }
+  }
+
   return [...eligible].sort((a, b) => {
     const ar = a.reclaim === "YES" ? 0 : 1;
     const br = b.reclaim === "YES" ? 0 : 1;
@@ -715,10 +772,7 @@ export function selectPrimaryEligibleSweepEvent(
     if (b.observationOpenTimeSec !== a.observationOpenTimeSec) {
       return b.observationOpenTimeSec - a.observationOpenTimeSec;
     }
-    // Same observation / opposing sides: deterministic, no invented sequence.
-    if (a.observationOpenTimeSec === b.observationOpenTimeSec && a.refSide !== b.refSide) {
-      return a.eventId.localeCompare(b.eventId);
-    }
+    // Same-side / correlated: stable identity break only — not directional ranking.
     return a.eventId.localeCompare(b.eventId);
   })[0] ?? null;
 }
@@ -995,8 +1049,10 @@ export function assessMifLiquidityReference(
 
   // Reassess current eligibility after later accepted-through on the same reference.
   sweepEvents = applyCurrentEligibilityInvalidation(sweepEvents);
+  // Opposing same-observation BUY/SELL eligibility is not directional evidence.
+  sweepEvents = applyOpposingSameObservationAmbiguity(sweepEvents);
 
-  // Deterministic eligible selection: reclaim preferred; history preserved separately.
+  // Unambiguous eligible selection only; history remains in sweepEvents.
   const eligibleSweepEvents = (() => {
     const primary = selectPrimaryEligibleSweepEvent(sweepEvents);
     if (!primary) return [] as MifLiquiditySweepEvent[];
