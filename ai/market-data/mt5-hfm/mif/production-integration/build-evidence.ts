@@ -1415,22 +1415,31 @@ export function buildProductionEvidenceRefs(
         case "LIQUIDITY_REFERENCE": {
           if (liqEnginePresent) {
             const lr = input.liquidityReference!;
+            const allSweep = lr.sweepEvents ?? [];
+            // Current directional qualification uses unambiguous primary only —
+            // never invent direction from alphabetical eventId among opposing sides.
             const eligible = selectPrimaryEligibleSweepEvent(
-              lr.eligibleSweepEvents ?? lr.sweepEvents ?? [],
+              lr.eligibleSweepEvents ?? allSweep,
             );
-            const event =
+            const ambiguousOpposing = allSweep.some((e) =>
+              e.withholdingReasons.includes(
+                "CURRENT_DIRECTION_AMBIGUOUS_OPPOSING_SAME_OBSERVATION",
+              ),
+            );
+            const historical =
               eligible
-              ?? (lr.sweepEvents ?? []).find((e) => e.reclaim === "YES" && e.closeState === "CLOSED")
+              ?? allSweep.find((e) => e.reclaim === "YES" && e.causallyConfirmed)
+              ?? allSweep.find((e) => e.reclaim === "YES" && e.closeState === "CLOSED")
               ?? null;
-            const r = event
+            const r = historical
               ? {
-                  referenceId: event.referenceId,
-                  refType: event.refType,
-                  refSide: event.refSide,
-                  price: event.price,
-                  lifecycle: event.reclaim === "YES"
+                  referenceId: historical.referenceId,
+                  refType: historical.refType,
+                  refSide: historical.refSide,
+                  price: historical.price,
+                  lifecycle: historical.reclaim === "YES"
                     ? "RECLAIMED"
-                    : event.accepted
+                    : historical.accepted
                       ? "ACCEPTED_THROUGH"
                       : "SWEPT",
                 }
@@ -1451,13 +1460,17 @@ export function buildProductionEvidenceRefs(
               `confirmed=TRUE`,
               `lifecycle=${r.lifecycle}`,
               `doesNotClaimRestingOrders=TRUE`,
-              event ? `eventId=${event.eventId}` : null,
-              event ? `temporalOrder=${event.temporalOrder}` : "temporalOrder=UNKNOWN",
-              event
-                ? `analyticalEligible=${event.analyticalEligible ? "TRUE" : "FALSE"}`
+              // Event identity may be historical; current eligibility is explicit.
+              historical ? `eventId=${historical.eventId}` : null,
+              historical ? `temporalOrder=${historical.temporalOrder}` : "temporalOrder=UNKNOWN",
+              eligible && eligible.analyticalEligible
+                ? "analyticalEligible=TRUE"
                 : "analyticalEligible=FALSE",
-              event?.confirmationStatus
-                ? `confirmationStatus=${event.confirmationStatus}`
+              ambiguousOpposing
+                ? "CURRENT_DIRECTION_AMBIGUOUS_OPPOSING_SAME_OBSERVATION=TRUE"
+                : null,
+              historical?.confirmationStatus
+                ? `confirmationStatus=${historical.confirmationStatus}`
                 : null,
               lr.derivationMode ? `derivationMode=${lr.derivationMode}` : null,
               lr.historicalCoverageComplete === false
@@ -1477,11 +1490,11 @@ export function buildProductionEvidenceRefs(
               meas("liquidityPrice", r.price, "price", `refId=${r.referenceId}`),
               meas("timeframe", lr.timeframe, null, null),
             );
-            if (event) {
+            if (historical) {
               measurements.push(
-                meas("sweepEventId", event.eventId, null, null),
-                meas("excursion", event.excursion, null, null),
-                meas("reclaim", event.reclaim, null, null),
+                meas("sweepEventId", historical.eventId, null, null),
+                meas("excursion", historical.excursion, null, null),
+                meas("reclaim", historical.reclaim, null, null),
               );
             }
             appendCanonicalGraphConsumerProvenance(
