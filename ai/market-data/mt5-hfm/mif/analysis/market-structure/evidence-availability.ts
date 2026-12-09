@@ -64,29 +64,49 @@ export function resolveComparableClose(
   const timebase = String(c.timebase || "").toUpperCase();
   const offset = (c as { brokerUtcOffsetSec?: number | null }).brokerUtcOffsetSec;
   const openUtc = (c as { openTimeUtc?: number | null }).openTimeUtc;
+  // Comparable UTC authority requires normalized/UTC timebase, or trusted offset
+  // together with an actual openTimeUtc — a bare offset field is not enough.
+  const hasTrustedOffset = typeof offset === "number" && Number.isFinite(offset);
+  const hasOpenUtc = typeof openUtc === "number" && Number.isFinite(openUtc);
   const hasUtcAuthority =
     timebase === "UTC"
     || norm === "NORMALIZED"
-    || (typeof offset === "number" && Number.isFinite(offset))
-    || (typeof openUtc === "number" && Number.isFinite(openUtc));
+    || (hasTrustedOffset && hasOpenUtc);
 
   const explicit =
     typeof c.closeTimeSec === "number" && Number.isFinite(c.closeTimeSec)
       ? c.closeTimeSec
       : null;
   if (explicit != null) {
-    // Explicit canonical closeTimeSec is treated as authoritative closure provenance
-    // for the observation revision (distinct from open+duration nominal inference).
-    // Additional UTC/timebase tags refine the authority label when present.
+    const openSec =
+      typeof c.openTimeSec === "number" && Number.isFinite(c.openTimeSec)
+        ? c.openTimeSec
+        : null;
+    if (openSec != null && explicit < openSec) {
+      return {
+        closeSec: null,
+        kind: "UNAVAILABLE",
+        timebaseAuthority: "UNKNOWN",
+        reasonCodes: ["EXPLICIT_CLOSE_BEFORE_OPEN", "COMPARABLE_CLOSE_UNAVAILABLE"],
+      };
+    }
+    // Finite closeTimeSec alone does not prove comparable UTC closure.
+    if (!hasUtcAuthority) {
+      return {
+        closeSec: null,
+        kind: "UNAVAILABLE",
+        timebaseAuthority: "UNKNOWN",
+        reasonCodes: [
+          "EXPLICIT_CLOSE_WITHOUT_COMPARABLE_UTC_AUTHORITY",
+          "COMPARABLE_CLOSE_UNAVAILABLE",
+        ],
+      };
+    }
     return {
       closeSec: explicit,
       kind: "AUTHORITATIVE_CLOSE",
-      timebaseAuthority: hasUtcAuthority
-        ? (timebase || norm || "NORMALIZED_OR_OFFSET")
-        : "EXPLICIT_CANONICAL_CLOSE_FIELD",
-      reasonCodes: hasUtcAuthority
-        ? ["EXPLICIT_CLOSE_WITH_TIMEBASE_AUTHORITY"]
-        : ["EXPLICIT_CANONICAL_CLOSE_FIELD"],
+      timebaseAuthority: timebase || norm || "NORMALIZED_OR_OFFSET",
+      reasonCodes: ["EXPLICIT_CLOSE_WITH_TIMEBASE_AUTHORITY"],
     };
   }
 

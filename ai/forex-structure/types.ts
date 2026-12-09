@@ -27,6 +27,21 @@ export interface StructureCandle {
   /** Prefer isClosed; closed is accepted as alias. */
   isClosed?: boolean;
   closed?: boolean;
+  /**
+   * Additive HFM observation lineage — optional; absent on legacy / non-HFM callers.
+   * Required for causal post-formation eligibility when zone usable time is KNOWN.
+   */
+  closeTimeSec?: number | null;
+  availableAt?: string | number | null;
+  availableAtUtcSec?: number | null;
+  sourceRevision?: string | null;
+  sourceInputIndex?: number | null;
+  timebase?: string | null;
+  timestampNormalizationStatus?: string | null;
+  brokerUtcOffsetSec?: number | null;
+  openTimeUtc?: number | null;
+  /** Explicit gap / missing-interval marker for coverage (causal). */
+  observationGapAfter?: boolean;
 }
 
 export interface StructureRuleParams {

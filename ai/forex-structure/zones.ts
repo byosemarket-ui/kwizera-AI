@@ -124,26 +124,89 @@ function formationIndexFor(cluster: ClusterSeed): number {
   return max;
 }
 
+function parseCandleAvailableSec(candle: StructureCandle): number | null {
+  if (typeof candle.availableAtUtcSec === "number" && Number.isFinite(candle.availableAtUtcSec)) {
+    const v = candle.availableAtUtcSec;
+    return v > 1_000_000_000_000 ? Math.floor(v / 1000) : Math.trunc(v);
+  }
+  if (typeof candle.availableAt === "number" && Number.isFinite(candle.availableAt)) {
+    const v = candle.availableAt;
+    return v > 1_000_000_000_000 ? Math.floor(v / 1000) : Math.trunc(v);
+  }
+  if (typeof candle.availableAt === "string" && candle.availableAt.trim()) {
+    const ms = Date.parse(candle.availableAt);
+    return Number.isFinite(ms) ? Math.floor(ms / 1000) : null;
+  }
+  return null;
+}
+
+/**
+ * All required anchors must independently prove KNOWN finite usable time.
+ * Missing legacy fields on any anchor prevent KNOWN status (no skip-and-max).
+ */
 function zoneUsableTimeSecFor(cluster: ClusterSeed): {
   usable: number | null;
   availabilityStatus: "KNOWN" | "UNKNOWN";
 } {
   const times: number[] = [];
   for (const s of cluster.swings) {
-    if (s.availabilityStatus === "KNOWN" && typeof s.evidenceUsableTime === "number") {
+    if (
+      s.availabilityStatus === "KNOWN"
+      && typeof s.evidenceUsableTime === "number"
+      && Number.isFinite(s.evidenceUsableTime)
+    ) {
       times.push(s.evidenceUsableTime);
       continue;
     }
-    // Missing lineage → UNKNOWN usable time for causal eligibility.
-    if (s.availabilityStatus != null || s.evidenceUsableTime != null || s.sourceRevision != null) {
-      return { usable: null, availabilityStatus: "UNKNOWN" };
-    }
-  }
-  if (!times.length) {
-    // Legacy swings without availability fields — geometric formation only (UNKNOWN authority).
     return { usable: null, availabilityStatus: "UNKNOWN" };
   }
-  return { usable: Math.max(...times), availabilityStatus: "KNOWN" };
+  if (!times.length) {
+    return { usable: null, availabilityStatus: "UNKNOWN" };
+  }
+  const usable = Math.max(...times);
+  if (!Number.isFinite(usable)) {
+    return { usable: null, availabilityStatus: "UNKNOWN" };
+  }
+  return { usable, availabilityStatus: "KNOWN" };
+}
+
+/**
+ * Conservative post-formation eligibility without inventing intrabar ordering.
+ * Formation-establishing candle (i === formationIndex) is never a prior reaction.
+ * When zone usable time is KNOWN, require authority-backed close and revision
+ * availability both at/after usable time; otherwise observation is ineligible
+ * for confirmed post-formation contact/break accounting.
+ */
+function isPostFormationEligibleObservation(
+  candle: StructureCandle,
+  index: number,
+  formationIndex: number,
+  zoneUsableTimeSec: number | null,
+  availabilityStatus: "KNOWN" | "UNKNOWN",
+): { eligible: boolean; reason: string } {
+  if (index < formationIndex) {
+    return { eligible: false, reason: "PRE_FORMATION" };
+  }
+  // Formation-establishing confirmation candle is not a prior reaction to the zone.
+  if (index === formationIndex) {
+    return { eligible: false, reason: "FORMATION_ESTABLISHING_CANDLE" };
+  }
+  if (availabilityStatus !== "KNOWN" || zoneUsableTimeSec == null || !Number.isFinite(zoneUsableTimeSec)) {
+    return { eligible: false, reason: "ZONE_USABLE_TIME_UNKNOWN" };
+  }
+  const closeSec =
+    typeof candle.closeTimeSec === "number" && Number.isFinite(candle.closeTimeSec)
+      ? candle.closeTimeSec
+      : null;
+  const availSec = parseCandleAvailableSec(candle);
+  if (closeSec == null || availSec == null) {
+    return { eligible: false, reason: "OBSERVATION_CLOSURE_OR_AVAILABILITY_MISSING" };
+  }
+  // Conservative: both closure and revision availability must be at/after usable time.
+  if (closeSec < zoneUsableTimeSec || availSec < zoneUsableTimeSec) {
+    return { eligible: false, reason: "PRE_USABLE_TIME" };
+  }
+  return { eligible: true, reason: "POST_FORMATION_ELIGIBLE" };
 }
 
 export function buildStructureZones(
@@ -179,16 +242,12 @@ export function buildStructureZones(
     const formationIndex = formationIndexFor(cluster);
     const usable = zoneUsableTimeSecFor(cluster);
 
-    // Causal: lifecycle observations only at/after formation.
     // Legacy: full scan window (including pre-formation) — preserves historical behavior.
+    // Causal: scan from max(window, formation) but only count time-eligible observations.
     const lifecycleStart =
       mode === "causal"
         ? Math.max(windowScanStart, formationIndex)
         : windowScanStart;
-
-    // Coverage from formation is complete only when the scan includes formation.
-    const lifecycleCoverageComplete =
-      mode === "legacy" ? true : formationIndex >= windowScanStart;
 
     let touchCount = 0;
     let rawOverlapCount = 0;
@@ -198,15 +257,73 @@ export function buildStructureZones(
     let broken = false;
     let firstBreakIndex: number | null = null;
     let firstBreakOpenTimeSec: number | null = null;
+    let observedGap = false;
+    let missingObservationAuthority = false;
+    let retainedKnownBreakOutsideWindow = false;
 
     for (let i = lifecycleStart; i < closedCount; i += 1) {
       const candle = candles[i]!;
+      if (candle.observationGapAfter === true) {
+        observedGap = true;
+        if (inEpisode) inEpisode = false; // unresolved gap ends episode certainty
+      }
       if (!isStructureCandleClosed(candle)) {
         if (inEpisode) inEpisode = false;
         continue;
       }
+
+      if (mode === "legacy") {
+        const hit = touchesZone(candle, low, high);
+        if (hit) {
+          touchCount += 1;
+          rawOverlapCount += 1;
+          lastTouchIndex = i;
+          if (!inEpisode) {
+            contactEpisodeCount += 1;
+            inEpisode = true;
+          }
+        } else if (inEpisode) {
+          inEpisode = false;
+        }
+        let isBreak = false;
+        if (kind === "SUPPORT" || kind === "PIVOT") {
+          if (candle.close < low) isBreak = true;
+        }
+        if (kind === "RESISTANCE" || kind === "PIVOT") {
+          if (candle.close > high) isBreak = true;
+        }
+        if (isBreak) {
+          broken = true;
+          if (firstBreakIndex == null) {
+            firstBreakIndex = i;
+            firstBreakOpenTimeSec = candle.time;
+          }
+        }
+        continue;
+      }
+
+      // Causal path — time-based post-formation eligibility.
+      const eligibility = isPostFormationEligibleObservation(
+        candle,
+        i,
+        formationIndex,
+        usable.usable,
+        usable.availabilityStatus,
+      );
+      if (!eligibility.eligible) {
+        if (
+          eligibility.reason === "OBSERVATION_CLOSURE_OR_AVAILABILITY_MISSING"
+          && i > formationIndex
+        ) {
+          missingObservationAuthority = true;
+        }
+        if (inEpisode) inEpisode = false;
+        continue;
+      }
+
       const hit = touchesZone(candle, low, high);
       if (hit) {
+        // Causal touchCount aliases eligible post-formation raw overlap (versioned semantics).
         touchCount += 1;
         rawOverlapCount += 1;
         lastTouchIndex = i;
@@ -234,8 +351,41 @@ export function buildStructureZones(
       }
     }
 
-    // Legacy also counts pre-formation overlaps into touchCount (defect reproduction baseline).
-    // Causal already excluded them via lifecycleStart.
+    // Coverage: formation must lie inside the scan, usable-time history must be
+    // representable, and unresolved gaps / missing observation authority spoil completeness.
+    const formationInsideWindow = formationIndex >= windowScanStart;
+    const usableInsideWindow =
+      usable.availabilityStatus !== "KNOWN"
+      || usable.usable == null
+      || (
+        typeof candles[lifecycleStart]?.time === "number"
+        && (
+          // If usable time precedes the first scanned bar open, earlier history is truncated.
+          usable.usable >= (candles[windowScanStart]?.time ?? Number.NEGATIVE_INFINITY)
+          || formationIndex >= windowScanStart
+        )
+      );
+    // When a prior known break index exists but now falls before the window, retain
+    // UNKNOWN rather than ACTIVE (rolling amnesia protection). We cannot invent the
+    // break back into the truncated window; coverage is incomplete.
+    if (
+      mode === "causal"
+      && !broken
+      && formationIndex < windowScanStart
+    ) {
+      retainedKnownBreakOutsideWindow = true;
+    }
+    const lifecycleCoverageComplete =
+      mode === "legacy"
+        ? true
+        : formationInsideWindow
+          && !observedGap
+          && !missingObservationAuthority
+          && usable.availabilityStatus === "KNOWN"
+          && usable.usable != null
+          && Number.isFinite(usable.usable)
+          && usableInsideWindow
+          && !retainedKnownBreakOutsideWindow;
 
     let status: StructureZone["status"] = "ACTIVE";
     if (broken) {

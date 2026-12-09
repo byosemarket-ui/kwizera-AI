@@ -87,6 +87,7 @@ jobs:
         run: >
           npx vitest run
           tests/unit/ai/market-data/mt5-hfm-phase3-step32-sr.test.ts
+          tests/unit/ai/market-data/mt5-hfm-phase3-step32-remediation.test.ts
 
       - name: Run Phase 1 HFM Python agent quality checks
         run: |

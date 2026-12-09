@@ -367,11 +367,11 @@ export function validateCanonicalSwingGraphForConsumer(input: {
     }
   }
 
-  // P02-DEP-GRAPH-ASOF: later-produced confirmation evidence must not authorize earlier as-of.
-  if (input.requireAsOfApplicability && input.consumerAsOfSec != null) {
+  // P02-DEP-GRAPH-ASOF: fail closed when applicability is required but cutoff is missing/invalid.
+  if (input.requireAsOfApplicability) {
     const asOf = input.consumerAsOfSec;
-    if (!Number.isFinite(asOf)) {
-      return { ok: false, reason: "CANONICAL_GRAPH_ASOF_INVALID" };
+    if (asOf == null || !Number.isFinite(asOf)) {
+      return { ok: false, reason: "CANONICAL_GRAPH_ASOF_REQUIRED_INVALID" };
     }
     for (const s of graph.swings) {
       if (typeof s.openTimeSec === "number" && s.openTimeSec > asOf) {

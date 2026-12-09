@@ -588,10 +588,39 @@ export function buildProductionEvidenceRefs(
           : null
       )
     );
+  const srAnalyticalEligible =
+    !!srAnalyticalPrimary
+    && srAnalyticalPrimary.lifecycle === "ACTIVE"
+    && srAnalyticalPrimary.analyticalEligible !== false
+    && (
+      (srAnalyticalPrimary as { availabilityStatus?: string | null }).availabilityStatus == null
+      || (srAnalyticalPrimary as { availabilityStatus?: string | null }).availabilityStatus === "KNOWN"
+    )
+    && (
+      (srAnalyticalPrimary as { lifecycleCoverageComplete?: boolean | null }).lifecycleCoverageComplete
+      !== false
+    );
   const srEnginePresent =
     !!input.supportResistance
     && usableQuality(srQ)
-    && srAnalyticalPrimary != null;
+    && srAnalyticalEligible;
+  const srDedicatedWithheldReason = (() => {
+    if (!input.supportResistance) return "DEDICATED_SR_ABSENT";
+    if (!usableQuality(srQ)) return `DEDICATED_SR_QUALITY_${srQ}`;
+    if (srAnalyticalPrimary == null) {
+      const display = (input.supportResistance as {
+        displayPrimaryBoundary?: { boundaryId?: string; lifecycle?: string } | null;
+      }).displayPrimaryBoundary ?? input.supportResistance.primaryBoundary;
+      if (display) {
+        return `DEDICATED_SR_ANALYTICAL_PRIMARY_ABSENT display=${display.boundaryId ?? "?"} lifecycle=${display.lifecycle ?? "?"}`;
+      }
+      return "DEDICATED_SR_ANALYTICAL_PRIMARY_ABSENT";
+    }
+    if (!srAnalyticalEligible) {
+      return `DEDICATED_SR_INELIGIBLE lifecycle=${srAnalyticalPrimary.lifecycle}`;
+    }
+    return null;
+  })();
   const liqEnginePresent =
     !!input.liquidityReference
     && usableQuality(liqQ)
@@ -1258,15 +1287,26 @@ export function buildProductionEvidenceRefs(
               input.marketStructure,
             );
           } else if (boundaryPresent) {
+            // Independent regime evidence may be PRESENT/PARTIAL, but must retain
+            // dedicated S/R withholding and must not be labeled as canonical A2.
             presence = "PRESENT";
             qualityStatus = regimeQ;
             sourceEngine = input.regime!.engineId;
             sourceAssessmentId = input.regime!.assessmentId;
-            notes = `PARTIAL boundary from regime range/breakout; boundary=${input.regime!.breakoutEvidence?.boundary ?? "range"}`;
+            notes = [
+              "PARTIAL boundary from regime range/breakout",
+              `boundary=${input.regime!.breakoutEvidence?.boundary ?? "range"}`,
+              "NOT_CANONICAL_A2_ZONE",
+              "regimeProvenance=REGIME_ENGINE",
+              srDedicatedWithheldReason ?? "DEDICATED_SR_WITHHELD",
+            ].join("; ");
           } else {
             presence = "ABSENT";
             qualityStatus = "MISSING";
-            notes = "SUPPORT_RESISTANCE — no dedicated boundary or regime projection";
+            notes = [
+              "SUPPORT_RESISTANCE — no dedicated boundary or regime projection",
+              srDedicatedWithheldReason ?? "DEDICATED_SR_ABSENT",
+            ].join("; ");
           }
           break;
         }

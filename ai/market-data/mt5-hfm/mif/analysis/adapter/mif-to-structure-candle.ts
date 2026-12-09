@@ -6,6 +6,7 @@ import type { MifCanonicalCandle } from "../../canonical/candle.js";
 import { isFiniteOhlc } from "../../canonical/candle.js";
 import { MIF_PROVIDER_ID } from "../../canonical/types.js";
 import type { StructureCandle } from "../../../../../forex-structure/types.js";
+import { computeObservationRevisionKey } from "../observation-identity.js";
 
 export type MifStructureAdapterIssueCode =
   | "EMPTY_INPUT"
@@ -230,6 +231,13 @@ export function mifCandlesToStructureCandles(input: {
     seenTimes.add(c.openTimeSec);
     lastOpenTime = c.openTimeSec;
 
+    const availableAtUtcSec = (() => {
+      const utc = (c as { availableAtUtcSec?: unknown }).availableAtUtcSec;
+      if (typeof utc === "number" && Number.isFinite(utc) && utc > 0) {
+        return utc > 1_000_000_000_000 ? Math.floor(utc / 1000) : Math.trunc(utc);
+      }
+      return null;
+    })();
     structureCandles.push({
       time: c.openTimeSec,
       open: c.open,
@@ -238,6 +246,33 @@ export function mifCandlesToStructureCandles(input: {
       close: c.close,
       isClosed: closed,
       closed,
+      // Preserve exact admitted observation lineage for causal zone lifecycle.
+      closeTimeSec: typeof c.closeTimeSec === "number" ? c.closeTimeSec : null,
+      availableAt: c.availableAt ?? null,
+      availableAtUtcSec,
+      sourceRevision: computeObservationRevisionKey({
+        time: c.openTimeSec,
+        open: c.open,
+        high: c.high,
+        low: c.low,
+        close: c.close,
+        candleState: c.candleState,
+        availableAt: c.availableAt,
+        availableAtUtcSec,
+        timestampNormalizationStatus:
+          (c as { timestampNormalizationStatus?: string | null }).timestampNormalizationStatus,
+        brokerUtcOffsetSec: (c as { brokerUtcOffsetSec?: number | null }).brokerUtcOffsetSec,
+        openTimeUtc: (c as { openTimeUtc?: number | null }).openTimeUtc,
+        timebase: c.timebase,
+      }),
+      sourceInputIndex: i,
+      timebase: c.timebase ?? null,
+      timestampNormalizationStatus:
+        (c as { timestampNormalizationStatus?: string | null }).timestampNormalizationStatus
+        ?? null,
+      brokerUtcOffsetSec:
+        (c as { brokerUtcOffsetSec?: number | null }).brokerUtcOffsetSec ?? null,
+      openTimeUtc: (c as { openTimeUtc?: number | null }).openTimeUtc ?? null,
     });
   }
 

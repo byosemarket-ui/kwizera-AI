@@ -30,6 +30,7 @@ import {
   type MifCanonicalGraphRef,
   type MifStructureDerivationMode,
 } from "../market-structure/swing-graph.js";
+import { computeObservationRevisionKey } from "../observation-identity.js";
 import {
   MIF_SUPPORT_RESISTANCE_CONTRACT_ID,
   MIF_SUPPORT_RESISTANCE_CONTRACT_VERSION,
@@ -193,10 +194,70 @@ export function assessMifSupportResistance(
   let structureSwings: StructureSwing[];
 
   if (suppliedGraph || requireGraph) {
-    // P02-DEP-REV: exact OHLC+state mapping — never last-wins Map(openTimeSec).
-    // FORMING siblings sharing an open time cannot supply metadata for CLOSED adapted rows.
+    // P02-DEP-REV: bind each adapted closed candle to the exact admitted source index
+    // retained by the adapter. Never lexicographically "prefer" among ambiguous siblings.
     const adaptedClosed = adapted.structureCandles.slice(0, adapted.closedCount);
-    const consumedClosed = adaptedClosed.map((c) => {
+    const consumedClosed: Array<MifCanonicalCandle | null> = adaptedClosed.map((c) => {
+      const srcIndex = c.sourceInputIndex;
+      if (typeof srcIndex === "number" && Number.isInteger(srcIndex) && srcIndex >= 0) {
+        const src = input.candles[srcIndex];
+        if (!src) return null;
+        if (
+          src.openTimeSec !== c.time
+          || src.open !== c.open
+          || src.high !== c.high
+          || src.low !== c.low
+          || src.close !== c.close
+          || String(src.candleState || "").toUpperCase() !== "CLOSED"
+        ) {
+          return null;
+        }
+        const expectedKey = c.sourceRevision
+          ?? computeObservationRevisionKey({
+            time: c.time,
+            open: c.open,
+            high: c.high,
+            low: c.low,
+            close: c.close,
+            candleState: "CLOSED",
+            availableAt: c.availableAt,
+            availableAtUtcSec: c.availableAtUtcSec,
+            timestampNormalizationStatus: c.timestampNormalizationStatus,
+            brokerUtcOffsetSec: c.brokerUtcOffsetSec,
+            openTimeUtc: c.openTimeUtc,
+            timebase: c.timebase,
+          });
+        const actualKey = computeObservationRevisionKey({
+          time: src.openTimeSec,
+          open: src.open,
+          high: src.high,
+          low: src.low,
+          close: src.close,
+          candleState: src.candleState,
+          availableAt: src.availableAt,
+          availableAtUtcSec: (src as { availableAtUtcSec?: number | null }).availableAtUtcSec,
+          timestampNormalizationStatus:
+            (src as { timestampNormalizationStatus?: string | null }).timestampNormalizationStatus,
+          brokerUtcOffsetSec: (src as { brokerUtcOffsetSec?: number | null }).brokerUtcOffsetSec,
+          openTimeUtc: (src as { openTimeUtc?: number | null }).openTimeUtc,
+          timebase: src.timebase,
+        });
+        if (!expectedKey || !actualKey || expectedKey !== actualKey) {
+          return null;
+        }
+        return {
+          ...src,
+          openTimeSec: c.time,
+          open: c.open,
+          high: c.high,
+          low: c.low,
+          close: c.close,
+          candleState: "CLOSED" as const,
+          isClosed: true,
+          closed: true,
+        } as MifCanonicalCandle;
+      }
+      // Fallback without retained index: unique exact CLOSED revision match only.
       const matches = input.candles.filter(
         (x) =>
           x.openTimeSec === c.time
@@ -206,47 +267,46 @@ export function assessMifSupportResistance(
           && x.close === c.close
           && String(x.candleState || "").toUpperCase() === "CLOSED",
       );
-      if (matches.length === 0) {
-        // No exact CLOSED sibling — refuse ambiguous openTime-only metadata.
+      if (matches.length !== 1) {
         return null;
       }
-      // If multiple exact CLOSED duplicates, prefer the one with earliest availableAt
-      // (stable) rather than last-wins overwrite.
-      const src = [...matches].sort((a, b) => {
-        const aa = String(a.availableAt ?? "");
-        const bb = String(b.availableAt ?? "");
-        return aa.localeCompare(bb);
-      })[0]!;
       return {
-        time: c.time,
+        ...matches[0]!,
         openTimeSec: c.time,
-        open: c.open,
-        high: c.high,
-        low: c.low,
-        close: c.close,
-        closeTimeSec: src.closeTimeSec,
+        candleState: "CLOSED" as const,
         isClosed: true,
         closed: true,
-        candleState: "CLOSED" as const,
-        availableAt: src.availableAt ?? null,
-        availableAtUtcSec: (src as { availableAtUtcSec?: number | null }).availableAtUtcSec ?? null,
-        timebase: src.timebase ?? null,
-        timestampNormalizationStatus:
-          (src as { timestampNormalizationStatus?: string | null }).timestampNormalizationStatus
-          ?? null,
-        brokerUtcOffsetSec:
-          (src as { brokerUtcOffsetSec?: number | null }).brokerUtcOffsetSec ?? null,
-        openTimeUtc: (src as { openTimeUtc?: number | null }).openTimeUtc ?? null,
-        providerSymbol: src.providerSymbol ?? providerSymbol,
-        timeframe: src.timeframe ?? timeframe,
-      };
+      } as MifCanonicalCandle;
     });
     if (consumedClosed.some((c) => c == null)) {
-      return empty("BLOCKED", "EXACT_REVISION_MAPPING_MISSING_SOURCE_ROW");
+      return empty(
+        "BLOCKED",
+        "EXACT_REVISION_MAPPING_AMBIGUOUS_OR_MISSING_SOURCE_ROW",
+      );
     }
 
     const requireAsOf =
       input.requireAsOfApplicability ?? requireGraph;
+    if (requireAsOf && (consumerAsOfSec == null || !Number.isFinite(consumerAsOfSec))) {
+      return empty("BLOCKED", "REQUIRED_ASOF_CUTOFF_INVALID");
+    }
+    // Also reject lifecycle candles whose close/availability exceed the required cutoff.
+    if (requireAsOf && consumerAsOfSec != null) {
+      for (const row of consumedClosed) {
+        if (!row) continue;
+        const close =
+          typeof row.closeTimeSec === "number" && Number.isFinite(row.closeTimeSec)
+            ? row.closeTimeSec
+            : null;
+        if (close != null && close > consumerAsOfSec) {
+          return empty("BLOCKED", "LIFECYCLE_OBSERVATION_AFTER_ASOF_CUTOFF");
+        }
+        const availUtc = (row as { availableAtUtcSec?: number | null }).availableAtUtcSec;
+        if (typeof availUtc === "number" && Number.isFinite(availUtc) && availUtc > consumerAsOfSec) {
+          return empty("BLOCKED", "LIFECYCLE_AVAILABILITY_AFTER_ASOF_CUTOFF");
+        }
+      }
+    }
     const validated = validateCanonicalSwingGraphForConsumer({
       graph: suppliedGraph,
       providerSymbol,
@@ -258,7 +318,7 @@ export function assessMifSupportResistance(
       requireQualityEligible: true,
       requireTrustedSemantic: true,
       consumerAsOfSec,
-      requireAsOfApplicability: requireAsOf && consumerAsOfSec != null,
+      requireAsOfApplicability: requireAsOf,
     });
     if (!validated.ok) {
       return empty("BLOCKED", validated.reason);
@@ -338,13 +398,21 @@ export function assessMifSupportResistance(
 
   const id = idHash({
     contractId: MIF_SUPPORT_RESISTANCE_CONTRACT_ID,
+    contractVersion: MIF_SUPPORT_RESISTANCE_CONTRACT_VERSION,
     providerSymbol,
     timeframe,
     boundaryIds: boundaries.map((b) => b.boundaryId),
+    zoneRevisionIds: boundaries.map((b) => b.zoneRevisionId ?? null),
+    lifecycles: boundaries.map((b) => b.lifecycle),
+    usableTimes: boundaries.map((b) => b.zoneUsableTimeSec ?? null),
+    coverage: boundaries.map((b) => b.lifecycleCoverageComplete ?? null),
     structureRef: input.marketStructure?.assessmentId ?? null,
     derivationMode,
     graphIdentity: canonicalGraphRef?.graphIdentity ?? null,
     analyticalPrimary: analyticalPrimaryBoundary?.boundaryId ?? null,
+    analyticalZoneRevision: analyticalPrimaryBoundary?.zoneRevisionId ?? null,
+    consumerAsOfSec,
+    qualityInputIdentity: gate.qualityInputIdentity,
   });
 
   return {

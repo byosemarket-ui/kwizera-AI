@@ -152,6 +152,10 @@ describe("P02-F004 structural evidence availability", () => {
     const bars = series(60).map((c) => ({
       ...c,
       availableAt: new Date((c.openTimeSec + 3600) * 1000).toISOString(),
+      // Comparable UTC authority required with explicit close (P02-DEP-TIME remediation).
+      timestampNormalizationStatus: "NORMALIZED" as const,
+      openTimeUtc: c.openTimeSec,
+      brokerUtcOffsetSec: 0,
     }));
     const ms = assessMifMarketStructure({
       candles: bars,
