@@ -309,13 +309,157 @@ function coverageFromAdapted(
   return { complete: !incomplete, limitations: [...new Set(limitations)] };
 }
 
+function isBeyondObs(obs: MifLiquidityTipObservation | null | undefined): boolean {
+  return !!obs && obs.excursion !== "NONE" && obs.excursion !== "TOUCH";
+}
+
+function pushSweepEvent(input: {
+  ref: MifLiquidityReference;
+  obs: MifLiquidityTipObservation;
+  eventCandle: MifCanonicalCandle;
+  timeframe: string;
+  coverageComplete: boolean;
+  consumerAsOfSec: number | null;
+  freshnessBars: number;
+  events: MifLiquiditySweepEvent[];
+}): void {
+  const {
+    ref,
+    obs,
+    eventCandle,
+    timeframe,
+    coverageComplete,
+    consumerAsOfSec,
+    freshnessBars,
+    events,
+  } = input;
+  if (!isBeyondObs(obs)) return;
+
+  const closeResolved = resolveComparableClose(eventCandle, timeframe);
+  const obsAvail = parseRevisionAvailableAtSec(eventCandle);
+  const comparableOpen = closeResolved.comparableOpenUtcSec;
+  const comparableClose =
+    closeResolved.kind === "AUTHORITATIVE_CLOSE" ? closeResolved.closeSec : null;
+  const earliestUsable = ref.earliestUsableTimeSec ?? null;
+  const availabilityStatus = ref.availabilityStatus === "KNOWN" ? "KNOWN" : "UNKNOWN";
+
+  const withholding: string[] = [];
+  const provisional = obs.provisional === true || obs.closeState !== "CLOSED";
+  if (provisional) withholding.push("PROVISIONAL_OBSERVATION");
+  if (availabilityStatus !== "KNOWN") withholding.push("REFERENCE_AVAILABILITY_UNKNOWN");
+  if (earliestUsable == null) withholding.push("REFERENCE_USABLE_TIME_UNKNOWN");
+  if (!coverageComplete) withholding.push("INCOMPLETE_HISTORICAL_COVERAGE");
+  if (closeResolved.kind !== "AUTHORITATIVE_CLOSE" || comparableClose == null) {
+    withholding.push("COMPARABLE_OBSERVATION_CLOSURE_UNAVAILABLE");
+  }
+  if (comparableOpen == null) withholding.push("COMPARABLE_OBSERVATION_OPEN_UNAVAILABLE");
+  if (obsAvail == null) withholding.push("OBSERVATION_REVISION_AVAILABILITY_UNKNOWN");
+  if (freshnessBars > STALE_BARS) withholding.push("REFERENCE_STALE");
+  if (obs.accepted && obs.reclaim === "YES") {
+    withholding.push("CONTRADICTORY_ACCEPTED_AND_RECLAIM");
+  }
+
+  const temporalOk =
+    earliestUsable != null
+    && availabilityStatus === "KNOWN"
+    && comparableOpen != null
+    && earliestUsable <= comparableOpen;
+  if (!temporalOk) withholding.push("TEMPORAL_ORDER_UNPROVEN");
+
+  // All mandatory deps required — never invent KNOWN usable time from a partial set.
+  const eventUsableTimeSec =
+    earliestUsable != null
+    && comparableClose != null
+    && obsAvail != null
+      ? Math.max(earliestUsable, comparableClose, obsAvail)
+      : null;
+  if (eventUsableTimeSec == null) withholding.push("EVENT_USABLE_TIME_INCOMPLETE");
+  if (
+    eventUsableTimeSec != null
+    && consumerAsOfSec != null
+    && eventUsableTimeSec > consumerAsOfSec
+  ) {
+    withholding.push("EVENT_USABLE_AFTER_CONSUMER_ASOF");
+  }
+
+  // Qualified sweep-reclaim only (accepted-through is retained as non-eligible event).
+  const analyticalEligible =
+    withholding.length === 0
+    && !provisional
+    && temporalOk
+    && availabilityStatus === "KNOWN"
+    && obs.closeState === "CLOSED"
+    && obs.reclaim === "YES"
+    && !obs.accepted
+    && freshnessBars <= STALE_BARS
+    && coverageComplete
+    && eventUsableTimeSec != null
+    && (consumerAsOfSec == null || eventUsableTimeSec <= consumerAsOfSec);
+
+  const revKey = computeObservationRevisionKey({
+    time: eventCandle.openTimeSec,
+    open: eventCandle.open,
+    high: eventCandle.high,
+    low: eventCandle.low,
+    close: eventCandle.close,
+    candleState: eventCandle.candleState,
+    availableAt: eventCandle.availableAt,
+    availableAtUtcSec: (eventCandle as { availableAtUtcSec?: number | null }).availableAtUtcSec,
+    timestampNormalizationStatus:
+      (eventCandle as { timestampNormalizationStatus?: string | null }).timestampNormalizationStatus,
+    brokerUtcOffsetSec: (eventCandle as { brokerUtcOffsetSec?: number | null }).brokerUtcOffsetSec,
+    openTimeUtc: (eventCandle as { openTimeUtc?: number | null }).openTimeUtc,
+    timebase: eventCandle.timebase,
+  });
+
+  const eventId = idHash({
+    kind: "liq-sweep-event",
+    referenceId: ref.referenceId,
+    open: eventCandle.openTimeSec,
+    rev: revKey,
+    excursion: obs.excursion,
+    reclaim: obs.reclaim,
+    accepted: obs.accepted,
+    closeState: obs.closeState,
+  }).slice(0, 32);
+
+  events.push({
+    eventId: `lse:${eventId}`,
+    referenceId: ref.referenceId,
+    refSide: ref.refSide,
+    refType: ref.refType,
+    price: ref.price,
+    observationOpenTimeSec: eventCandle.openTimeSec,
+    observationCloseTimeSec: comparableClose,
+    observationRevisionKey: revKey,
+    excursion: obs.excursion,
+    reclaim: obs.reclaim,
+    accepted: obs.accepted,
+    closeState: obs.closeState,
+    confirmationStatus: provisional ? "PROVISIONAL" : "CONFIRMED",
+    provisional,
+    referenceUsableTimeSec: earliestUsable,
+    referenceAvailabilityStatus: availabilityStatus,
+    eventUsableTimeSec,
+    temporalOrder: temporalOk ? "BEFORE_SWEEP" : earliestUsable == null ? "UNKNOWN" : "INVALID",
+    analyticalEligible,
+    withholdingReasons: [...new Set(withholding)],
+  });
+}
+
+/**
+ * Bounded causal scan of exact admitted closed observations after each reference
+ * becomes usable. Tip-only interaction is insufficient for historical lifecycle.
+ */
 function buildReferencesFromGraphSwings(
   swings: readonly MifStructureSwingRef[],
+  closedCandles: readonly MifCanonicalCandle[],
   tipIndex: number,
   tipCandle: MifCanonicalCandle | undefined,
   formingTip: MifCanonicalCandle | undefined,
   timeframe: string,
   coverageComplete: boolean,
+  consumerAsOfSec: number | null,
 ): { references: MifLiquidityReference[]; sweepEvents: MifLiquiditySweepEvent[] } {
   const references: MifLiquidityReference[] = [];
   const sweepEvents: MifLiquiditySweepEvent[] = [];
@@ -355,155 +499,115 @@ function buildReferencesFromGraphSwings(
       sourceRevisionKey: s.sourceRevision ?? null,
     };
 
+    const scanStart = Math.max(0, (s.candleIndex ?? -1) + 1);
+    let latestConfirmedLifecycle: MifLiquidityLifecycle | null = null;
+    let latestConfirmedOpen = -1;
+
+    for (let i = scanStart; i < closedCandles.length; i++) {
+      const bar = closedCandles[i]!;
+      const openResolved = resolveComparableClose(bar, timeframe);
+      const openUtc = openResolved.comparableOpenUtcSec;
+      // Conservative: skip bars until comparable open proves reference already usable.
+      if (
+        earliestUsable != null
+        && openUtc != null
+        && earliestUsable > openUtc
+      ) {
+        continue;
+      }
+      if (earliestUsable != null && openUtc == null) {
+        // Unknown comparable open cannot establish causal interaction timing.
+        continue;
+      }
+      const obs = observeTip(bar, baseRef);
+      if (!isBeyondObs(obs)) continue;
+      pushSweepEvent({
+        ref: baseRef,
+        obs,
+        eventCandle: bar,
+        timeframe,
+        coverageComplete,
+        consumerAsOfSec,
+        freshnessBars: tipIndex >= 0 ? Math.max(0, tipIndex - i) : freshnessBars,
+        events: sweepEvents,
+      });
+      if (obs.closeState === "CLOSED" && !obs.provisional) {
+        const life = lifecycleFromObs(0, bar, obs);
+        if (life.lifecycle !== "ACTIVE" && bar.openTimeSec >= latestConfirmedOpen) {
+          latestConfirmedLifecycle = life.lifecycle;
+          latestConfirmedOpen = bar.openTimeSec;
+        }
+      }
+    }
+
     const closedObs = tipCandle ? observeTip(tipCandle, baseRef) : null;
     const formingObs = formingTip ? observeTip(formingTip, baseRef) : null;
-
-    const isBeyond = (obs: MifLiquidityTipObservation | null) =>
-      !!obs && obs.excursion !== "NONE" && obs.excursion !== "TOUCH";
-    const closedBeyond = isBeyond(closedObs);
-    const formingBeyond = isBeyond(formingObs);
 
     let lifecycle: MifLiquidityLifecycle = freshnessBars > STALE_BARS ? "STALE" : "ACTIVE";
     let provisionalLifecycle: MifLiquidityLifecycle | null = null;
 
-    if (closedObs && lifecycle === "ACTIVE") {
+    // Historical confirmed interaction survives a later quiet tip (P04-F001).
+    if (latestConfirmedLifecycle && lifecycle !== "STALE") {
+      lifecycle = latestConfirmedLifecycle;
+    } else if (closedObs && lifecycle === "ACTIVE") {
       const life = lifecycleFromObs(freshnessBars, tipCandle, closedObs);
       lifecycle = life.lifecycle;
       provisionalLifecycle = life.provisionalLifecycle;
     }
+
     // FORMING never finalizes confirmed lifecycle (P04-F011).
-    // A closed NONE/TOUCH must not hide a provisional forming reclaim,
-    // and it must not be published as confirmed RECLAIMED.
-    if (!closedBeyond && formingObs && lifecycle === "ACTIVE") {
+    if (!isBeyondObs(closedObs) && formingObs && (lifecycle === "ACTIVE" || latestConfirmedLifecycle)) {
       const life = lifecycleFromObs(freshnessBars, formingTip, formingObs);
       provisionalLifecycle = life.provisionalLifecycle ?? (
         formingObs.reclaim === "YES"
           ? "RECLAIMED"
-          : formingObs.excursion !== "NONE" && formingObs.excursion !== "TOUCH"
+          : isBeyondObs(formingObs)
             ? "SWEPT"
             : null
       );
-      lifecycle = "ACTIVE";
+      if (!latestConfirmedLifecycle) lifecycle = "ACTIVE";
     }
 
-    if (!coverageComplete && lifecycle === "ACTIVE" && !closedObs?.accepted) {
-      // Do not manufacture untouched proof under incomplete coverage.
-      // Keep ACTIVE descriptive but mark coverage incomplete on the ref.
+    // Tip forming beyond still emits provisional event (not confirmed).
+    if (formingObs && isBeyondObs(formingObs) && formingTip) {
+      pushSweepEvent({
+        ref: baseRef,
+        obs: formingObs,
+        eventCandle: formingTip,
+        timeframe,
+        coverageComplete,
+        consumerAsOfSec,
+        freshnessBars: 0,
+        events: sweepEvents,
+      });
     }
 
-    const ref: MifLiquidityReference = {
+    references.push({
       ...baseRef,
-      lifecycle: coverageComplete || lifecycle !== "ACTIVE" ? lifecycle : lifecycle,
+      lifecycle,
       provisionalLifecycle,
       lifecycleCoverageComplete: coverageComplete,
-    };
-    references.push(ref);
-
-    const obsForEvent = closedBeyond ? closedObs : formingBeyond ? formingObs : (closedObs ?? formingObs);
-    const eventCandle = closedBeyond
-      ? tipCandle
-      : formingBeyond
-        ? formingTip
-        : closedObs
-          ? tipCandle
-          : formingTip;
-    if (
-      obsForEvent
-      && eventCandle
-      && obsForEvent.excursion !== "NONE"
-      && obsForEvent.excursion !== "TOUCH"
-    ) {
-      const closeResolved = resolveComparableClose(eventCandle, timeframe);
-      const obsAvail = parseRevisionAvailableAtSec(eventCandle);
-      const obsClose =
-        closeResolved.kind === "AUTHORITATIVE_CLOSE"
-          ? closeResolved.closeSec
-          : eventCandle.closeTimeSec;
-      const eventUsableParts = [
-        earliestUsable,
-        typeof obsClose === "number" ? obsClose : null,
-        obsAvail,
-      ].filter((n): n is number => typeof n === "number" && Number.isFinite(n));
-      const eventUsableTimeSec = eventUsableParts.length ? Math.max(...eventUsableParts) : null;
-
-      const temporalOk =
-        earliestUsable != null
-        && availabilityStatus === "KNOWN"
-        && typeof eventCandle.openTimeSec === "number"
-        && earliestUsable <= eventCandle.openTimeSec;
-
-      const provisional = obsForEvent.provisional === true || obsForEvent.closeState !== "CLOSED";
-      const withholding: string[] = [];
-      if (!temporalOk) withholding.push("TEMPORAL_ORDER_UNPROVEN");
-      if (availabilityStatus !== "KNOWN") withholding.push("REFERENCE_AVAILABILITY_UNKNOWN");
-      if (earliestUsable == null) withholding.push("REFERENCE_USABLE_TIME_UNKNOWN");
-      if (provisional) withholding.push("PROVISIONAL_OBSERVATION");
-      if (!coverageComplete) withholding.push("INCOMPLETE_HISTORICAL_COVERAGE");
-      if (obsForEvent.accepted && obsForEvent.reclaim === "YES") {
-        withholding.push("CONTRADICTORY_ACCEPTED_AND_RECLAIM");
-      }
-
-      const analyticalEligible =
-        !provisional
-        && temporalOk
-        && availabilityStatus === "KNOWN"
-        && obsForEvent.closeState === "CLOSED"
-        && !(obsForEvent.accepted && obsForEvent.reclaim === "YES")
-        && (obsForEvent.reclaim === "YES" || obsForEvent.accepted);
-
-      const revKey = computeObservationRevisionKey({
-        time: eventCandle.openTimeSec,
-        open: eventCandle.open,
-        high: eventCandle.high,
-        low: eventCandle.low,
-        close: eventCandle.close,
-        candleState: eventCandle.candleState,
-        availableAt: eventCandle.availableAt,
-        availableAtUtcSec: (eventCandle as { availableAtUtcSec?: number | null }).availableAtUtcSec,
-        timestampNormalizationStatus:
-          (eventCandle as { timestampNormalizationStatus?: string | null }).timestampNormalizationStatus,
-        brokerUtcOffsetSec: (eventCandle as { brokerUtcOffsetSec?: number | null }).brokerUtcOffsetSec,
-        openTimeUtc: (eventCandle as { openTimeUtc?: number | null }).openTimeUtc,
-        timebase: eventCandle.timebase,
-      });
-
-      const eventId = idHash({
-        kind: "liq-sweep-event",
-        referenceId: ref.referenceId,
-        open: eventCandle.openTimeSec,
-        rev: revKey,
-        excursion: obsForEvent.excursion,
-        reclaim: obsForEvent.reclaim,
-        accepted: obsForEvent.accepted,
-        closeState: obsForEvent.closeState,
-      }).slice(0, 32);
-
-      sweepEvents.push({
-        eventId: `lse:${eventId}`,
-        referenceId: ref.referenceId,
-        refSide: ref.refSide,
-        refType: ref.refType,
-        price: ref.price,
-        observationOpenTimeSec: eventCandle.openTimeSec,
-        observationCloseTimeSec: typeof obsClose === "number" ? obsClose : null,
-        observationRevisionKey: revKey,
-        excursion: obsForEvent.excursion,
-        reclaim: obsForEvent.reclaim,
-        accepted: obsForEvent.accepted,
-        closeState: obsForEvent.closeState,
-        confirmationStatus: provisional ? "PROVISIONAL" : "CONFIRMED",
-        provisional,
-        referenceUsableTimeSec: earliestUsable,
-        referenceAvailabilityStatus: availabilityStatus,
-        eventUsableTimeSec,
-        temporalOrder: temporalOk ? "BEFORE_SWEEP" : earliestUsable == null ? "UNKNOWN" : "INVALID",
-        analyticalEligible,
-        withholdingReasons: withholding,
-      });
-    }
+    });
   }
 
   return { references, sweepEvents };
+}
+
+/** Prefer eligible reclaim events; never let accepted-through hide a reclaim. */
+export function selectPrimaryEligibleSweepEvent(
+  events: readonly MifLiquiditySweepEvent[],
+): MifLiquiditySweepEvent | null {
+  const eligible = events.filter((e) => e.analyticalEligible);
+  if (!eligible.length) return null;
+  return [...eligible].sort((a, b) => {
+    const ar = a.reclaim === "YES" ? 0 : 1;
+    const br = b.reclaim === "YES" ? 0 : 1;
+    if (ar !== br) return ar - br;
+    if (b.observationOpenTimeSec !== a.observationOpenTimeSec) {
+      return b.observationOpenTimeSec - a.observationOpenTimeSec;
+    }
+    return a.eventId.localeCompare(b.eventId);
+  })[0] ?? null;
 }
 
 export function assessMifLiquidityReference(
@@ -590,8 +694,9 @@ export function assessMifLiquidityReference(
     return empty("INSUFFICIENT_DATA", adapted.issues[0]?.message ?? "adapter blocked");
   }
 
-  const { tip: tipCandle, tipIndex, formingTip } = selectAnalyticalTip(input.candles);
   const coverage = coverageFromAdapted(adapted);
+  // Provisional FORMING tip remains from original inputs; confirmed tip from admitted closed rows.
+  const { formingTip } = selectAnalyticalTip(input.candles);
 
   const suppliedGraph = input.marketStructure?.canonicalSwingGraph ?? null;
   const requireGraph = input.requireCanonicalGraph === true;
@@ -599,12 +704,17 @@ export function assessMifLiquidityReference(
   let canonicalGraphRef: MifCanonicalGraphRef | null = null;
   let references: MifLiquidityReference[];
   let sweepEvents: MifLiquiditySweepEvent[];
+  let tipCandle: MifCanonicalCandle | undefined;
+  let tipIndex = -1;
 
   if (suppliedGraph || requireGraph) {
     const mapped = mapConsumedClosed(adapted, input.candles);
     if (!mapped.ok) {
       return empty("BLOCKED", mapped.reason);
     }
+    const tipSel = selectAnalyticalTip(mapped.candles);
+    tipCandle = tipSel.tip;
+    tipIndex = tipSel.tipIndex;
     const requireAsOf = input.requireAsOfApplicability ?? requireGraph;
     if (requireAsOf && (consumerAsOfSec == null || !Number.isFinite(consumerAsOfSec))) {
       return empty("BLOCKED", "REQUIRED_ASOF_CUTOFF_INVALID");
@@ -627,11 +737,13 @@ export function assessMifLiquidityReference(
     }
     const built = buildReferencesFromGraphSwings(
       validated.graph.swings,
+      mapped.candles,
       tipIndex,
       tipCandle,
       formingTip,
       timeframe,
       coverage.complete,
+      consumerAsOfSec,
     );
     references = built.references;
     sweepEvents = built.sweepEvents;
@@ -641,6 +753,21 @@ export function assessMifLiquidityReference(
       assessmentId: input.marketStructure?.assessmentId ?? "",
     };
   } else {
+    const mapped = mapConsumedClosed(adapted, input.candles);
+    const closedForScan = mapped.ok
+      ? mapped.candles
+      : adapted.structureCandles.slice(0, adapted.closedCount).map((c) => ({
+          ...input.candles.find((x) => x.openTimeSec === c.time)!,
+          openTimeSec: c.time,
+          open: c.open,
+          high: c.high,
+          low: c.low,
+          close: c.close,
+          candleState: "CLOSED" as const,
+        })).filter((c) => c && Number.isFinite(c.openTimeSec)) as MifCanonicalCandle[];
+    const tipSel = selectAnalyticalTip(closedForScan);
+    tipCandle = tipSel.tip;
+    tipIndex = tipSel.tipIndex;
     const swings = detectSwings(
       adapted.structureCandles,
       adapted.closedCount,
@@ -676,11 +803,13 @@ export function assessMifLiquidityReference(
     }
     const built = buildReferencesFromGraphSwings(
       fakeSwings,
+      closedForScan,
       tipIndex,
       tipCandle,
       formingTip,
       timeframe,
       coverage.complete,
+      consumerAsOfSec,
     );
     references = built.references;
     sweepEvents = built.sweepEvents;
@@ -709,7 +838,22 @@ export function assessMifLiquidityReference(
   const primaryReference = ranked[0]!;
   const tipObservation = observeTip(tipCandle ?? formingTip, primaryReference);
 
-  const eligibleSweepEvents = sweepEvents.filter((e) => e.analyticalEligible);
+  // Deterministic eligible selection: reclaim preferred over accepted-through.
+  const eligibleSweepEvents = (() => {
+    const primary = selectPrimaryEligibleSweepEvent(sweepEvents);
+    if (!primary) return [] as MifLiquiditySweepEvent[];
+    return sweepEvents
+      .filter((e) => e.analyticalEligible)
+      .sort((a, b) => {
+        const ar = a.reclaim === "YES" ? 0 : 1;
+        const br = b.reclaim === "YES" ? 0 : 1;
+        if (ar !== br) return ar - br;
+        if (b.observationOpenTimeSec !== a.observationOpenTimeSec) {
+          return b.observationOpenTimeSec - a.observationOpenTimeSec;
+        }
+        return a.eventId.localeCompare(b.eventId);
+      });
+  })();
 
   let status: MifLiquidityReferenceStatus = "VALID";
   if (gate.qualityStatus === "WARNING") status = "WARNING";
