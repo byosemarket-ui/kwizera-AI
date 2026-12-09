@@ -29,7 +29,58 @@ export type MifLiquidityLifecycle =
   | "RECLAIMED"
   | "ACCEPTED_THROUGH"
   | "STALE"
-  | "INVALID";
+  | "INVALID"
+  | "UNKNOWN";
+
+/** Side-specific excursion (P04-F006). Legacy BEYOND may appear only as descriptive. */
+export type MifLiquidityExcursion =
+  | "NONE"
+  | "TOUCH"
+  | "BEYOND_HIGH"
+  | "BEYOND_LOW"
+  | "BEYOND";
+
+export type MifLiquidityReclaim = "YES" | "NO" | "UNKNOWN";
+export type MifLiquidityCloseState = "CLOSED" | "FORMING" | "UNKNOWN";
+export type MifLiquidityAvailabilityStatus = "KNOWN" | "UNKNOWN";
+export type MifLiquidityConfirmationStatus = "CONFIRMED" | "PROVISIONAL" | "UNKNOWN";
+
+export interface MifLiquidityTipObservation {
+  /** Side-specific preferred; legacy BEYOND retained only for descriptive compat. */
+  excursion: MifLiquidityExcursion;
+  reclaim: MifLiquidityReclaim;
+  accepted: boolean;
+  closeState: MifLiquidityCloseState;
+  againstReferenceId: string | null;
+  /** Additive Phase 4 confirmation — FORMING never CONFIRMED. */
+  confirmationStatus?: MifLiquidityConfirmationStatus;
+  provisional?: boolean;
+}
+
+export interface MifLiquiditySweepEvent {
+  eventId: string;
+  referenceId: string;
+  refSide: "BUY_SIDE" | "SELL_SIDE";
+  refType: MifLiquidityRefType;
+  price: number;
+  observationOpenTimeSec: number;
+  observationCloseTimeSec: number | null;
+  observationRevisionKey: string | null;
+  excursion: MifLiquidityExcursion;
+  reclaim: MifLiquidityReclaim;
+  accepted: boolean;
+  closeState: MifLiquidityCloseState;
+  confirmationStatus: MifLiquidityConfirmationStatus;
+  provisional: boolean;
+  /** Earliest usable time of the binding reference. */
+  referenceUsableTimeSec: number | null;
+  referenceAvailabilityStatus: MifLiquidityAvailabilityStatus;
+  /** Event usable time = max(reference usable, observation closure/availability). */
+  eventUsableTimeSec: number | null;
+  temporalOrder: "BEFORE_SWEEP" | "UNKNOWN" | "INVALID";
+  analyticalEligible: boolean;
+  withholdingReasons: readonly string[];
+}
 
 export interface MifLiquidityReference {
   referenceId: string;
@@ -39,10 +90,19 @@ export interface MifLiquidityReference {
   sourceSwingIds: readonly string[];
   confirmed: boolean;
   lifecycle: MifLiquidityLifecycle;
+  /** Pivot open — occurrence time only; not usable-time substitute. */
   detectionOpenTimeSec: number;
   freshnessBars: number;
   /** Descriptive only — never claims resting stop orders. */
   notes: string;
+  /** Additive Phase 4 formation / availability. */
+  confirmationOpenTimeSec?: number | null;
+  confirmationCloseTimeSec?: number | null;
+  earliestUsableTimeSec?: number | null;
+  availabilityStatus?: MifLiquidityAvailabilityStatus | null;
+  lifecycleCoverageComplete?: boolean | null;
+  provisionalLifecycle?: MifLiquidityLifecycle | null;
+  sourceRevisionKey?: string | null;
 }
 
 export interface MifLiquidityReferenceAssessment extends MifSafetyFlags {
@@ -62,14 +122,17 @@ export interface MifLiquidityReferenceAssessment extends MifSafetyFlags {
   assessmentTimestamp: string;
   status: MifLiquidityReferenceStatus;
   references: readonly MifLiquidityReference[];
+  /** Descriptive ranking primary — may differ from event-bearing refs. */
   primaryReference: MifLiquidityReference | null;
-  tipObservation: {
-    excursion: "BEYOND" | "TOUCH" | "NONE";
-    reclaim: "YES" | "NO" | "UNKNOWN";
-    accepted: boolean;
-    closeState: "CLOSED" | "FORMING" | "UNKNOWN";
-    againstReferenceId: string | null;
-  } | null;
+  /** Tip observation against descriptive primary (may be NONE while sweepEvents present). */
+  tipObservation: MifLiquidityTipObservation | null;
+  /** Independent causal interaction events (P04-F001 / F006). */
+  sweepEvents?: readonly MifLiquiditySweepEvent[];
+  /** Confirmed eligible events only. */
+  eligibleSweepEvents?: readonly MifLiquiditySweepEvent[];
+  consumerAsOfSec?: number | null;
+  historicalCoverageComplete?: boolean | null;
+  coverageLimitations?: readonly string[];
   /** MS-002 — how swing inputs were obtained. Null on fail-closed empty paths. */
   derivationMode: MifStructureDerivationMode | null;
   /** MS-002 — provenance when derivationMode=CANONICAL_GRAPH. */

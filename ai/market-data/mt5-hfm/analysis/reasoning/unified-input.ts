@@ -318,6 +318,8 @@ export interface BuildHfmUnifiedAiAnalysisInputArgs {
   typedStructuralEvidence?: Record<string, unknown> | null;
   /** Phase 3 — typed Support & Resistance zone evidence (numerical A2). */
   typedSrEvidence?: Record<string, unknown> | null;
+  /** Phase 4 — typed Liquidity Intelligence evidence (numerical A3). */
+  typedLiquidityEvidence?: Record<string, unknown> | null;
   maxEvidence?: number;
   maxCandidates?: number;
 }
@@ -709,6 +711,7 @@ export function buildHfmUnifiedAiAnalysisInput(
       provenanceTrusted: evidencePkg?.snapshotIdSourceVerified ?? false,
       typedStructuralEvidence: args.typedStructuralEvidence ?? null,
       typedSrEvidence: args.typedSrEvidence ?? null,
+      typedLiquidityEvidence: args.typedLiquidityEvidence ?? null,
     },
     scenarioPackage: scenarioPkg
       ? {

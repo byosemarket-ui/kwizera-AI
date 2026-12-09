@@ -509,12 +509,17 @@ export function adaptLiquidityReferenceToEvidence(
     note: `${r.lifecycle}:${r.notes}`.slice(0, 120),
   }));
 
-  const direction =
-    assessment.primaryReference?.refSide === "BUY_SIDE"
+  // P04-F010 — reference side alone is not directional market bias.
+  // Only a confirmed eligible reclaim/accepted event may establish direction.
+  const eligible = assessment.eligibleSweepEvents?.[0] ?? null;
+  let direction: "BULLISH" | "BEARISH" | "NEUTRAL" = "NEUTRAL";
+  if (eligible && eligible.analyticalEligible && eligible.reclaim === "YES") {
+    direction = eligible.refSide === "SELL_SIDE"
       ? "BULLISH"
-      : assessment.primaryReference?.refSide === "SELL_SIDE"
+      : eligible.refSide === "BUY_SIDE"
         ? "BEARISH"
         : "NEUTRAL";
+  }
 
   return buildUnifiedEvidence({
     sourceEngine: assessment.engineId,

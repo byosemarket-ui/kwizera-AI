@@ -914,7 +914,8 @@ export function buildProductionEvidenceRefs(
               `refSide=${pref.refSide}`,
               `confirmed=TRUE`,
               `swingState=CONFIRMED`,
-              `temporalOrder=BEFORE_SWEEP`,
+              // P04-F008 — do not hardcode BEFORE_SWEEP; MS descriptive primary is structural context.
+              `temporalOrder=UNKNOWN`,
               `bias=${ms.bias}`,
               `price=${pref.price}`,
               ms.canonicalSwingGraph?.graphIdentity
@@ -1338,25 +1339,69 @@ export function buildProductionEvidenceRefs(
           break;
         }
         case "CANDLE_CONFIRMATION": {
-          const tipObs = input.liquidityReference?.tipObservation;
+          const lr = input.liquidityReference;
+          const eligible = lr?.eligibleSweepEvents?.[0] ?? null;
+          const anyEvent = eligible
+            ?? (lr?.sweepEvents ?? []).find((e) => e.closeState === "CLOSED" && !e.provisional)
+            ?? null;
+          const tipObs = anyEvent
+            ? {
+                excursion: anyEvent.excursion,
+                reclaim: anyEvent.reclaim,
+                accepted: anyEvent.accepted,
+                closeState: anyEvent.closeState,
+                againstReferenceId: anyEvent.referenceId,
+                confirmationStatus: anyEvent.confirmationStatus,
+                provisional: anyEvent.provisional,
+              }
+            : lr?.tipObservation;
           if (candleConfirmPresent) {
             presence = "PRESENT";
             qualityStatus = "VALID";
             candleState = "CLOSED";
-            notes = tipObs
-              ? [
-                  `closeState=CLOSED`,
-                  `excursion=${tipObs.excursion}`,
-                  `reclaim=${tipObs.reclaim === "YES" ? "TRUE" : tipObs.reclaim === "NO" ? "FALSE" : "UNKNOWN"}`,
-                  `accepted=${tipObs.accepted ? "TRUE" : "FALSE"}`,
-                  tipObs.accepted ? "reject=FALSE" : "reject=TRUE",
-                ].join("; ")
-              : "tip candle CLOSED from canonical series; closeState=CLOSED";
+            if (tipObs) {
+              const reclaimTrue = tipObs.reclaim === "YES";
+              const reclaimFalse = tipObs.reclaim === "NO";
+              const beyond =
+                tipObs.excursion === "BEYOND_HIGH"
+                || tipObs.excursion === "BEYOND_LOW"
+                || tipObs.excursion === "BEYOND";
+              // P04-F008 — emit reject only for meaningful accepted-through / response evidence.
+              const rejectNote =
+                tipObs.accepted
+                  ? "reject=FALSE"
+                  : beyond && reclaimTrue
+                    ? "reject=TRUE"
+                    : null;
+              notes = [
+                `closeState=CLOSED`,
+                `excursion=${tipObs.excursion}`,
+                `reclaim=${reclaimTrue ? "TRUE" : reclaimFalse ? "FALSE" : "UNKNOWN"}`,
+                `accepted=${tipObs.accepted ? "TRUE" : "FALSE"}`,
+                tipObs.againstReferenceId
+                  ? `againstReferenceId=${tipObs.againstReferenceId}`
+                  : null,
+                tipObs.confirmationStatus
+                  ? `confirmationStatus=${tipObs.confirmationStatus}`
+                  : "confirmationStatus=CONFIRMED",
+                rejectNote,
+              ].filter(Boolean).join("; ");
+            } else {
+              notes = "tip candle CLOSED from canonical series; closeState=CLOSED";
+            }
           } else if (tip === "FORMING") {
             presence = "PRESENT";
             qualityStatus = "WARNING";
             candleState = "FORMING";
-            notes = "tip candle FORMING — closed confirmation not satisfied; closeState=FORMING";
+            const formObs = lr?.tipObservation;
+            notes = [
+              "tip candle FORMING — closed confirmation not satisfied; closeState=FORMING",
+              "confirmationStatus=PROVISIONAL",
+              formObs?.excursion ? `excursion=${formObs.excursion}` : null,
+              formObs?.againstReferenceId
+                ? `againstReferenceId=${formObs.againstReferenceId}`
+                : null,
+            ].filter(Boolean).join("; ");
           } else {
             presence = "ABSENT";
             qualityStatus = "MISSING";
@@ -1366,15 +1411,33 @@ export function buildProductionEvidenceRefs(
         }
         case "LIQUIDITY_REFERENCE": {
           if (liqEnginePresent) {
-            const r = input.liquidityReference!.primaryReference!;
+            const lr = input.liquidityReference!;
+            const eligible = lr.eligibleSweepEvents?.[0] ?? null;
+            const event =
+              eligible
+              ?? (lr.sweepEvents ?? []).find((e) => e.reclaim === "YES" && e.closeState === "CLOSED")
+              ?? null;
+            const r = event
+              ? {
+                  referenceId: event.referenceId,
+                  refType: event.refType,
+                  refSide: event.refSide,
+                  price: event.price,
+                  lifecycle: event.reclaim === "YES"
+                    ? "RECLAIMED"
+                    : event.accepted
+                      ? "ACCEPTED_THROUGH"
+                      : "SWEPT",
+                }
+              : lr.primaryReference!;
             presence = "PRESENT";
             qualityStatus = liqQ;
-            sourceEngine = input.liquidityReference!.engineId;
-            sourceContractId = input.liquidityReference!.contractId;
-            sourceContractVersion = input.liquidityReference!.contractVersion;
-            sourcePolicyVersion = input.liquidityReference!.policyVersion;
-            sourceAssessmentId = input.liquidityReference!.assessmentId;
-            sourceInputIdentity = input.liquidityReference!.inputIdentity;
+            sourceEngine = lr.engineId;
+            sourceContractId = lr.contractId;
+            sourceContractVersion = lr.contractVersion;
+            sourcePolicyVersion = lr.policyVersion;
+            sourceAssessmentId = lr.assessmentId;
+            sourceInputIdentity = lr.inputIdentity;
             notes = [
               `refId=${r.referenceId}`,
               `refType=${r.refType}`,
@@ -1383,9 +1446,20 @@ export function buildProductionEvidenceRefs(
               `confirmed=TRUE`,
               `lifecycle=${r.lifecycle}`,
               `doesNotClaimRestingOrders=TRUE`,
-              input.liquidityReference!.derivationMode
-                ? `derivationMode=${input.liquidityReference!.derivationMode}`
+              event ? `eventId=${event.eventId}` : null,
+              event ? `temporalOrder=${event.temporalOrder}` : "temporalOrder=UNKNOWN",
+              event
+                ? `analyticalEligible=${event.analyticalEligible ? "TRUE" : "FALSE"}`
+                : "analyticalEligible=FALSE",
+              event?.confirmationStatus
+                ? `confirmationStatus=${event.confirmationStatus}`
                 : null,
+              lr.derivationMode ? `derivationMode=${lr.derivationMode}` : null,
+              lr.historicalCoverageComplete === false
+                ? "historicalCoverageComplete=FALSE"
+                : lr.historicalCoverageComplete === true
+                  ? "historicalCoverageComplete=TRUE"
+                  : null,
             ].filter(Boolean).join("; ");
             levels.push(lvl(
               r.referenceId,
@@ -1396,12 +1470,18 @@ export function buildProductionEvidenceRefs(
             ));
             measurements.push(
               meas("liquidityPrice", r.price, "price", `refId=${r.referenceId}`),
-              meas("timeframe", input.liquidityReference!.timeframe, null, null),
+              meas("timeframe", lr.timeframe, null, null),
             );
-            // MS-002: prove Liquidity consumed the MS canonical graph (or explicit fallback).
+            if (event) {
+              measurements.push(
+                meas("sweepEventId", event.eventId, null, null),
+                meas("excursion", event.excursion, null, null),
+                meas("reclaim", event.reclaim, null, null),
+              );
+            }
             appendCanonicalGraphConsumerProvenance(
               measurements,
-              input.liquidityReference!,
+              lr,
               input.marketStructure,
             );
           } else {

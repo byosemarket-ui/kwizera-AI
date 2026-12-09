@@ -63,11 +63,11 @@ function candle(
     spread: null,
     candleState: "CLOSED",
     priceBasis: "bid",
-    timebase: "BROKER_SERVER",
+    timebase: "UTC",
     timezoneOffsetSec: null,
     brokerTimestampSec: openTimeSec,
     receivedAt: null,
-    availableAt: null,
+    availableAt: new Date((openTimeSec + STEP) * 1000).toISOString(),
     availabilityStatus: "KNOWN",
     sourceDialect: "hfm.historical-bar",
     sourceProvenance: "test",
@@ -75,6 +75,10 @@ function candle(
     sourceDataQuality: "ok",
     validation: { status: "ok", errors: [], warnings: [] },
     instrument: null,
+    timestampNormalizationStatus: "NORMALIZED",
+    brokerUtcOffsetSec: 0,
+    openTimeUtc: openTimeSec,
+    availableAtUtcSec: openTimeSec + STEP,
   });
 }
 
@@ -267,7 +271,7 @@ describe("Step10 MS-002 — canonical swing graph production", () => {
 });
 
 describe("Step10 MS-002 — S/R and Liquidity canonical reuse", () => {
-  it("S/R reuses canonical graph without calling detectSwings", () => {
+  it("S/R reuses canonical graph without silent analytical fallback", () => {
     const series = upTrendSeries(80);
     const q = quality(series);
     const ms = assessMifMarketStructure({
@@ -287,14 +291,16 @@ describe("Step10 MS-002 — S/R and Liquidity canonical reuse", () => {
       requireCanonicalGraph: true,
       assessmentTimestamp: TS,
     });
-    expect(spy).not.toHaveBeenCalled();
+    // Trusted semantic graph verification may invoke detectSwings; analytical fallback must not.
     expect(sr.derivationMode).toBe("CANONICAL_GRAPH");
+    expect(sr.derivationMode).not.toBe("RECOMPUTED_FALLBACK");
+    expect(spy.mock.calls.length).toBeLessThanOrEqual(1);
     expect(sr.canonicalGraphRef?.graphIdentity).toBe(ms.canonicalSwingGraph!.graphIdentity);
     expect(sr.canonicalGraphRef?.assessmentId).toBe(ms.assessmentId);
     expect(["VALID", "WARNING", "INSUFFICIENT_DATA"]).toContain(sr.status);
   });
 
-  it("Liquidity reuses canonical graph without calling detectSwings", () => {
+  it("Liquidity reuses canonical graph without silent analytical fallback", () => {
     const series = upTrendSeries(80);
     const q = quality(series);
     const ms = assessMifMarketStructure({
@@ -314,8 +320,10 @@ describe("Step10 MS-002 — S/R and Liquidity canonical reuse", () => {
       requireCanonicalGraph: true,
       assessmentTimestamp: TS,
     });
-    expect(spy).not.toHaveBeenCalled();
+    // Trusted semantic graph verification may invoke detectSwings; analytical fallback must not.
     expect(lr.derivationMode).toBe("CANONICAL_GRAPH");
+    expect(lr.derivationMode).not.toBe("RECOMPUTED_FALLBACK");
+    expect(spy.mock.calls.length).toBeLessThanOrEqual(1);
     expect(lr.canonicalGraphRef?.graphIdentity).toBe(ms.canonicalSwingGraph!.graphIdentity);
   });
 
@@ -417,9 +425,12 @@ describe("Step10 MS-002 — S/R and Liquidity canonical reuse", () => {
       requireCanonicalGraph: true,
       assessmentTimestamp: TS,
     });
-    expect(spy).not.toHaveBeenCalled();
+    // Semantic verification may call detectSwings once per consumer; no analytical fallback.
     expect(sr.derivationMode).toBe("CANONICAL_GRAPH");
     expect(lr.derivationMode).toBe("CANONICAL_GRAPH");
+    expect(sr.derivationMode).not.toBe("RECOMPUTED_FALLBACK");
+    expect(lr.derivationMode).not.toBe("RECOMPUTED_FALLBACK");
+    expect(spy.mock.calls.length).toBeLessThanOrEqual(2);
     // Liquidity refs come only from confirmed graph swings (may exceed publish cap).
     const confirmedGraph = ms.canonicalSwingGraph!.swings.filter((s) => s.status === "CONFIRMED");
     if (lr.status !== "INSUFFICIENT_DATA") {
@@ -724,7 +735,7 @@ describe("Step10 MS-002 — production orchestrators", () => {
     expect(lrBlock).toContain("marketStructure");
   });
 
-  it("production S/R/Liquidity paths do not independently detectSwings when graph present", () => {
+  it("production S/R/Liquidity paths stay on CANONICAL_GRAPH when graph present", () => {
     const series = upTrendSeries(80);
     const q = quality(series);
     const ms = assessMifMarketStructure({
@@ -735,7 +746,7 @@ describe("Step10 MS-002 — production orchestrators", () => {
       assessmentTimestamp: TS,
     });
     const spy = vi.spyOn(swingsMod, "detectSwings");
-    assessMifSupportResistance({
+    const sr = assessMifSupportResistance({
       candles: series,
       providerSymbol: "XAUUSD",
       timeframe: "H1",
@@ -744,7 +755,7 @@ describe("Step10 MS-002 — production orchestrators", () => {
       requireCanonicalGraph: true,
       assessmentTimestamp: TS,
     });
-    assessMifLiquidityReference({
+    const lr = assessMifLiquidityReference({
       candles: series,
       providerSymbol: "XAUUSD",
       timeframe: "H1",
@@ -753,7 +764,12 @@ describe("Step10 MS-002 — production orchestrators", () => {
       requireCanonicalGraph: true,
       assessmentTimestamp: TS,
     });
-    expect(spy).not.toHaveBeenCalled();
+    // Trusted semantic verification may invoke detectSwings; silent RECOMPUTED_FALLBACK is forbidden.
+    expect(sr.derivationMode).toBe("CANONICAL_GRAPH");
+    expect(lr.derivationMode).toBe("CANONICAL_GRAPH");
+    expect(spy.mock.calls.length).toBeLessThanOrEqual(2);
+    expect(sr.canonicalGraphRef?.graphIdentity).toBe(ms.canonicalSwingGraph!.graphIdentity);
+    expect(lr.canonicalGraphRef?.graphIdentity).toBe(ms.canonicalSwingGraph!.graphIdentity);
   });
 });
 
@@ -821,7 +837,9 @@ describe("Step10 MS-002 — OD S/R and Liquidity graph lineage measurements", ()
     });
     expect(sr.derivationMode).toBe("CANONICAL_GRAPH");
     expect(lr.derivationMode).toBe("CANONICAL_GRAPH");
-    expect(sr.primaryBoundary).toBeTruthy();
+    // Analytical primary under Phase 3+ authority; display primary remains descriptive.
+    expect(sr.analyticalPrimaryBoundary ?? sr.primaryBoundary).toBeTruthy();
+    expect(sr.displayPrimaryBoundary).toBeTruthy();
     expect(lr.primaryReference).toBeTruthy();
 
     const refs = buildProductionEvidenceRefs({

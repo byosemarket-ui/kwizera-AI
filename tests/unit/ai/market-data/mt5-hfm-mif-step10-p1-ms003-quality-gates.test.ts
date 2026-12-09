@@ -40,11 +40,11 @@ function candle(
     spread: null,
     candleState: "CLOSED",
     priceBasis: "bid",
-    timebase: "BROKER_SERVER",
+    timebase: "UTC",
     timezoneOffsetSec: null,
     brokerTimestampSec: openTimeSec,
     receivedAt: null,
-    availableAt: null,
+    availableAt: new Date((openTimeSec + STEP) * 1000).toISOString(),
     availabilityStatus: "KNOWN",
     sourceDialect: "hfm.historical-bar",
     sourceProvenance: "test",
@@ -52,6 +52,10 @@ function candle(
     sourceDataQuality: "ok",
     validation: { status: "ok", errors: [], warnings: [] },
     instrument: null,
+    timestampNormalizationStatus: "NORMALIZED",
+    brokerUtcOffsetSec: 0,
+    openTimeUtc: openTimeSec,
+    availableAtUtcSec: openTimeSec + STEP,
   });
 }
 
@@ -118,8 +122,10 @@ describe("Step10 P1 MS-003 — structure quality gates", () => {
       expect(ms.confirmedSwingCount).toBeGreaterThan(0);
     }
     if (sr.status !== "INSUFFICIENT_DATA" && sr.status !== "BLOCKED") {
-      expect(sr.primaryBoundary).not.toBeNull();
+      // Phase 3 analytical/display split: primaryBoundary tracks analytical eligibility.
       expect(sr.boundaries.length).toBeGreaterThan(0);
+      expect(sr.displayPrimaryBoundary).not.toBeNull();
+      expect(sr.analyticalPrimaryBoundary ?? sr.primaryBoundary).not.toBeNull();
     }
     if (lr.status !== "INSUFFICIENT_DATA" && lr.status !== "BLOCKED") {
       expect(lr.primaryReference).not.toBeNull();

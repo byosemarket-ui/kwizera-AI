@@ -1,8 +1,8 @@
 /**
- * Phase 5D Step 8 — Liquidity Sweep Opportunity Detector.
- * Excursion beyond a validated swing/structure reference + CLOSED reclaim/rejection.
- * LIQUIDITY_REFERENCE family remains PLANNED — do not fabricate liquidity pools.
+ * Phase 5D Step 8 / MP4 Phase 4 Step 4.2 — Liquidity Sweep Opportunity Detector.
+ * Confirmed A3 sweep-event + CLOSED reclaim; side-specific excursion vocabulary.
  * Distinguishes reclaim (sweep) from acceptance beyond the reference (breakout continuation).
+ * Price-structure only — does not claim resting stop orders.
  */
 import { MIF_OPPORTUNITY_DETECTION_POLICY_VERSION } from "../contracts.js";
 import { buildOpportunityCandidate } from "../build-candidate.js";
@@ -26,7 +26,7 @@ import {
 } from "./shared.js";
 
 const STRATEGY_ID = "LIQUIDITY_SWEEP" as const;
-const STRATEGY_DEFINITION_VERSION = "1.0.0";
+const STRATEGY_DEFINITION_VERSION = "1.1.0";
 
 const SELL_SIDE_TYPES = new Set(["SWING_LOW", "EQUAL_LOW", "SUPPORT", "RANGE_FLOOR", "SELL_SIDE"]);
 const BUY_SIDE_TYPES = new Set(["SWING_HIGH", "EQUAL_HIGH", "RESISTANCE", "RANGE_CEILING", "BUY_SIDE"]);
@@ -39,6 +39,9 @@ function parseReference(notes: string | undefined): {
   arbitrary: boolean;
   invalid: boolean;
   temporalOk: boolean;
+  temporalExplicit: boolean;
+  eventId: string | null;
+  analyticalEligible: boolean | null;
 } {
   const refId =
     noteValue(notes, "refId")
@@ -58,7 +61,10 @@ function parseReference(notes: string | undefined): {
   const confirmed =
     noteValue(notes, "confirmed") === "TRUE"
     || noteValue(notes, "swingState") === "CONFIRMED"
-    || noteValue(notes, "lifecycle") === "CONFIRMED";
+    || noteValue(notes, "lifecycle") === "CONFIRMED"
+    || noteValue(notes, "lifecycle") === "RECLAIMED"
+    || noteValue(notes, "lifecycle") === "SWEPT"
+    || noteValue(notes, "confirmationStatus") === "CONFIRMED";
   const quality = noteValue(notes, "refQuality") ?? noteValue(notes, "quality") ?? "VALID";
   const arbitrary =
     noteValue(notes, "arbitrary") === "TRUE"
@@ -71,13 +77,27 @@ function parseReference(notes: string | undefined): {
   const temporal =
     noteValue(notes, "temporalOrder")
     ?? noteValue(notes, "refEstablished");
-  // Absent temporal evidence is allowed; explicit BEFORE/VALID required if present as FAILED/AFTER.
+  const temporalExplicit = temporal != null;
   const temporalOk =
-    temporal == null
-    || temporal === "VALID"
+    temporal === "VALID"
     || temporal === "BEFORE_SWEEP"
     || temporal === "BEFORE";
-  return { refId, refType, refSide, confirmed, arbitrary, invalid, temporalOk };
+  const eventId = noteValue(notes, "eventId") ?? noteValue(notes, "sweepEventId");
+  const eligRaw = noteValue(notes, "analyticalEligible");
+  const analyticalEligible =
+    eligRaw === "TRUE" ? true : eligRaw === "FALSE" ? false : null;
+  return {
+    refId,
+    refType,
+    refSide,
+    confirmed,
+    arbitrary,
+    invalid,
+    temporalOk,
+    temporalExplicit,
+    eventId,
+    analyticalEligible,
+  };
 }
 
 function parseSweepCandle(notes: string | undefined): {
@@ -87,6 +107,8 @@ function parseSweepCandle(notes: string | undefined): {
   accepted: boolean | null;
   reject: string | null;
   sweepPhase: string | null;
+  againstReferenceId: string | null;
+  confirmationStatus: string | null;
 } {
   const excursion = noteValue(notes, "excursion");
   const reclaim = noteValue(notes, "reclaim");
@@ -98,7 +120,20 @@ function parseSweepCandle(notes: string | undefined): {
     ?? noteValue(notes, "rejection")
     ?? noteValue(notes, "retestResult");
   const sweepPhase = noteValue(notes, "sweepPhase") ?? noteValue(notes, "phase");
-  return { excursion, reclaim, closeState, accepted, reject, sweepPhase };
+  const againstReferenceId =
+    noteValue(notes, "againstReferenceId")
+    ?? noteValue(notes, "againstRefId");
+  const confirmationStatus = noteValue(notes, "confirmationStatus");
+  return {
+    excursion,
+    reclaim,
+    closeState,
+    accepted,
+    reject,
+    sweepPhase,
+    againstReferenceId,
+    confirmationStatus,
+  };
 }
 
 function evaluateLiquiditySweep(context: MifOpportunityDetectionContext): {
@@ -118,45 +153,60 @@ function evaluateLiquiditySweep(context: MifOpportunityDetectionContext): {
     };
   }
 
-  // Optional dedicated liquidity reference — PLANNED; never fabricate from absence.
+  // P04-F007 — A3-first for current strict production.
   const liqRefEv =
     findEvidenceById(context, "ls.liquidity_ref")
     ?? findEvidenceByFamily(context, "LIQUIDITY_REFERENCE");
-  if (liqRefEv && !isPresentUsable(liqRefEv)) {
-    warnings.push("ls.liquidity_ref present but unusable");
-  } else if (liqRefEv && isPresentUsable(liqRefEv)) {
-    warnings.push(
-      "dedicated LIQUIDITY_REFERENCE present (optional) — still a price-based reference, not proof of resting orders",
-    );
-  } else {
-    warnings.push(
-      "LIQUIDITY_REFERENCE family is PLANNED/optional — using MARKET_STRUCTURE swing reference only",
-    );
-  }
-
-  // --- Structure / swing reference (required) ---
   const structureEv =
     findEvidenceById(context, "ls.structure")
     ?? findEvidenceByFamily(context, "MARKET_STRUCTURE");
-  if (!isPresentUsable(structureEv)) {
+
+  const a3Present = isPresentUsable(liqRefEv);
+  const a3Withheld =
+    !!liqRefEv
+    && !isPresentUsable(liqRefEv)
+    && (liqRefEv.presence === "PRESENT" || liqRefEv.qualityStatus === "DEGRADED" || liqRefEv.qualityStatus === "WARNING");
+
+  if (a3Withheld) {
+    return {
+      candidate: null,
+      warnings: [...warnings, "dedicated LIQUIDITY_REFERENCE present but unusable — not bypassed via MARKET_STRUCTURE"],
+      diagnostics: "A3 liquidity reference withheld — fail closed for strict sweep qualification",
+    };
+  }
+
+  let refSource: "A3" | "MS_LEGACY" | null = null;
+  let refNotes: string | undefined;
+  if (a3Present) {
+    refSource = "A3";
+    refNotes = liqRefEv!.notes;
+    warnings.push(
+      "dedicated LIQUIDITY_REFERENCE event path (price-based reference, not proof of resting orders)",
+    );
+  } else if (isPresentUsable(structureEv)) {
+    // Legacy reader path — readable but not current strict A3 qualification.
+    refSource = "MS_LEGACY";
+    refNotes = structureEv!.notes;
+    warnings.push(
+      "LIQUIDITY_REFERENCE absent — legacy MARKET_STRUCTURE descriptive reference only (not current strict A3 event)",
+    );
+  } else {
     return {
       candidate: null,
       warnings,
-      diagnostics: "MARKET_STRUCTURE swing/reference evidence absent or unusable",
+      diagnostics: "no usable LIQUIDITY_REFERENCE or MARKET_STRUCTURE reference evidence",
     };
   }
-  if (structureEv!.candleState === "STALE") {
+
+  if (structureEv?.candleState === "STALE" && refSource === "MS_LEGACY") {
     return {
       candidate: null,
       warnings: [...warnings, "structure/reference evidence STALE"],
       diagnostics: "stale liquidity reference rejected",
     };
   }
-  if (structureEv!.qualityStatus === "DEGRADED") {
-    warnings.push("structure reference quality DEGRADED (MARKET_STRUCTURE is PARTIAL)");
-  }
 
-  const ref = parseReference(structureEv!.notes);
+  const ref = parseReference(refNotes);
   if (ref.invalid) {
     return {
       candidate: null,
@@ -185,12 +235,30 @@ function evaluateLiquiditySweep(context: MifOpportunityDetectionContext): {
       diagnostics: "reference must be confirmed before sweep evaluation",
     };
   }
-  if (!ref.temporalOk) {
-    return {
-      candidate: null,
-      warnings: [...warnings, "reference temporal order invalid relative to sweep"],
-      diagnostics: "reference must exist before the sweep event when temporal order is represented",
-    };
+  if (refSource === "A3") {
+    if (!ref.temporalExplicit || !ref.temporalOk) {
+      return {
+        candidate: null,
+        warnings: [...warnings, "missing or invalid temporal order for A3 sweep event"],
+        diagnostics: "computed temporal proof required for current strict sweep qualification",
+      };
+    }
+    if (ref.analyticalEligible === false) {
+      return {
+        candidate: null,
+        warnings: [...warnings, "A3 event analyticalEligible=FALSE"],
+        diagnostics: "A3 sweep event not analytically eligible",
+      };
+    }
+  } else {
+    // Legacy MS path: missing temporal allowed for readability but cannot become DETECTED.
+    if (ref.temporalExplicit && !ref.temporalOk) {
+      return {
+        candidate: null,
+        warnings: [...warnings, "reference temporal order invalid relative to sweep"],
+        diagnostics: "reference must exist before the sweep event when temporal order is represented",
+      };
+    }
   }
   if (ref.refSide === "UNKNOWN") {
     return {
@@ -200,19 +268,13 @@ function evaluateLiquiditySweep(context: MifOpportunityDetectionContext): {
     };
   }
 
-  // Optional LIQUIDITY_REFERENCE identity continuity when present.
-  if (isPresentUsable(liqRefEv)) {
-    const liqId = noteValue(liqRefEv!.notes, "refId") ?? noteValue(liqRefEv!.notes, "referenceId");
-    if (liqId && liqId !== ref.refId) {
-      return {
-        candidate: null,
-        warnings: [...warnings, `liquidity_ref id mismatch structure=${ref.refId} liq=${liqId}`],
-        diagnostics: "optional liquidity_ref does not match structure reference identity",
-      };
-    }
+  // Optional continuity: when MS also present, differing descriptive primary is allowed
+  // if A3 event binds againstReferenceId / eventId. Only reject hard identity mismatch
+  // when candle againstReferenceId conflicts with event ref.
+  if (refSource === "A3" && isPresentUsable(structureEv)) {
+    warnings.push("MARKET_STRUCTURE retained as structural context — descriptive primary need not equal event ref");
   }
 
-  // --- Candle: excursion + reclaim (required) ---
   const candleEv =
     findEvidenceById(context, "ls.candle")
     ?? findEvidenceByFamily(context, "CANDLE_CONFIRMATION");
@@ -233,26 +295,46 @@ function evaluateLiquiditySweep(context: MifOpportunityDetectionContext): {
 
   const candle = parseSweepCandle(candleEv!.notes);
 
-  if (candle.closeState === "FORMING" || candleEv!.candleState === "FORMING") {
+  if (candle.againstReferenceId && candle.againstReferenceId !== ref.refId) {
     return {
       candidate: null,
-      warnings: [...warnings, "FORMING candle cannot confirm reclaim"],
+      warnings: [...warnings, `againstReferenceId=${candle.againstReferenceId} != refId=${ref.refId}`],
+      diagnostics: "candle observation does not bind the event reference identity",
+    };
+  }
+
+  if (
+    candle.closeState === "FORMING"
+    || candleEv!.candleState === "FORMING"
+    || candle.confirmationStatus === "PROVISIONAL"
+  ) {
+    return {
+      candidate: null,
+      warnings: [...warnings, "FORMING/provisional candle cannot confirm reclaim"],
       diagnostics: "FORMING candle is not CLOSED reclaim confirmation",
     };
   }
 
-  // Accepted through reference without reclaim = breakout continuation (STEP 5 owns breakouts).
   const acceptedThrough =
     candle.accepted === true
     || candle.sweepPhase === "ACCEPTED"
-    || candle.reclaim === "FALSE"
     || noteValue(candleEv!.notes, "acceptedThrough") === "TRUE";
 
   const reclaimed =
     candle.reclaim === "TRUE"
     || candle.reclaim === "RECLAIMED"
+    || candle.reclaim === "YES"
     || candle.sweepPhase === "RECLAIMED"
     || candle.sweepPhase === "CONFIRMED";
+
+  // P04-F008 — contradictory accepted + reclaim fail closed.
+  if (acceptedThrough && reclaimed) {
+    return {
+      candidate: null,
+      warnings: [...warnings, "contradictory accepted-through and reclaim"],
+      diagnostics: "contradictory accepted_through and reclaim — withheld",
+    };
+  }
 
   if (acceptedThrough && !reclaimed) {
     return {
@@ -273,7 +355,6 @@ function evaluateLiquiditySweep(context: MifOpportunityDetectionContext): {
     };
   }
 
-  // Excursion required.
   const excursionBelow =
     candle.excursion === "BELOW"
     || candle.excursion === "BEYOND_LOW"
@@ -283,15 +364,15 @@ function evaluateLiquiditySweep(context: MifOpportunityDetectionContext): {
     || candle.excursion === "BEYOND_HIGH"
     || candle.sweepPhase === "EXCURSION_ABOVE";
 
+  // Ambiguous legacy BEYOND without side context is insufficient.
   if (!excursionBelow && !excursionAbove) {
     return {
       candidate: null,
-      warnings: [...warnings, "missing excursion beyond liquidity reference"],
+      warnings: [...warnings, "missing side-specific excursion beyond liquidity reference"],
       diagnostics: "no validated excursion beyond reference",
     };
   }
 
-  // Reclaim pending / missing → no confirmed candidate.
   if (candle.reclaim === "PENDING" || candle.sweepPhase === "EXCURSION" || candle.sweepPhase === "PENDING") {
     return {
       candidate: null,
@@ -318,13 +399,10 @@ function evaluateLiquiditySweep(context: MifOpportunityDetectionContext): {
     };
   }
 
-  // Direction from reference side + excursion orientation.
   let direction: MifOpportunityDirection = "UNKNOWN";
   if (ref.refSide === "SELL_SIDE" && excursionBelow && reclaimed) {
-    // Swept sell-side liquidity (below swing low), reclaimed → bullish.
     direction = "BUY";
   } else if (ref.refSide === "BUY_SIDE" && excursionAbove && reclaimed) {
-    // Swept buy-side liquidity (above swing high), reclaimed → bearish.
     direction = "SELL";
   } else {
     return {
@@ -335,15 +413,22 @@ function evaluateLiquiditySweep(context: MifOpportunityDetectionContext): {
     };
   }
 
-  // Rejection direction should align when provided.
+  // Reject direction only when meaningful (not TOUCH/NONE producer spam).
   if (direction === "BUY" && candle.reject === "DOWN") {
-    warnings.push("reject=DOWN conflicts with bullish sweep reclaim — retained as conflict");
+    return {
+      candidate: null,
+      warnings: [...warnings, "reject=DOWN conflicts with bullish sweep reclaim"],
+      diagnostics: "opposing rejection direction — confirmed candidate withheld",
+    };
   }
   if (direction === "SELL" && candle.reject === "UP") {
-    warnings.push("reject=UP conflicts with bearish sweep reclaim — retained as conflict");
+    return {
+      candidate: null,
+      warnings: [...warnings, "reject=UP conflicts with bearish sweep reclaim"],
+      diagnostics: "opposing rejection direction — confirmed candidate withheld",
+    };
   }
 
-  // Regime alone never confirms; BREAKOUT acceptance already handled above.
   if (regime.structure === "RANGING") {
     warnings.push("RANGING alone does not confirm a liquidity sweep");
   }
@@ -363,7 +448,6 @@ function evaluateLiquiditySweep(context: MifOpportunityDetectionContext): {
     warnings.push(`conflicting/partial MTF retained: ${mtf.relation}`);
   }
   if (mtf.relation === "POTENTIAL_REVERSAL") {
-    // Generic reversal label is not sweep confirmation; retain as conflict if present without aligning.
     if (mtfEv) conflictingEvidenceIds.push(mtfEv.evidenceId);
     warnings.push("MTF POTENTIAL_REVERSAL retained — not treated as sweep confirmation alone");
   }
@@ -378,10 +462,13 @@ function evaluateLiquiditySweep(context: MifOpportunityDetectionContext): {
   }
 
   const structureBreakAgainst =
-    (direction === "BUY" && noteValue(structureEv!.notes, "break") === "BOS" && noteValue(structureEv!.notes, "bias") === "BEARISH")
-    || (direction === "SELL" && noteValue(structureEv!.notes, "break") === "BOS" && noteValue(structureEv!.notes, "bias") === "BULLISH");
-  if (structureBreakAgainst) {
-    conflictingEvidenceIds.push(structureEv!.evidenceId);
+    structureEv
+    && (
+      (direction === "BUY" && noteValue(structureEv.notes, "break") === "BOS" && noteValue(structureEv.notes, "bias") === "BEARISH")
+      || (direction === "SELL" && noteValue(structureEv.notes, "break") === "BOS" && noteValue(structureEv.notes, "bias") === "BULLISH")
+    );
+  if (structureBreakAgainst && structureEv) {
+    conflictingEvidenceIds.push(structureEv.evidenceId);
     warnings.push("market structure break against sweep direction preserved");
   }
 
@@ -389,7 +476,7 @@ function evaluateLiquiditySweep(context: MifOpportunityDetectionContext): {
     regime.structure === "BREAKOUT"
     || context.regime?.breakoutEvidence?.state === "CONFIRMED";
 
-  const strong = reclaimed && closed;
+  const strong = reclaimed && closed && refSource === "A3";
 
   const mtfNeedsConfirmation =
     htfConflict
@@ -398,12 +485,13 @@ function evaluateLiquiditySweep(context: MifOpportunityDetectionContext): {
     || mtf.relation === "POTENTIAL_REVERSAL"
     || mtf.relation === "PARTIAL_ALIGNMENT";
 
+  // Legacy MS-only path never reaches DETECTED under upgraded strict contract.
   const status =
-    !strong || mtfNeedsConfirmation || regimeConflict || structureBreakAgainst
+    refSource !== "A3" || !strong || mtfNeedsConfirmation || regimeConflict || !!structureBreakAgainst
       ? "NEEDS_CONFIRMATION"
       : "DETECTED";
 
-  const supportingEvidenceIds = ["ls.structure", "ls.candle", "ls.quality"].filter(
+  const supportingEvidenceIds = ["ls.structure", "ls.candle", "ls.quality", "ls.liquidity_ref"].filter(
     (id) => isPresentUsable(findEvidenceById(context, id)) || id === "ls.quality",
   );
   for (const e of [structureEv, candleEv, liqRefEv, mtfEv, findEvidenceById(context, "ls.regime")]) {
@@ -417,13 +505,14 @@ function evaluateLiquiditySweep(context: MifOpportunityDetectionContext): {
       ? "Potential bullish liquidity sweep — excursion below sell-side reference with reclaim"
       : "Potential bearish liquidity sweep — excursion above buy-side reference with reclaim";
   const rationale = [
-    `Reference refId=${ref.refId} type=${ref.refType} side=${ref.refSide} (price-based; not proof of resting orders).`,
+    `Reference refId=${ref.refId} type=${ref.refType} side=${ref.refSide} source=${refSource} (price-based; not proof of resting orders).`,
+    ref.eventId ? `eventId=${ref.eventId}.` : null,
     `Excursion=${candle.excursion}; reclaim=${candle.reclaim}; closeState=${candle.closeState}; accepted=${candle.accepted}.`,
     `Regime structure=${regime.structure} direction=${regime.direction}.`,
     mtf.source !== "absent" ? `MTF relation=${mtf.relation}.` : "MTF optional evidence not supplied.",
     "Wick-only / FORMING / acceptance-through / unconfirmed references never confirm.",
     "Does not claim institutional stop hunts or win probability.",
-  ].join(" ");
+  ].filter(Boolean).join(" ");
 
   const candidate = buildOpportunityCandidate({
     context,
@@ -441,12 +530,13 @@ function evaluateLiquiditySweep(context: MifOpportunityDetectionContext): {
     requiredConfirmations: ["ls.reject_closed"],
     invalidationConditions: ["ls.accepted_through"],
     knownLimitations: [
-      "LIQUIDITY_REFERENCE family is PLANNED — references come from MARKET_STRUCTURE swings (PARTIAL).",
+      "Dedicated LIQUIDITY_REFERENCE / A3 sweep-event is authoritative for current strict HFM qualification.",
       "Price-based liquidity reference is not direct proof of resting stop orders.",
       "Does not duplicate STEP 5 breakout or STEP 4 reversal detectors.",
       "Analytical candidate only — not executable; not a win probability.",
+      "Same-candle reclaim is not proof of sustained reversal.",
     ],
-    timeframeRoles: ["INTERMEDIATE_STRUCTURE", "OPPORTUNITY_FORMATION"],
+    timeframeRoles: ["INTERMEDIATE_STRUCTURE", "OPPORTUNITY_STRATEGY"],
     quality: null,
     regimeAssessmentId: regime.assessmentId,
     mtfAssessmentId: mtf.assessmentId,
@@ -456,7 +546,7 @@ function evaluateLiquiditySweep(context: MifOpportunityDetectionContext): {
     candidate,
     warnings,
     diagnostics:
-      `liquidity-sweep candidate direction=${direction} status=${status} refId=${ref.refId}`,
+      `liquidity-sweep candidate direction=${direction} status=${status} refId=${ref.refId} source=${refSource}`,
   };
 }
 
@@ -468,13 +558,13 @@ export const mifLiquiditySweepDetector: MifOpportunityDetector = {
   availabilityStatus: "ACTIVE",
   supportedTimeframeRoles: [
     "INTERMEDIATE_STRUCTURE",
-    "OPPORTUNITY_FORMATION",
+    "OPPORTUNITY_STRATEGY",
     "LOWER_TIMEFRAME_CONFIRMATION",
     "OPTIONAL_ENTRY_REFINEMENT",
   ],
   supportedSymbols: null,
   notes:
-    "Phase 5D Step 8 — liquidity sweep; confirmed swing ref + CLOSED reclaim; no fabricated liquidity pools.",
+    "Phase 4 Step 4.2 — A3-first liquidity sweep; side-specific excursion; CLOSED reclaim; no fabricated pools.",
   placesOrders: false,
   mutatesBroker: false,
   acceptsForExecution: false,

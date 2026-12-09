@@ -193,6 +193,7 @@ export async function runHfmAiReasoning(input: {
     // Do not fabricate graphs/zones or append ids in prompts from tests.
     let typedStructuralEvidence: Record<string, unknown> | null = null;
     let typedSrEvidence: Record<string, unknown> | null = null;
+    let typedLiquidityEvidence: Record<string, unknown> | null = null;
     try {
       const snap = evidence.context.snapshot;
       if (snap) {
@@ -207,10 +208,14 @@ export async function runHfmAiReasoning(input: {
         if (built.typedSr) {
           typedSrEvidence = built.typedSr as unknown as Record<string, unknown>;
         }
+        if (built.typedLiquidity) {
+          typedLiquidityEvidence = built.typedLiquidity as unknown as Record<string, unknown>;
+        }
       }
     } catch {
       typedStructuralEvidence = null;
       typedSrEvidence = null;
+      typedLiquidityEvidence = null;
     }
 
     const unified = buildHfmUnifiedAiAnalysisInput({
@@ -222,6 +227,7 @@ export async function runHfmAiReasoning(input: {
       fundamentalPackage,
       typedStructuralEvidence,
       typedSrEvidence,
+      typedLiquidityEvidence,
     });
 
     const lineageBase: HfmReasoningLineage = {

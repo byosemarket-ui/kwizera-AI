@@ -35,10 +35,18 @@ export type ComparableCloseKind =
   | "UNAVAILABLE";
 
 export interface ComparableCloseResult {
+  /**
+   * Comparable close used by strict consumers.
+   * Under AUTHORITATIVE_CLOSE this is the verified comparable UTC close when authority exists.
+   */
   closeSec: number | null;
   kind: ComparableCloseKind;
   timebaseAuthority: string;
   reasonCodes: string[];
+  /** Additive Phase 4 — verified comparable UTC open when authority exists. */
+  comparableOpenUtcSec?: number | null;
+  /** Additive Phase 4 — verified comparable UTC close (same domain as comparableOpenUtcSec). */
+  comparableCloseUtcSec?: number | null;
 }
 
 /**
@@ -55,6 +63,8 @@ export function resolveComparableClose(
       kind: "UNAVAILABLE",
       timebaseAuthority: "UNKNOWN",
       reasonCodes: ["CANDLE_ABSENT"],
+      comparableOpenUtcSec: null,
+      comparableCloseUtcSec: null,
     };
   }
   const reasons: string[] = [];
@@ -93,6 +103,8 @@ export function resolveComparableClose(
           "CONTRADICTORY_RAW_AND_NORMALIZED_TIME",
           "COMPARABLE_CLOSE_UNAVAILABLE",
         ],
+        comparableOpenUtcSec: null,
+        comparableCloseUtcSec: null,
       };
     }
   }
@@ -108,6 +120,8 @@ export function resolveComparableClose(
         kind: "UNAVAILABLE",
         timebaseAuthority: "UNKNOWN",
         reasonCodes: ["EXPLICIT_CLOSE_BEFORE_OPEN", "COMPARABLE_CLOSE_UNAVAILABLE"],
+        comparableOpenUtcSec: null,
+        comparableCloseUtcSec: null,
       };
     }
     // Finite closeTimeSec alone does not prove comparable UTC closure.
@@ -120,13 +134,38 @@ export function resolveComparableClose(
           "EXPLICIT_CLOSE_WITHOUT_COMPARABLE_UTC_AUTHORITY",
           "COMPARABLE_CLOSE_UNAVAILABLE",
         ],
+        comparableOpenUtcSec: null,
+        comparableCloseUtcSec: null,
       };
     }
+
+    // Map explicit close into comparable UTC without double-applying offset.
+    // Prefer openTimeUtc + (close - open) duration when openTimeUtc is trusted.
+    let comparableOpenUtc: number | null = null;
+    let comparableCloseUtc: number | null = null;
+    if (hasOpenUtc) {
+      comparableOpenUtc = openUtc as number;
+      if (openSec != null) {
+        comparableCloseUtc = (openUtc as number) + (explicit - openSec);
+      }
+    } else if (timebase === "UTC" || norm === "NORMALIZED") {
+      comparableOpenUtc = openSec;
+      comparableCloseUtc = explicit;
+    } else if (hasTrustedOffset && openSec != null) {
+      comparableOpenUtc = openSec - (offset as number);
+      comparableCloseUtc = explicit - (offset as number);
+    }
+
     return {
-      closeSec: explicit,
+      closeSec: comparableCloseUtc,
       kind: "AUTHORITATIVE_CLOSE",
       timebaseAuthority: timebase || norm || "NORMALIZED_OR_OFFSET",
-      reasonCodes: ["EXPLICIT_CLOSE_WITH_TIMEBASE_AUTHORITY"],
+      reasonCodes: [
+        "EXPLICIT_CLOSE_WITH_TIMEBASE_AUTHORITY",
+        "COMPARABLE_UTC_CLOSE_DERIVED",
+      ],
+      comparableOpenUtcSec: comparableOpenUtc,
+      comparableCloseUtcSec: comparableCloseUtc,
     };
   }
 
@@ -137,15 +176,33 @@ export function resolveComparableClose(
       kind: "UNAVAILABLE",
       timebaseAuthority: "UNKNOWN",
       reasonCodes: ["TIMEFRAME_DURATION_UNSUPPORTED", "CLOSE_UNAVAILABLE"],
+      comparableOpenUtcSec: null,
+      comparableCloseUtcSec: null,
     };
   }
   reasons.push("CLOSE_DERIVED_FROM_OPEN_PLUS_NOMINAL_DURATION");
   if (!hasUtcAuthority) reasons.push("NO_UTC_AUTHORITY");
+  let nominalOpenUtc: number | null = null;
+  let nominalCloseUtc: number | null = null;
+  if (hasUtcAuthority) {
+    if (hasOpenUtc) {
+      nominalOpenUtc = openUtc as number;
+      if (openSec != null) nominalCloseUtc = (openUtc as number) + (derived - openSec);
+    } else if (timebase === "UTC" || norm === "NORMALIZED") {
+      nominalOpenUtc = openSec;
+      nominalCloseUtc = derived;
+    } else if (hasTrustedOffset && openSec != null) {
+      nominalOpenUtc = openSec - (offset as number);
+      nominalCloseUtc = derived - (offset as number);
+    }
+  }
   return {
     closeSec: derived,
     kind: "NOMINAL_DURATION_ESTIMATE",
     timebaseAuthority: hasUtcAuthority ? (timebase || "NORMALIZED_OPEN_PLUS_DURATION") : "SERIES_NOMINAL_DURATION_ESTIMATE_ONLY",
     reasonCodes: reasons,
+    comparableOpenUtcSec: nominalOpenUtc,
+    comparableCloseUtcSec: nominalCloseUtc,
   };
 }
 

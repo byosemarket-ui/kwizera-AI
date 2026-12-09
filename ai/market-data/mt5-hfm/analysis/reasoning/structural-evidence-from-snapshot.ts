@@ -1,11 +1,12 @@
 /**
- * Production Charts path: snapshot series → Market Structure → A2 zones → typed evidence.
+ * Production Charts path: snapshot series → Market Structure → A2 zones → A3 liquidity → typed evidence.
  * Used by the AI reasoning engine — not fabricated in tests.
  */
 import type { HfmAnalysisMultiTfSnapshot } from "../types.js";
 import { assessMifDataIntegrity } from "../../mif/quality/assess-data-integrity.js";
 import { assessMifMarketStructure } from "../../mif/analysis/market-structure/assess-market-structure.js";
 import { assessMifSupportResistance } from "../../mif/analysis/support-resistance/assess-support-resistance.js";
+import { assessMifLiquidityReference } from "../../mif/analysis/liquidity-reference/assess-liquidity-reference.js";
 import {
   buildTypedStructuralEvidence,
   type MifTypedStructuralEvidence,
@@ -14,6 +15,10 @@ import {
   buildTypedSrEvidence,
   type MifTypedSrEvidence,
 } from "../../mif/analysis/support-resistance/typed-sr-evidence.js";
+import {
+  buildTypedLiquidityEvidence,
+  type MifTypedLiquidityEvidence,
+} from "../../mif/analysis/liquidity-reference/typed-liquidity-evidence.js";
 import { buildMifSeriesFromChartsSnapshot } from "../../mif/orchestration/series-from-snapshot.js";
 
 const STRUCTURE_TF_PREFERENCE = ["H1", "H4", "M30", "M15", "M5"] as const;
@@ -25,6 +30,7 @@ export function buildTypedStructuralEvidenceFromChartsSnapshot(input: {
 }): {
   typed: MifTypedStructuralEvidence | null;
   typedSr: MifTypedSrEvidence | null;
+  typedLiquidity: MifTypedLiquidityEvidence | null;
   timeframe: string | null;
   limitations: string[];
 } {
@@ -37,6 +43,7 @@ export function buildTypedStructuralEvidenceFromChartsSnapshot(input: {
     return {
       typed: null,
       typedSr: null,
+      typedLiquidity: null,
       timeframe: null,
       limitations: ["STRUCTURAL_SERIES_ABSENT"],
     };
@@ -56,6 +63,7 @@ export function buildTypedStructuralEvidenceFromChartsSnapshot(input: {
     return {
       typed: null,
       typedSr: null,
+      typedLiquidity: null,
       timeframe: null,
       limitations: [...limitations, "STRUCTURAL_SERIES_INSUFFICIENT"],
     };
@@ -67,6 +75,7 @@ export function buildTypedStructuralEvidenceFromChartsSnapshot(input: {
     return {
       typed: null,
       typedSr: null,
+      typedLiquidity: null,
       timeframe: preferred,
       limitations: [...limitations, "STRUCTURAL_SERIES_INSUFFICIENT"],
     };
@@ -115,13 +124,42 @@ export function buildTypedStructuralEvidenceFromChartsSnapshot(input: {
     typedSr = null;
   }
 
+  let typedLiquidity: MifTypedLiquidityEvidence | null = null;
+  try {
+    const lr = assessMifLiquidityReference({
+      candles: [...candles],
+      providerSymbol: String(input.snapshot.symbol || "").toUpperCase(),
+      timeframe: preferred,
+      quality,
+      marketStructure: ms,
+      requireCanonicalGraph: true,
+      requireAsOfApplicability: true,
+      assessmentTimestamp,
+    });
+    typedLiquidity = buildTypedLiquidityEvidence(lr);
+    if (!typedLiquidity?.analyticalEligible) {
+      limitations.push("LIQUIDITY_ELIGIBLE_SWEEP_ABSENT");
+    }
+    if (typedLiquidity) {
+      limitations.push(...typedLiquidity.limitations);
+    }
+  } catch {
+    limitations.push("LIQUIDITY_TYPED_EVIDENCE_BUILD_FAILED");
+    typedLiquidity = null;
+  }
+
+  if (!typedLiquidity) {
+    limitations.push("TYPED_LIQUIDITY_ABSENT");
+  }
+
   return {
     typed: {
       ...typed,
       limitations: [...typed.limitations, ...limitations],
     },
     typedSr,
+    typedLiquidity,
     timeframe: preferred,
-    limitations,
+    limitations: [...new Set(limitations)],
   };
 }

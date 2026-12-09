@@ -90,6 +90,16 @@ jobs:
           tests/unit/ai/market-data/mt5-hfm-phase3-step32-remediation.test.ts
           tests/unit/ai/market-data/mt5-hfm-phase3-step32-acceptance.test.ts
 
+      - name: Run Phase 4 HFM Liquidity regressions
+        run: >
+          npx vitest run
+          tests/unit/ai/market-data/mt5-hfm-phase4-step42-reference-authority.test.ts
+          tests/unit/ai/market-data/mt5-hfm-phase4-step42-sweep-detector.test.ts
+          tests/unit/ai/market-data/mt5-hfm-phase4-step42-integration.test.ts
+          tests/unit/ai/market-data/mt5-hfm-phase4-step42-ai-http.test.ts
+          tests/unit/ai/market-data/mt5-hfm-mif-step10-ms002-canonical-swing-graph.test.ts
+          tests/unit/ai/market-data/mt5-hfm-mif-step10-p1-ms003-quality-gates.test.ts
+
       - name: Run Phase 1 HFM Python agent quality checks
         run: |
           python3 -m py_compile services/mt5-hfm-agent/mt5_control.py

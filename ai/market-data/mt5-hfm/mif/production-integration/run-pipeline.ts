@@ -255,6 +255,7 @@ function assessOneTf(input: {
     quality,
     marketStructure,
     requireCanonicalGraph: true,
+    requireAsOfApplicability: true,
     assessmentTimestamp: input.assessmentTimestamp,
   });
   const momentum = assessMifMomentum({

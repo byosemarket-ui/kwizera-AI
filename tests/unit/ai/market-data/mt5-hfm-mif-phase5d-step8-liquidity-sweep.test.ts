@@ -77,6 +77,15 @@ function baseSummary(over: Record<string, unknown> = {}) {
         sourceAssessmentId: null,
         sourceContractId: null,
       },
+      {
+        evidenceId: "ls.liquidity_ref",
+        family: "LIQUIDITY_REFERENCE" as const,
+        presence: "PRESENT" as const,
+        qualityStatus: "VALID" as const,
+        closedCandleSatisfied: true,
+        sourceAssessmentId: null,
+        sourceContractId: null,
+      },
     ],
     ...over,
   };
@@ -98,14 +107,21 @@ function lsContext(over: Partial<MifOpportunityDetectionContext> = {}): MifOppor
         evidenceId: "ls.structure",
         family: "MARKET_STRUCTURE",
         notes:
-          "refId=SWING_L1;refType=SWING_LOW;refSide=SELL_SIDE;confirmed=true;temporalOrder=BEFORE_SWEEP",
+          "refId=SWING_L1;refType=SWING_LOW;refSide=SELL_SIDE;confirmed=TRUE;temporalOrder=UNKNOWN",
+      }),
+      ev({
+        evidenceId: "ls.liquidity_ref",
+        family: "LIQUIDITY_REFERENCE",
+        notes:
+          "refId=SWING_L1;refType=SWING_LOW;refSide=SELL_SIDE;confirmed=TRUE;lifecycle=RECLAIMED;eventId=lse:test1;temporalOrder=BEFORE_SWEEP;analyticalEligible=TRUE;confirmationStatus=CONFIRMED;doesNotClaimRestingOrders=TRUE",
       }),
       ev({
         evidenceId: "ls.candle",
         family: "CANDLE_CONFIRMATION",
         timeframe: "M15",
         timeframeRole: "OPPORTUNITY_FORMATION",
-        notes: "excursion=BELOW;reclaim=true;closeState=CLOSED;reject=UP;accepted=false",
+        notes:
+          "excursion=BEYOND_LOW;reclaim=TRUE;closeState=CLOSED;accepted=FALSE;againstReferenceId=SWING_L1;confirmationStatus=CONFIRMED;reject=TRUE",
       }),
     ],
     evidenceSummary: baseSummary(),

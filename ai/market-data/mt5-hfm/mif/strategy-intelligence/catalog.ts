@@ -620,16 +620,15 @@ export const MIF_STRATEGY_LIQUIDITY_SWEEP: MifStrategyDefinition = {
       requireClosedCandle: true,
       availabilityOverride: "PARTIAL",
     }),
-  ],
-  optionalEvidence: [
     evidenceReq({
       evidenceId: "ls.liquidity_ref",
       family: "LIQUIDITY_REFERENCE",
-      mode: "OPTIONAL",
+      mode: "REQUIRED",
       availabilityOverride: "AVAILABLE",
-      missingAffects: "WARNING",
-      notes: "Phase 5D.6 dedicated liquidity reference engine — optional enrichment; does not claim resting orders.",
+      notes: "Phase 4 A3 dedicated liquidity sweep-event — required for current strict HFM qualification; does not claim resting orders.",
     }),
+  ],
+  optionalEvidence: [
     evidenceReq({
       evidenceId: "ls.regime",
       family: "MARKET_REGIME",
@@ -674,7 +673,7 @@ export const MIF_STRATEGY_LIQUIDITY_SWEEP: MifStrategyDefinition = {
     },
   ],
   knownLimitations: [
-    "LIQUIDITY_REFERENCE family is PLANNED — detectors must not fabricate liquidity pools.",
+    "Dedicated LIQUIDITY_REFERENCE / A3 sweep-event is authoritative for current strict HFM qualification — do not fabricate liquidity pools.",
   ],
 };
 
