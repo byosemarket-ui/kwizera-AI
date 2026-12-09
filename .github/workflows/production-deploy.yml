@@ -83,6 +83,11 @@ jobs:
           tests/unit/ai/market-data/mt5-hfm-phase2-step22-f001-f003.test.ts
           tests/unit/ai/market-data/mt5-hfm-phase2-step22-f004-f005.test.ts
 
+      - name: Run Phase 3 HFM Support & Resistance regressions
+        run: >
+          npx vitest run
+          tests/unit/ai/market-data/mt5-hfm-phase3-step32-sr.test.ts
+
       - name: Run Phase 1 HFM Python agent quality checks
         run: |
           python3 -m py_compile services/mt5-hfm-agent/mt5_control.py

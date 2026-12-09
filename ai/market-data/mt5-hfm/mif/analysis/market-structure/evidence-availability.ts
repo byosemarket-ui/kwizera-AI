@@ -29,15 +29,105 @@ export function parseRevisionAvailableAtSec(
   return null;
 }
 
+export type ComparableCloseKind =
+  | "AUTHORITATIVE_CLOSE"
+  | "NOMINAL_DURATION_ESTIMATE"
+  | "UNAVAILABLE";
+
+export interface ComparableCloseResult {
+  closeSec: number | null;
+  kind: ComparableCloseKind;
+  timebaseAuthority: string;
+  reasonCodes: string[];
+}
+
+/**
+ * Resolve a comparable close time with explicit authority classification.
+ * Finite closeTimeSec alone is not proof of comparable UTC without timebase evidence.
+ */
+export function resolveComparableClose(
+  c: MifCanonicalCandle | null | undefined,
+  timeframe: string,
+): ComparableCloseResult {
+  if (!c) {
+    return {
+      closeSec: null,
+      kind: "UNAVAILABLE",
+      timebaseAuthority: "UNKNOWN",
+      reasonCodes: ["CANDLE_ABSENT"],
+    };
+  }
+  const reasons: string[] = [];
+  const norm = String(
+    (c as { timestampNormalizationStatus?: string | null }).timestampNormalizationStatus || "",
+  ).toUpperCase();
+  const timebase = String(c.timebase || "").toUpperCase();
+  const offset = (c as { brokerUtcOffsetSec?: number | null }).brokerUtcOffsetSec;
+  const openUtc = (c as { openTimeUtc?: number | null }).openTimeUtc;
+  const hasUtcAuthority =
+    timebase === "UTC"
+    || norm === "NORMALIZED"
+    || (typeof offset === "number" && Number.isFinite(offset))
+    || (typeof openUtc === "number" && Number.isFinite(openUtc));
+
+  const explicit =
+    typeof c.closeTimeSec === "number" && Number.isFinite(c.closeTimeSec)
+      ? c.closeTimeSec
+      : null;
+  if (explicit != null) {
+    // Explicit canonical closeTimeSec is treated as authoritative closure provenance
+    // for the observation revision (distinct from open+duration nominal inference).
+    // Additional UTC/timebase tags refine the authority label when present.
+    return {
+      closeSec: explicit,
+      kind: "AUTHORITATIVE_CLOSE",
+      timebaseAuthority: hasUtcAuthority
+        ? (timebase || norm || "NORMALIZED_OR_OFFSET")
+        : "EXPLICIT_CANONICAL_CLOSE_FIELD",
+      reasonCodes: hasUtcAuthority
+        ? ["EXPLICIT_CLOSE_WITH_TIMEBASE_AUTHORITY"]
+        : ["EXPLICIT_CANONICAL_CLOSE_FIELD"],
+    };
+  }
+
+  const derived = deriveCloseTimeSec(c.openTimeSec, timeframe);
+  if (derived == null) {
+    return {
+      closeSec: null,
+      kind: "UNAVAILABLE",
+      timebaseAuthority: "UNKNOWN",
+      reasonCodes: ["TIMEFRAME_DURATION_UNSUPPORTED", "CLOSE_UNAVAILABLE"],
+    };
+  }
+  reasons.push("CLOSE_DERIVED_FROM_OPEN_PLUS_NOMINAL_DURATION");
+  if (!hasUtcAuthority) reasons.push("NO_UTC_AUTHORITY");
+  return {
+    closeSec: derived,
+    kind: "NOMINAL_DURATION_ESTIMATE",
+    timebaseAuthority: hasUtcAuthority ? (timebase || "NORMALIZED_OPEN_PLUS_DURATION") : "SERIES_NOMINAL_DURATION_ESTIMATE_ONLY",
+    reasonCodes: reasons,
+  };
+}
+
+/**
+ * Backward-compatible numeric helper.
+ * Prefer resolveComparableClose when authority classification is required.
+ * Returns nominal or authoritative closeSec when available (may be non-authoritative).
+ */
 export function comparableCloseSec(
   c: MifCanonicalCandle | null | undefined,
   timeframe: string,
 ): number | null {
-  if (!c) return null;
-  if (typeof c.closeTimeSec === "number" && Number.isFinite(c.closeTimeSec)) {
-    return c.closeTimeSec;
-  }
-  return deriveCloseTimeSec(c.openTimeSec, timeframe);
+  return resolveComparableClose(c, timeframe).closeSec;
+}
+
+/** Strict consumers: only AUTHORITATIVE_CLOSE may establish KNOWN comparable closure. */
+export function authoritativeComparableCloseSec(
+  c: MifCanonicalCandle | null | undefined,
+  timeframe: string,
+): number | null {
+  const r = resolveComparableClose(c, timeframe);
+  return r.kind === "AUTHORITATIVE_CLOSE" ? r.closeSec : null;
 }
 
 /** Inclusive pivot-window indices: [pivot-left .. max(pivot+right, confirmedAt)]. */
@@ -171,14 +261,16 @@ export function resolveSwingEvidenceAvailability(input: {
       missing.push(i);
       continue;
     }
-    const close = comparableCloseSec(dep, input.timeframe);
+    // P02-DEP-TIME: KNOWN usable time requires authoritative comparable close,
+    // not merely a finite nominal duration estimate without UTC/timebase proof.
+    const closeResolved = resolveComparableClose(dep, input.timeframe);
     const avail = parseRevisionAvailableAtSec(dep);
-    if (close == null || avail == null) {
+    if (closeResolved.kind !== "AUTHORITATIVE_CLOSE" || closeResolved.closeSec == null || avail == null) {
       allPresent = false;
       missing.push(i);
       continue;
     }
-    closeTimes.push(close);
+    closeTimes.push(closeResolved.closeSec);
     availTimes.push(avail);
   }
 

@@ -297,6 +297,13 @@ export function validateCanonicalSwingGraphForConsumer(input: {
    * Legacy 1.0.0/1.1.0 graphs remain readable but are not trusted for strict canonical reuse.
    */
   requireTrustedSemantic?: boolean;
+  /**
+   * P02-DEP-GRAPH-ASOF — consumer analytical cutoff (unix sec).
+   * When set with requireAsOfApplicability, reject graphs whose swings/confirmations
+   * require evidence after the cutoff (later graph used at earlier analysis).
+   */
+  consumerAsOfSec?: number | null;
+  requireAsOfApplicability?: boolean;
 }): CanonicalSwingGraphValidationResult {
   const graph = input.graph;
   if (!graph) {
@@ -357,6 +364,32 @@ export function validateCanonicalSwingGraphForConsumer(input: {
     const q = String(graph.qualityRef?.status || "").toUpperCase();
     if (q !== "VALID" && q !== "WARNING") {
       return { ok: false, reason: `CANONICAL_GRAPH_QUALITY_INELIGIBLE:${q || "UNKNOWN"}` };
+    }
+  }
+
+  // P02-DEP-GRAPH-ASOF: later-produced confirmation evidence must not authorize earlier as-of.
+  if (input.requireAsOfApplicability && input.consumerAsOfSec != null) {
+    const asOf = input.consumerAsOfSec;
+    if (!Number.isFinite(asOf)) {
+      return { ok: false, reason: "CANONICAL_GRAPH_ASOF_INVALID" };
+    }
+    for (const s of graph.swings) {
+      if (typeof s.openTimeSec === "number" && s.openTimeSec > asOf) {
+        return { ok: false, reason: `CANONICAL_GRAPH_ASOF_PIVOT_AFTER_CUTOFF:${s.swingId}` };
+      }
+      if (
+        s.status === "CONFIRMED"
+        && typeof s.confirmedAtOpenTimeSec === "number"
+        && s.confirmedAtOpenTimeSec > asOf
+      ) {
+        return { ok: false, reason: `CANONICAL_GRAPH_ASOF_CONFIRM_AFTER_CUTOFF:${s.swingId}` };
+      }
+      if (
+        typeof s.evidenceUsableTime === "number"
+        && s.evidenceUsableTime > asOf
+      ) {
+        return { ok: false, reason: `CANONICAL_GRAPH_ASOF_USABLE_AFTER_CUTOFF:${s.swingId}` };
+      }
     }
   }
 
@@ -521,6 +554,8 @@ export function graphSwingsToStructureSwings(
     // MS-008: pass through original evidence; do not wipe to [].
     // Legacy graph swings without evidence → empty array (absent, not fabricated).
     const evidence = Array.isArray(s.evidence) ? [...s.evidence] : [];
+    // P02-DEP-SWING-AVAIL: preserve availability / revision lineage for causal zones.
+    // Do not invent KNOWN availability when graph fields are absent.
     return {
       id: s.swingId,
       kind: s.kind,
@@ -531,6 +566,15 @@ export function graphSwingsToStructureSwings(
       confirmedAtIndex: s.confirmedAtIndex,
       confirmedAtTime: s.confirmedAtOpenTimeSec,
       evidence,
+      sourceRevision: s.sourceRevision ?? null,
+      confirmationCloseTime: s.confirmationCloseTime ?? null,
+      availableTime: s.availableTime ?? null,
+      evidenceUsableTime: s.evidenceUsableTime ?? null,
+      availabilityStatus: (s.availabilityStatus as "KNOWN" | "UNKNOWN" | null | undefined) ?? null,
+      timebaseAuthority: s.timebaseAuthority ?? null,
+      availabilityReasonCodes: Array.isArray(s.availabilityReasonCodes)
+        ? [...s.availabilityReasonCodes]
+        : null,
     };
   });
 }

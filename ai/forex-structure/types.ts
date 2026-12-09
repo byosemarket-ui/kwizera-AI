@@ -14,7 +14,8 @@ export type StructureEventType = "BOS" | "CHOCH";
 export type StructureEventDirection = "BULLISH" | "BEARISH";
 export type StructureEventStatus = "CANDIDATE" | "CONFIRMED";
 export type ZoneKind = "SUPPORT" | "RESISTANCE" | "PIVOT";
-export type ZoneStatus = "ACTIVE" | "BROKEN" | "STALE";
+/** UNKNOWN = incomplete lifecycle coverage / unavailable authority (HFM causal zones). */
+export type ZoneStatus = "ACTIVE" | "BROKEN" | "STALE" | "UNKNOWN";
 
 /** Raw OHLC candle — same shape as PatternCandle (provider-agnostic). */
 export interface StructureCandle {
@@ -86,6 +87,14 @@ export interface StructureSwing {
   /** candles[confirmedAtIndex].time when confirmed; otherwise null/undefined. */
   confirmedAtTime?: number | null;
   evidence: string[];
+  /** Additive HFM lineage — optional; absent on legacy / non-HFM callers. */
+  sourceRevision?: string | null;
+  confirmationCloseTime?: number | null;
+  availableTime?: number | null;
+  evidenceUsableTime?: number | null;
+  availabilityStatus?: "KNOWN" | "UNKNOWN" | null;
+  timebaseAuthority?: string | null;
+  availabilityReasonCodes?: readonly string[] | null;
 }
 
 export interface SwingClassification {
@@ -129,10 +138,23 @@ export interface StructureZone {
   high: number;
   mid: number;
   sourceSwingIds: string[];
+  /** Legacy full-window raw intersection count (compat). */
   touchCount: number;
   lastTouchIndex: number;
   status: ZoneStatus;
   evidence: string[];
+  /** Additive HFM causal fields — optional. */
+  logicalZoneId?: string;
+  zoneRevisionId?: string;
+  formationIndex?: number | null;
+  zoneUsableTimeSec?: number | null;
+  availabilityStatus?: "KNOWN" | "UNKNOWN" | null;
+  rawOverlapCount?: number;
+  contactEpisodeCount?: number;
+  uniqueAnchorCount?: number;
+  lifecycleCoverageComplete?: boolean;
+  firstBreakIndex?: number | null;
+  firstBreakOpenTimeSec?: number | null;
 }
 
 export interface MarketStructureAnalysisResult {

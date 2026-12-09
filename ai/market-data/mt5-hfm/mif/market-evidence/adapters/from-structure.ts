@@ -403,12 +403,27 @@ export function adaptSupportResistanceToEvidence(
     note: `low=${b.low} high=${b.high} lifecycle=${b.lifecycle}`,
   }));
 
+  // P03-F003: only analytical-eligible ACTIVE primary may produce directional evidence.
+  const analytical =
+    (assessment as { analyticalPrimaryBoundary?: typeof assessment.primaryBoundary }).analyticalPrimaryBoundary
+    ?? (assessment.primaryBoundary?.analyticalEligible ? assessment.primaryBoundary : null);
+  const display =
+    (assessment as { displayPrimaryBoundary?: typeof assessment.primaryBoundary }).displayPrimaryBoundary
+    ?? assessment.primaryBoundary;
+
   const direction =
-    assessment.primaryBoundary?.kind === "RESISTANCE"
+    analytical?.kind === "RESISTANCE"
       ? "BEARISH"
-      : assessment.primaryBoundary?.kind === "SUPPORT"
+      : analytical?.kind === "SUPPORT"
         ? "BULLISH"
         : "NEUTRAL";
+
+  const limitations = ["Boundary levels from source swings only"];
+  if (!analytical && display) {
+    limitations.push(
+      `DISPLAY_ONLY_PRIMARY lifecycle=${display.lifecycle} kind=${display.kind} — not eligible directional evidence`,
+    );
+  }
 
   return buildUnifiedEvidence({
     sourceEngine: assessment.engineId,
@@ -422,7 +437,7 @@ export function adaptSupportResistanceToEvidence(
     observedAt: assessment.assessmentTimestamp,
     candleStatus: null,
     warnings: [],
-    limitations: ["Boundary levels from source swings only"],
+    limitations,
     levels,
     measurements: [
       { id: "status", name: "status", value: assessment.status, unit: null, note: null },
@@ -436,20 +451,34 @@ export function adaptSupportResistanceToEvidence(
       {
         id: "primaryBoundaryId",
         name: "primaryBoundaryId",
-        value: assessment.primaryBoundary?.boundaryId ?? null,
+        value: analytical?.boundaryId ?? null,
+        unit: null,
+        note: "analytical primary only",
+      },
+      {
+        id: "displayPrimaryBoundaryId",
+        name: "displayPrimaryBoundaryId",
+        value: display?.boundaryId ?? null,
+        unit: null,
+        note: display ? `lifecycle=${display.lifecycle}` : null,
+      },
+      {
+        id: "analyticalEligible",
+        name: "analyticalEligible",
+        value: analytical != null,
         unit: null,
         note: null,
       },
     ],
     score: {
       confidenceType: "STRUCTURE_CONFIDENCE",
-      value: assessment.primaryBoundary?.touchCount ?? null,
-      scale: "primary touchCount",
+      value: analytical?.rawOverlapCount ?? analytical?.touchCount ?? null,
+      scale: "eligible post-formation raw overlap (not win probability)",
       isWinProbability: false,
       isCalibratedPrediction: false,
       calibrationStatus: null,
       reliabilityStatus: null,
-      definition: "Boundary touch context — not a win probability",
+      definition: "Eligible boundary overlap context — not a win probability",
     },
     analysisId: opts?.analysisId ?? null,
     runId: opts?.runId ?? null,

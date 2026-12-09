@@ -575,10 +575,23 @@ export function buildProductionEvidenceRefs(
     && dedicatedStructureQuality(structureQ)
     && input.marketStructure.primaryRef == null
     && (input.marketStructure.events?.length ?? 0) > 0;
+  // P03-F003: dedicated S/R engine presence for eligible analytical primary only.
+  // Display-only / BROKEN / STALE / UNKNOWN primaries must not mark PRESENT as canonical A2.
+  const srAnalyticalPrimary =
+    input.supportResistance
+    && (
+      (input.supportResistance as { analyticalPrimaryBoundary?: { boundaryId?: string } | null })
+        .analyticalPrimaryBoundary
+      ?? (
+        input.supportResistance.primaryBoundary?.analyticalEligible
+          ? input.supportResistance.primaryBoundary
+          : null
+      )
+    );
   const srEnginePresent =
     !!input.supportResistance
     && usableQuality(srQ)
-    && input.supportResistance.primaryBoundary != null;
+    && srAnalyticalPrimary != null;
   const liqEnginePresent =
     !!input.liquidityReference
     && usableQuality(liqQ)
@@ -1173,9 +1186,9 @@ export function buildProductionEvidenceRefs(
         }
         case "SUPPORT_RESISTANCE": {
           if (srEnginePresent) {
-            const b = input.supportResistance!.primaryBoundary!;
+            const b = srAnalyticalPrimary!;
             const active = input.supportResistance!.boundaries.filter(
-              (x) => x.lifecycle === "ACTIVE",
+              (x) => x.lifecycle === "ACTIVE" && (x.analyticalEligible !== false),
             );
             const bestSupport = active
               .filter((x) => x.kind === "SUPPORT")
