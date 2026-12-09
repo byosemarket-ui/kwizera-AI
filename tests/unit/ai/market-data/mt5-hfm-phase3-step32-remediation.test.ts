@@ -434,15 +434,37 @@ describe("Actual MIF S/R provider wire", () => {
       requireCanonicalGraph: true,
       assessmentTimestamp: asOf,
     });
-    const typed = buildTypedSrEvidence(sr);
-    const zoneRev = typed.analyticalPrimary?.zoneRevisionId
-      ?? typed.displayPrimary?.zoneRevisionId
-      ?? typed.boundaries[0]?.zoneRevisionId
-      ?? "zone-missing";
-    const low = typed.analyticalPrimary?.low ?? typed.boundaries[0]?.low ?? 0;
-    const high = typed.analyticalPrimary?.high ?? typed.boundaries[0]?.high ?? 0;
-    const lifecycle =
-      typed.analyticalPrimary?.lifecycle ?? typed.displayPrimary?.lifecycle ?? "UNKNOWN";
+    expect(sr.analyticalPrimaryBoundary).toBeTruthy();
+    expect(sr.analyticalPrimaryBoundary!.analyticalEligible).toBe(true);
+    const zoneRev = sr.analyticalPrimaryBoundary!.zoneRevisionId!;
+    const low = sr.analyticalPrimaryBoundary!.low;
+    const high = sr.analyticalPrimaryBoundary!.high;
+    expect(zoneRev).toBeTruthy();
+    expect(zoneRev).not.toBe("zone-missing");
+    expect(typeof low).toBe("number");
+    expect(typeof high).toBe("number");
+
+    // Genuine production evidence builder — no fabricated zone notes.
+    const refs = buildProductionEvidenceRefs({
+      primaryTimeframe: "H1",
+      assessmentTimestamp: asOf,
+      dataQualityStatus: "VALID",
+      integrity: q.assessment,
+      regime: null,
+      fibonacci: null,
+      chartPatterns: null,
+      harmonic: null,
+      mtf: null,
+      marketStructure: ms,
+      supportResistance: sr,
+      primaryCandles: bars,
+    });
+    const srRef = refs.find((e) => e.family === "SUPPORT_RESISTANCE")!;
+    expect(srRef.presence).toBe("PRESENT");
+    expect(String(srRef.notes || "")).toContain(zoneRev);
+    expect(String(srRef.notes || "")).toContain(`low=${low}`);
+    expect(String(srRef.notes || "")).toContain(`high=${high}`);
+    expect(String(srRef.notes || "")).toContain("analyticalEligible=true");
 
     const result = {
       contractId: "kwizera.mif.production-integration.v1",
@@ -475,21 +497,13 @@ describe("Actual MIF S/R provider wire", () => {
             strategyId: "s-sr",
             direction: "BUY",
             status: "ACTIVE",
-            notes: [`zoneRevisionId=${zoneRev}`, `low=${low}`, `high=${high}`],
+            // Candidate notes come from genuine builder output, not hand-injected IDs.
+            notes: [String(srRef.notes || "")],
           },
         ],
       },
       candidateCount: 1,
-      evidenceRefs: [
-        {
-          evidenceId: "e-sr",
-          family: "SUPPORT_RESISTANCE",
-          presence: "PRESENT",
-          qualityStatus: "VALID",
-          candleState: "CLOSED",
-          notes: `zoneRevisionId=${zoneRev}; low=${low}; high=${high}; lifecycle=${lifecycle}`,
-        },
-      ],
+      evidenceRefs: [srRef],
       warnings: [],
       errors: [],
       failureCodes: [],
@@ -524,6 +538,7 @@ describe("Actual MIF S/R provider wire", () => {
     expect(user).toContain(String(zoneRev));
     expect(user).toContain(String(low));
     expect(user).toContain(String(high));
+    expect(user).not.toContain("zone-missing");
 
     const grounded = {
       marketRegimeAnalysis: "n/a",
@@ -534,12 +549,12 @@ describe("Actual MIF S/R provider wire", () => {
       opportunityAnalysis: "n/a",
       rankingInterpretation: "quality only",
       probabilityInterpretation: "null",
-      evidenceSummary: `SR zone ${zoneRev} bounds ${low}-${high}`,
+      evidenceSummary: String(srRef.notes || ""),
       bullishScenario: {
         side: "BULLISH",
         status: "WAITING_FOR_CONFIRMATION",
         summary: "wait",
-        supportingEvidenceRefs: ["e-sr"],
+        supportingEvidenceRefs: [srRef.evidenceId],
         contradictingEvidenceRefs: [],
         missingEvidence: [],
         confirmationConditions: ["CLOSED"],
@@ -553,7 +568,7 @@ describe("Actual MIF S/R provider wire", () => {
         status: "WAITING_FOR_CONFIRMATION",
         summary: "wait",
         supportingEvidenceRefs: [],
-        contradictingEvidenceRefs: ["e-sr"],
+        contradictingEvidenceRefs: [srRef.evidenceId],
         missingEvidence: [],
         confirmationConditions: ["CLOSED"],
         invalidationConditions: ["break"],
@@ -569,7 +584,7 @@ describe("Actual MIF S/R provider wire", () => {
       reasoningConclusion: "analytical only",
       reasoningLimitations: ["test"],
       evidenceSupportStatus: "MODERATE_EVIDENCE_SUPPORT",
-      citedEvidenceRefs: ["e-sr"],
+      citedEvidenceRefs: [srRef.evidenceId],
     };
 
     let dispatchCount = 0;
