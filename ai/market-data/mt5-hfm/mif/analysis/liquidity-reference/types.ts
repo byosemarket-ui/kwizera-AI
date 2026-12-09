@@ -60,12 +60,16 @@ export interface MifLiquidityTipObservation {
 export interface MifLiquiditySweepEvent {
   eventId: string;
   referenceId: string;
+  /** Exact reference revision when known (not merely descriptive referenceId). */
+  referenceRevisionKey: string | null;
   refSide: "BUY_SIDE" | "SELL_SIDE";
   refType: MifLiquidityRefType;
   price: number;
   observationOpenTimeSec: number;
   observationCloseTimeSec: number | null;
   observationRevisionKey: string | null;
+  /** Observation revision availability — distinct from reference availability. */
+  observationAvailabilityStatus: MifLiquidityAvailabilityStatus;
   excursion: MifLiquidityExcursion;
   reclaim: MifLiquidityReclaim;
   accepted: boolean;
@@ -75,9 +79,18 @@ export interface MifLiquiditySweepEvent {
   /** Earliest usable time of the binding reference. */
   referenceUsableTimeSec: number | null;
   referenceAvailabilityStatus: MifLiquidityAvailabilityStatus;
+  /** Bars from supporting swing to tip (reference age). */
+  referenceFreshnessBars: number;
+  /** Bars from interaction observation to tip (event age). */
+  eventFreshnessBars: number;
   /** Event usable time = max(reference usable, observation closure/availability). */
   eventUsableTimeSec: number | null;
   temporalOrder: "BEFORE_SWEEP" | "UNKNOWN" | "INVALID";
+  /**
+   * True when observation has complete causal deps for historical confirmation
+   * (may be accepted-through; not the same as current B7 analyticalEligible).
+   */
+  causallyConfirmed: boolean;
   analyticalEligible: boolean;
   withholdingReasons: readonly string[];
 }
@@ -133,6 +146,8 @@ export interface MifLiquidityReferenceAssessment extends MifSafetyFlags {
   consumerAsOfSec?: number | null;
   historicalCoverageComplete?: boolean | null;
   coverageLimitations?: readonly string[];
+  /** Identity of the exact admitted consumed closed series (distinct from inputIdentity). */
+  consumedSeriesIdentity?: string | null;
   /** MS-002 — how swing inputs were obtained. Null on fail-closed empty paths. */
   derivationMode: MifStructureDerivationMode | null;
   /** MS-002 — provenance when derivationMode=CANONICAL_GRAPH. */

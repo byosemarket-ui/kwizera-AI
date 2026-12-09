@@ -10,13 +10,14 @@ export interface MifTypedLiquidityEvidence {
   engineId: string;
   engineVersion: string;
   assessmentId: string;
+  /** Assessment input identity — distinct from consumedSeriesIdentity. */
   inputIdentity: string;
   providerSymbol: string;
   timeframe: string;
   status: string;
   derivationMode: string | null;
   graphIdentity: string | null;
-  /** Consumed closed-series identity when graph-backed. */
+  /** Exact admitted consumed closed-series identity when known. */
   consumedSeriesIdentity: string | null;
   historicalCoverageComplete: boolean | null;
   analyticalEligible: boolean;
@@ -34,6 +35,7 @@ export interface MifTypedLiquidityEvidence {
   eligibleSweepEvents: readonly {
     eventId: string;
     referenceId: string;
+    referenceRevisionKey: string | null;
     refSide: string;
     price: number;
     excursion: string;
@@ -41,17 +43,22 @@ export interface MifTypedLiquidityEvidence {
     accepted: boolean;
     temporalOrder: string;
     analyticalEligible: boolean;
+    causallyConfirmed: boolean;
     observationRevisionKey: string | null;
     observationOpenTimeSec: number | null;
+    /** Comparable/authoritative observation close when known. */
     observationCloseTimeSec: number | null;
     observationAvailabilityStatus: string | null;
+    referenceAvailabilityStatus: string | null;
     referenceUsableTimeSec: number | null;
     eventUsableTimeSec: number | null;
+    referenceFreshnessBars: number | null;
+    eventFreshnessBars: number | null;
     confirmationStatus: string | null;
     provisional: boolean;
     coverageComplete: boolean | null;
     withholdingReasons: readonly string[];
-    /** True only for reclaim-qualified events (not accepted-through). */
+    /** True only for reclaim-qualified current B7 events (not accepted-through). */
     reclaimQualified: boolean;
   }[];
   /** Accepted-through observations retained for display — not current B7 eligibility. */
@@ -60,6 +67,7 @@ export interface MifTypedLiquidityEvidence {
     referenceId: string;
     excursion: string;
     observationOpenTimeSec: number | null;
+    causallyConfirmed: boolean;
   }[];
   tipObservation: MifLiquidityReferenceAssessment["tipObservation"];
   limitations: string[];
@@ -92,7 +100,11 @@ export function buildTypedLiquidityEvidence(
         || w === "EVENT_USABLE_TIME_INCOMPLETE"
         || w === "COMPARABLE_OBSERVATION_CLOSURE_UNAVAILABLE"
         || w === "REFERENCE_STALE"
+        || w === "EVENT_STALE"
         || w === "CONTRADICTORY_ACCEPTED_AND_RECLAIM"
+        || w === "CURRENT_INVALIDATED_BY_LATER_ACCEPTED_THROUGH"
+        || w === "REFERENCE_FORMED_WITHIN_SWEEP_INTERVAL"
+        || w === "OBSERVATION_REVISION_AVAILABILITY_UNKNOWN"
       ) {
         limitations.push(w);
       }
@@ -101,21 +113,27 @@ export function buildTypedLiquidityEvidence(
   const mapEvent = (e: MifLiquiditySweepEvent) => ({
     eventId: e.eventId,
     referenceId: e.referenceId,
+    referenceRevisionKey: e.referenceRevisionKey ?? null,
     refSide: e.refSide,
     price: e.price,
     excursion: e.excursion,
     reclaim: e.reclaim,
     accepted: e.accepted,
     temporalOrder: e.temporalOrder,
-    analyticalEligible: e.analyticalEligible,
+    analyticalEligible: e.analyticalEligible === true,
+    causallyConfirmed: e.causallyConfirmed === true,
     observationRevisionKey: e.observationRevisionKey ?? null,
     observationOpenTimeSec: e.observationOpenTimeSec ?? null,
     observationCloseTimeSec: e.observationCloseTimeSec ?? null,
-    observationAvailabilityStatus: e.referenceAvailabilityStatus ?? null,
+    observationAvailabilityStatus: e.observationAvailabilityStatus ?? null,
+    referenceAvailabilityStatus: e.referenceAvailabilityStatus ?? null,
     referenceUsableTimeSec: e.referenceUsableTimeSec ?? null,
     eventUsableTimeSec: e.eventUsableTimeSec ?? null,
+    referenceFreshnessBars: e.referenceFreshnessBars ?? null,
+    eventFreshnessBars: e.eventFreshnessBars ?? null,
     confirmationStatus: e.confirmationStatus ?? null,
-    provisional: e.provisional === true,
+    // Serialization must not promote withheld/provisional into confirmed.
+    provisional: e.provisional === true || e.causallyConfirmed !== true,
     coverageComplete:
       assessment.historicalCoverageComplete === true
         ? true
@@ -134,6 +152,7 @@ export function buildTypedLiquidityEvidence(
       referenceId: e.referenceId,
       excursion: e.excursion,
       observationOpenTimeSec: e.observationOpenTimeSec ?? null,
+      causallyConfirmed: e.causallyConfirmed === true,
     }));
   return {
     contractId: assessment.contractId,
@@ -147,7 +166,7 @@ export function buildTypedLiquidityEvidence(
     status: assessment.status,
     derivationMode: assessment.derivationMode,
     graphIdentity: assessment.canonicalGraphRef?.graphIdentity ?? null,
-    consumedSeriesIdentity: assessment.inputIdentity ?? null,
+    consumedSeriesIdentity: assessment.consumedSeriesIdentity ?? null,
     historicalCoverageComplete: assessment.historicalCoverageComplete ?? null,
     analyticalEligible: eligible.length > 0,
     primaryReference: primary
