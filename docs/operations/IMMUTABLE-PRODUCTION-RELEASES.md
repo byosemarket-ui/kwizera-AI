@@ -52,3 +52,19 @@ The fault suite exercises dependency/build/static failures, authorization replay
 The deploy receiver verifies the signature of the short-lived Actions OIDC proof. It binds repository, workflow, main push, SHA, run and attempt, then independently checks the validation and deploy jobs in GitHub. The host stores only a root-owned one-use receipt. Repository and CI bearer tokens are never saved.
 
 The historical standalone SSH restart workflow is retired. Managed-mode legacy guard checks require the protected managed-production marker. Audit permissions and remote entrypoints from the retained legacy checkout before cutover, because old copies do not gain the source guards automatically.
+
+## Local-first authorized implementation workflow
+
+Authorized Master Plan code changes follow this sequence. This standard governs how implementation is performed; it does not authorize new phases by itself.
+
+1. Identify the owner-visible local project and confirm it matches the coding-agent workspace (same Git worktree/clone, branch, and HEAD). Linked worktrees are allowed when operator-dirty files block checkout on the original clone; the worktree path must be explicit and opened in the coding application.
+2. Edit source only in that local workspace. Do not implement exclusively on GitHub or inside the active VPS release tree.
+3. Before each scoped commit, verify `git status` / `git diff` shows the intended modified, added, and deleted files. A clean Changes panel after commit is normal; it does not mean the Desktop clone is synchronized.
+4. Create a scoped local candidate commit. Distinguish uncommitted working-tree changes from committed-but-unpushed revisions (`ahead` of upstream).
+5. Transfer the exact candidate SHA to an isolated VPS verification workspace. Run heavy regression and production builds on the VPS — not on the owner Windows machine.
+6. Push the implementation branch only after local diff review. Verify the remote branch SHA with `git ls-remote`.
+7. Obtain fresh authenticated pre-promotion safety evidence. Integrate to `main` only through the approved procedure. Mandatory GitHub Actions CI and immutable deployment remain required.
+8. Confirm ACTIVE_VERIFIED receipt, active release pointer, and Gateway/Core boot SHA/digest match the certified revision.
+9. Reconcile the owner-visible workspace to the certified main SHA. Do not `git reset --hard` / `git clean` over unrelated operator files. If the original Desktop clone remains dirty or behind, report preserved divergence explicitly.
+
+Common Changes-visibility cause: the agent commits inside a linked Codex worktree while the owner inspects an older Desktop clone on `main`. Both share one Git object store via worktrees, but each has its own working tree and checked-out commit.

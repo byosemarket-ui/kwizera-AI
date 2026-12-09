@@ -26,7 +26,7 @@ import {
 } from "./shared.js";
 
 const STRATEGY_ID = "LIQUIDITY_SWEEP" as const;
-const STRATEGY_DEFINITION_VERSION = "1.1.0";
+const STRATEGY_DEFINITION_VERSION = "1.1.1";
 
 const SELL_SIDE_TYPES = new Set(["SWING_LOW", "EQUAL_LOW", "SUPPORT", "RANGE_FLOOR", "SELL_SIDE"]);
 const BUY_SIDE_TYPES = new Set(["SWING_HIGH", "EQUAL_HIGH", "RESISTANCE", "RANGE_CEILING", "BUY_SIDE"]);
@@ -243,11 +243,19 @@ function evaluateLiquiditySweep(context: MifOpportunityDetectionContext): {
         diagnostics: "computed temporal proof required for current strict sweep qualification",
       };
     }
-    if (ref.analyticalEligible === false) {
+    // Positive proof required — missing analyticalEligible is not eligibility.
+    if (ref.analyticalEligible !== true) {
       return {
         candidate: null,
-        warnings: [...warnings, "A3 event analyticalEligible=FALSE"],
+        warnings: [...warnings, "A3 event analyticalEligible missing or FALSE"],
         diagnostics: "A3 sweep event not analytically eligible",
+      };
+    }
+    if (!ref.eventId) {
+      return {
+        candidate: null,
+        warnings: [...warnings, "missing A3 sweep eventId"],
+        diagnostics: "exact A3 sweep event identity required for current strict qualification",
       };
     }
   } else {
@@ -295,7 +303,22 @@ function evaluateLiquiditySweep(context: MifOpportunityDetectionContext): {
 
   const candle = parseSweepCandle(candleEv!.notes);
 
-  if (candle.againstReferenceId && candle.againstReferenceId !== ref.refId) {
+  if (refSource === "A3") {
+    if (!candle.againstReferenceId) {
+      return {
+        candidate: null,
+        warnings: [...warnings, "missing againstReferenceId on A3 candle confirmation"],
+        diagnostics: "exact againstReferenceId continuity required for current strict qualification",
+      };
+    }
+    if (candle.againstReferenceId !== ref.refId) {
+      return {
+        candidate: null,
+        warnings: [...warnings, `againstReferenceId=${candle.againstReferenceId} != refId=${ref.refId}`],
+        diagnostics: "candle observation does not bind the event reference identity",
+      };
+    }
+  } else if (candle.againstReferenceId && candle.againstReferenceId !== ref.refId) {
     return {
       candidate: null,
       warnings: [...warnings, `againstReferenceId=${candle.againstReferenceId} != refId=${ref.refId}`],

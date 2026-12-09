@@ -5,7 +5,6 @@ import type { HfmHistoricalBar } from "../../historical-engine.js";
 import {
   baseCanonicalCandle,
   classifyVolumeType,
-  deriveCloseTimeSec,
   isFiniteOhlc,
   resolveTimeframeDurationSec,
   type MifCanonicalCandle,
@@ -114,11 +113,16 @@ export function adaptHfmHistoricalBar(
       ? ["historical_bar_close_unproven_without_trusted_utc"]
       : [];
 
+  // Nominal open+duration is not broker-session closure proof and must not be
+  // stamped as an authoritative closeTimeSec (would become AUTHORITATIVE_CLOSE
+  // under UTC timebase). Leave closeTimeSec unset; consumers use
+  // resolveComparableClose → NOMINAL_DURATION_ESTIMATE when needed.
+  // Likewise, CLOSED candleState alone does not prove revision availability.
   const candle = baseCanonicalCandle({
     providerSymbol: symbol,
     timeframe,
     openTimeSec,
-    closeTimeSec: deriveCloseTimeSec(openTimeSec, timeframe),
+    closeTimeSec: null,
     open: bar.open,
     high: bar.high,
     low: bar.low,
@@ -141,7 +145,7 @@ export function adaptHfmHistoricalBar(
     brokerTimestampSec: bar.brokerOpenTime ?? openTimeSec,
     receivedAt: bar.timestampObservedAt ?? null,
     availableAt: null,
-    availabilityStatus: candleState === "CLOSED" ? "KNOWN" : "UNKNOWN",
+    availabilityStatus: "UNKNOWN",
     sourceDialect: "hfm.historical-bar",
     sourceProvenance: bar.provenance,
     sourceMode: "HISTORICAL",

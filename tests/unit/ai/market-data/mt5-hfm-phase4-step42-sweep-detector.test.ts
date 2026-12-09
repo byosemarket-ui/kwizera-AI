@@ -281,20 +281,26 @@ describe("Phase 4 Step 4.2 genuine A3 sweep detector", () => {
 
   it("accepted-through beyond the reference is not a sweep", () => {
     const { lr, refs, result } = chain(swingHighThen({ h: 140, l: 131, c: 135 }));
-    expect(lr.eligibleSweepEvents).toHaveLength(1);
-    const event = lr.eligibleSweepEvents[0]!;
-    expect(event.excursion).toBe("BEYOND_HIGH");
-    expect(event.reclaim).toBe("NO");
-    expect(event.accepted).toBe(true);
+    // Accepted-through is retained for display but never analytically eligible.
+    expect(lr.eligibleSweepEvents).toHaveLength(0);
+    const event = lr.sweepEvents.find((e) => e.accepted && e.reclaim === "NO");
+    expect(event).toBeTruthy();
+    expect(event!.excursion).toBe("BEYOND_HIGH");
+    expect(event!.analyticalEligible).toBe(false);
     expect(lr.references.some((r) => r.lifecycle === "ACCEPTED_THROUGH")).toBe(true);
 
     const candleNotes = String(family(refs, "ls.candle")?.notes ?? "");
     expect(candleNotes).toContain("excursion=BEYOND_HIGH");
-    expect(candleNotes).toContain(`againstReferenceId=${event.referenceId}`);
+    expect(candleNotes).toContain(`againstReferenceId=${event!.referenceId}`);
     expect(candleNotes).toContain("accepted=TRUE");
     expect(candleNotes).toContain("reclaim=FALSE");
     expect(result.candidate).toBeNull();
-    expect(String(result.diagnostics ?? "")).toMatch(/accepted/i);
+    // Accepted-through is non-eligible; builder notes lack analyticalEligible=TRUE /
+    // temporal eligibility tokens required for A3 qualification.
+    expect(result.candidate).toBeNull();
+    expect(
+      String(result.diagnostics ?? "") + " " + String((result.warnings ?? []).join(" ")),
+    ).toMatch(/temporal|eligible|accepted|reclaim|analytical/i);
   });
 
   it("contradictory accepted and reclaim from a real event is withheld", () => {

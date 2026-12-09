@@ -8,6 +8,7 @@ import type { MifCandleState } from "../canonical/types.js";
 import type { MifFibonacciAssessment } from "../analysis/fibonacci/types.js";
 import type { MifHarmonicAssessment } from "../analysis/harmonics/types.js";
 import type { MifLiquidityReferenceAssessment } from "../analysis/liquidity-reference/types.js";
+import { selectPrimaryEligibleSweepEvent } from "../analysis/liquidity-reference/assess-liquidity-reference.js";
 import type { MifMarketStructureAssessment } from "../analysis/market-structure/types.js";
 import type { MifMomentumAssessment } from "../analysis/momentum/types.js";
 import type { MifPriceDisplacementAssessment } from "../analysis/price-displacement/types.js";
@@ -1340,7 +1341,9 @@ export function buildProductionEvidenceRefs(
         }
         case "CANDLE_CONFIRMATION": {
           const lr = input.liquidityReference;
-          const eligible = lr?.eligibleSweepEvents?.[0] ?? null;
+          const eligible = lr
+            ? selectPrimaryEligibleSweepEvent(lr.eligibleSweepEvents ?? lr.sweepEvents ?? [])
+            : null;
           const anyEvent = eligible
             ?? (lr?.sweepEvents ?? []).find((e) => e.closeState === "CLOSED" && !e.provisional)
             ?? null;
@@ -1412,7 +1415,9 @@ export function buildProductionEvidenceRefs(
         case "LIQUIDITY_REFERENCE": {
           if (liqEnginePresent) {
             const lr = input.liquidityReference!;
-            const eligible = lr.eligibleSweepEvents?.[0] ?? null;
+            const eligible = selectPrimaryEligibleSweepEvent(
+              lr.eligibleSweepEvents ?? lr.sweepEvents ?? [],
+            );
             const event =
               eligible
               ?? (lr.sweepEvents ?? []).find((e) => e.reclaim === "YES" && e.closeState === "CLOSED")
