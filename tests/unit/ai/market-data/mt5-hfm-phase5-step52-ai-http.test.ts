@@ -226,8 +226,41 @@ describe("Phase 5 Step 5.2 — AI / HTTP wiring", () => {
 
   it("MIF engine wire: genuine regime identity in intercepted HTTP; denied admission zero requests", async () => {
     // Engine-wire + claim-gate scope only — not full server-route/persistence certification (Phase 29).
+    // Genuine A4 assessment (graph+as-of) supplies dimensional identity; pipeline supplies OD shell.
     const candles = upSeries(60);
     const asOf = new Date((T0 + 70 * STEP) * 1000).toISOString();
+    const integrity = assessMifDataIntegrity({
+      candles,
+      providerSymbol: "XAUUSD",
+      timeframe: "H1",
+      assessmentTimestamp: asOf,
+    });
+    const quality = {
+      kind: "step1-data-integrity" as const,
+      assessment: { ...integrity, status: "VALID" as const },
+    };
+    const ms = assessMifMarketStructure({
+      candles,
+      providerSymbol: "XAUUSD",
+      timeframe: "H1",
+      quality,
+      assessmentTimestamp: asOf,
+    });
+    const regime = assessMifMarketRegime({
+      candles,
+      providerSymbol: "XAUUSD",
+      timeframe: "H1",
+      policy: MIF_POLICY_HFM_MARKET_REGIME,
+      quality,
+      marketStructure: ms,
+      requireCanonicalGraph: true,
+      requireAsOfApplicability: true,
+      assessmentTimestamp: asOf,
+    });
+    expect(regime.status).not.toBe("INSUFFICIENT_DATA");
+    expect(regime.assessmentId).toBeTruthy();
+    expect(regime.structure).toBeTruthy();
+
     const pipeline = runMifHfmOpportunityPipelineFromSeries(
       {
         providerSymbol: "XAUUSD",
@@ -245,11 +278,6 @@ describe("Phase 5 Step 5.2 — AI / HTTP wiring", () => {
       },
       { skipProbability: true, skipRanking: true },
     );
-    const snap = pipeline.timeframeSnapshots.find((s) => s.timeframe === "H1");
-    expect(snap?.regimeStatus).toBeTruthy();
-    expect(snap!.regimeStatus).not.toBe("INSUFFICIENT_DATA");
-    const regimeIdHint = String(snap!.regimeStructure ?? "");
-    expect(regimeIdHint.length).toBeGreaterThan(0);
 
     const eligibleResult = {
       ...pipeline,
@@ -257,6 +285,34 @@ describe("Phase 5 Step 5.2 — AI / HTTP wiring", () => {
       dataQualityStatus: "VALID",
       approvedForAiReasoning: true,
       phase2Quality: { status: "VALID", approvedForAiReasoning: true },
+      timeframeSnapshots: [{
+        timeframe: "H1",
+        barCount: candles.length,
+        candleCount: candles.length,
+        adapterFailures: 0,
+        dataIntegrityStatus: "VALID",
+        integrityFindingCodes: [],
+        regimeStatus: regime.status,
+        regimeDirection: regime.direction,
+        regimeStructure: regime.structure,
+        regimeVolatility: regime.volatility,
+        regimeBreakoutState: regime.breakoutEvidence?.state ?? null,
+        regimeLimitations: [
+          `assessmentId=${regime.assessmentId}`,
+          `inputIdentity=${regime.inputIdentity}`,
+          ...(regime.diagnostics?.coverageLimitations ?? []),
+        ],
+        fibonacciStatus: null,
+        chartPatternsStatus: null,
+        harmonicStatus: null,
+        unifiedStatus: null,
+        tipCandleState: "CLOSED",
+        tipOpenTimeSec: candles[candles.length - 1]!.openTimeSec,
+        newestTimestampSec: candles[candles.length - 1]!.openTimeSec,
+        freshness: "HISTORICAL",
+        warnings: [],
+        errors: [],
+      }],
       placesOrders: false,
       mutatesBroker: false,
       acceptsForExecution: false,
@@ -268,6 +324,7 @@ describe("Phase 5 Step 5.2 — AI / HTTP wiring", () => {
     const direction = String(snapCtx!.regimeDirection ?? "");
     const structure = String(snapCtx!.regimeStructure ?? "");
     const volatility = String(snapCtx!.regimeVolatility ?? "");
+    expect(structure).toBe(regime.structure);
     expect(structure.length).toBeGreaterThan(0);
 
     const eid = ctx.availableEvidenceIds[0] ?? "regime.primary";
@@ -323,7 +380,10 @@ describe("Phase 5 Step 5.2 — AI / HTTP wiring", () => {
         http += 1;
         const body = String(init?.body ?? "");
         expect(body).toContain(structure);
-        if (volatility && volatility !== "null") expect(body.toUpperCase()).toMatch(/VOL|REGIME/);
+        expect(body).toContain(regime.assessmentId);
+        if (volatility && volatility !== "null" && volatility !== "UNKNOWN") {
+          expect(body).toContain(volatility);
+        }
         return new Response(
           JSON.stringify({
             choices: [{ message: { content: JSON.stringify(payload) } }],
@@ -334,8 +394,8 @@ describe("Phase 5 Step 5.2 — AI / HTTP wiring", () => {
       }),
     );
     const chatJson = vi.fn(async (input: { system: string; user: string }) => {
-      expect(input.user.toUpperCase()).toContain(structure.toUpperCase());
-      expect(input.user).toMatch(/regime|REGIME|structure|STRUCTURE/i);
+      expect(input.user).toContain(structure);
+      expect(input.user).toContain(regime.assessmentId);
       return openAiChatJson({
         apiKey: DUMMY_KEY,
         model: "gpt-test",
