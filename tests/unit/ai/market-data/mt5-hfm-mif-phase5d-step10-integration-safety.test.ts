@@ -27,18 +27,22 @@ function ev(
     evidenceId: over.evidenceId,
     family: over.family,
     presence: over.presence ?? "PRESENT",
-    sourceEngine: "test",
-    sourceContractId: "kwizera.mif.test.v1",
-    sourceContractVersion: "1.0.0",
-    sourcePolicyVersion: "1.0.0",
-    sourceAssessmentId: `${over.evidenceId}.src`,
-    sourceInputIdentity: null,
+    sourceEngine: over.sourceEngine ?? "test",
+    sourceContractId: over.sourceContractId ?? "kwizera.mif.test.v1",
+    sourceContractVersion: over.sourceContractVersion ?? "1.0.0",
+    sourcePolicyVersion: over.sourcePolicyVersion ?? "1.0.0",
+    sourceAssessmentId: over.sourceAssessmentId ?? `${over.evidenceId}.src`,
+    sourceInputIdentity:
+      over.sourceInputIdentity === undefined
+        ? `${over.evidenceId}.input`
+        : over.sourceInputIdentity,
     timeframe: over.timeframe ?? "M15",
-    timeframeRole: "OPPORTUNITY_FORMATION",
-    assessmentTimestamp: "2024-06-01T12:00:00.000Z",
-    qualityStatus: "VALID",
+    timeframeRole: over.timeframeRole ?? "OPPORTUNITY_STRATEGY",
+    assessmentTimestamp: over.assessmentTimestamp ?? "2024-06-01T12:00:00.000Z",
+    qualityStatus: over.qualityStatus ?? "VALID",
     candleState: over.candleState === undefined ? "CLOSED" : over.candleState,
     notes: over.notes,
+    measurements: over.measurements,
   };
 }
 
