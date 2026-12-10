@@ -127,4 +127,31 @@ describe("Phase 5 Step 5.2 — volatility independence", () => {
     // Ratio scale: not a 0–100 percentile.
     expect(vol.atrRatio!).toBeLessThan(50);
   });
+
+  it("requires baselineSamples.length >= atrPeriod for independentlyApplicable", () => {
+    const series = highVolSeries().slice(0, 12);
+    const adapted = mifCandlesToStructureCandles({
+      candles: series,
+      providerSymbol: "XAUUSD",
+      timeframe: "H1",
+      includeForming: false,
+    });
+    const atrPeriod = 5;
+    const atrRes = resolvePatternAtr({
+      candles: adapted.structureCandles,
+      period: atrPeriod,
+      methodId: MIF_POLICY_HFM_MARKET_REGIME.atrMethodId,
+    });
+    const vol = classifyVolatility({
+      candles: adapted.structureCandles,
+      atr: atrRes.atr!,
+      atrPeriod,
+      policy: policy({ minConfirmedSwings: 3, atrBaselineLookback: 40 }),
+    });
+    if (vol.baselineSampleCount < atrPeriod) {
+      expect(vol.independentlyApplicable).toBe(false);
+    } else {
+      expect(vol.independentlyApplicable).toBe(true);
+    }
+  });
 });

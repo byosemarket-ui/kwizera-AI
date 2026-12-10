@@ -120,6 +120,8 @@ export interface MifStep1DataIntegrityAssessment extends MifSafetyFlags {
   assessmentId: string;
   /** Deterministic hash of canonical input + engine/policy versions (excludes wall-clock). */
   inputIdentity: string;
+  /** Supplemental availability/timebase bind for A4 regime attach (optional additive). */
+  regimeAuthorityBindDigest?: string;
   scope: "step1-data-integrity";
   providerId: MifProviderId;
   providerSymbol: string;

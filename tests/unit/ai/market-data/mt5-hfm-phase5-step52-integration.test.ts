@@ -218,4 +218,66 @@ describe("Phase 5 Step 5.2 — integration wiring", () => {
     expect(result.failureCodes).not.toContain("GRAPH_INAPPLICABLE");
     expect(["OK", "OK_EMPTY_CANDIDATES", "PARTIAL_DEGRADED"]).toContain(result.analysisStatus);
   });
+
+  it("stale gate withholds TF assessment but still records snapshot failures", () => {
+    const candles = upSeries(40);
+    const asOf = "2099-06-01T00:00:00.000Z";
+    const result = runMifHfmOpportunityPipelineFromSeries(
+      {
+        providerSymbol: "XAUUSD",
+        primaryTimeframe: "H1",
+        timeframes: ["H1"],
+        series: [
+          {
+            timeframe: "H1",
+            bars: [],
+            candles,
+            freshness: "HISTORICAL",
+            source: "HFM_MT5",
+            newestTimestampSec: candles[candles.length - 1]!.openTimeSec,
+          },
+        ],
+        assessmentTimestamp: asOf,
+        maxCandleAgeSec: 3600,
+      },
+      { skipProbability: true, skipRanking: true },
+    );
+    expect(result.failureCodes).toContain("STALE_CANDLES");
+    expect(result.resolvedTimeframes).not.toContain("H1");
+    const snap = result.timeframeSnapshots.find((s) => s.timeframe === "H1");
+    expect(snap?.errors?.length).toBeGreaterThan(0);
+    expect(snap?.regimeStatus).toBeNull();
+    expect(result.candidateCount).toBe(0);
+  });
+
+  it("recent availableAt does not bypass stale authoritative close age", () => {
+    const candles = upSeries(30);
+    const tip = candles[candles.length - 1]!;
+    const freshAvail = {
+      ...tip,
+      availableAtUtcSec: Math.floor(Date.parse("2099-06-01T00:00:00.000Z") / 1000),
+      availableAt: "2099-06-01T00:00:00.000Z",
+    };
+    candles[candles.length - 1] = freshAvail;
+    const result = runMifHfmOpportunityPipelineFromSeries(
+      {
+        providerSymbol: "XAUUSD",
+        primaryTimeframe: "H1",
+        timeframes: ["H1"],
+        series: [{
+          timeframe: "H1",
+          bars: [],
+          candles,
+          freshness: "LIVE",
+          source: "HFM_MT5",
+          newestTimestampSec: tip.openTimeSec,
+        }],
+        assessmentTimestamp: "2099-06-01T00:00:00.000Z",
+        maxCandleAgeSec: 3600,
+      },
+      { skipProbability: true, skipRanking: true },
+    );
+    expect(result.failureCodes).toContain("STALE_CANDLES");
+    expect(result.failureCodes).not.toContain("UNKNOWN_FRESHNESS");
+  });
 });

@@ -16,6 +16,18 @@ import {
 const T0 = 1_700_000_000;
 const STEP = 3600;
 
+function authMeta(t: number) {
+  return {
+    openTimeUtc: t,
+    closeTimeSec: t + STEP,
+    availableAtUtcSec: t + STEP,
+    availableAt: new Date((t + STEP) * 1000).toISOString(),
+    timebase: "UTC" as const,
+    timestampNormalizationStatus: "NORMALIZED" as const,
+    brokerUtcOffsetSec: 0,
+  };
+}
+
 function candle(
   index: number,
   high: number,
@@ -171,5 +183,112 @@ describe("Phase 5 Step 5.2 — authority / quality bind", () => {
     });
     expect(r.status).toBe("INSUFFICIENT_DATA");
     expect(r.blockingCodes).toContain("ASOF_REQUIRED");
+  });
+
+  it("blocks strict as-of when assessmentTimestamp omitted (no wall-clock default)", () => {
+    const s = series().map((c, i) => {
+      const t = T0 + i * STEP;
+      return { ...c, ...authMeta(t) };
+    });
+    const integrity = assessMifDataIntegrity({
+      candles: s,
+      providerSymbol: "XAUUSD",
+      timeframe: "H1",
+    });
+    const r = assessMifMarketRegime({
+      candles: s,
+      providerSymbol: "XAUUSD",
+      timeframe: "H1",
+      policy: policy(),
+      quality: { kind: "step1-data-integrity", assessment: { ...integrity, status: "VALID" } },
+      requireCanonicalGraph: true,
+      requireAsOfApplicability: true,
+    });
+    expect(r.blockingCodes).toContain("ASOF_REQUIRED");
+  });
+
+  it("rejects same OHLC with different availability under regime authority bind", () => {
+    const s = series(45).map((c, i) => {
+      const t = T0 + i * STEP;
+      return { ...c, ...authMeta(t) };
+    });
+    const integrity = assessMifDataIntegrity({
+      candles: s,
+      providerSymbol: "XAUUSD",
+      timeframe: "H1",
+      assessmentTimestamp: "2024-06-01T12:00:00.000Z",
+    });
+    const shifted = s.map((c) => ({
+      ...c,
+      availableAtUtcSec: (c.availableAtUtcSec ?? c.openTimeSec) + 7200,
+      availableAt: new Date(((c.availableAtUtcSec ?? c.openTimeSec) + 7200) * 1000).toISOString(),
+    }));
+    const r = assessMifMarketRegime({
+      candles: shifted,
+      providerSymbol: "XAUUSD",
+      timeframe: "H1",
+      policy: policy(),
+      quality: { kind: "step1-data-integrity", assessment: { ...integrity, status: "VALID" } },
+      assessmentTimestamp: "2024-06-01T12:00:00.000Z",
+    });
+    expect(r.status).toBe("INSUFFICIENT_DATA");
+    expect(r.blockingCodes).toContain("QUALITY_SERIES_MISMATCH");
+  });
+
+  it("strict as-of excludes candles with late revision availability", () => {
+    const s = series(40).map((c, i) => {
+      const t = T0 + i * STEP;
+      return { ...c, ...authMeta(t) };
+    });
+    const asOfSec = Math.floor(Date.parse("2024-01-01T00:00:00.000Z") / 1000);
+    const lateTip = s.length - 1;
+    s[lateTip] = {
+      ...s[lateTip]!,
+      availableAtUtcSec: asOfSec + 7200,
+      availableAt: new Date((asOfSec + 7200) * 1000).toISOString(),
+    };
+    const integrity = assessMifDataIntegrity({
+      candles: s,
+      providerSymbol: "XAUUSD",
+      timeframe: "H1",
+      assessmentTimestamp: "2024-01-01T00:00:00.000Z",
+    });
+    const r = assessMifMarketRegime({
+      candles: s,
+      providerSymbol: "XAUUSD",
+      timeframe: "H1",
+      policy: policy(),
+      quality: { kind: "step1-data-integrity", assessment: { ...integrity, status: "VALID" } },
+      requireAsOfApplicability: true,
+      assessmentTimestamp: "2024-01-01T00:00:00.000Z",
+    });
+    expect(r.diagnostics?.closedBarCount ?? 0).toBeLessThan(s.length);
+  });
+
+  it("excludes FORMING siblings from admitted consumed identity", () => {
+    const s = series(42);
+    const forming = [
+      ...s,
+      {
+        ...candle(s.length, 200, 198, 199, "FORMING"),
+        ...authMeta(T0 + s.length * STEP),
+      },
+    ];
+    const integrity = assessMifDataIntegrity({
+      candles: forming,
+      providerSymbol: "XAUUSD",
+      timeframe: "H1",
+      assessmentTimestamp: "2024-01-01T00:00:00.000Z",
+    });
+    const r = assessMifMarketRegime({
+      candles: forming,
+      providerSymbol: "XAUUSD",
+      timeframe: "H1",
+      policy: policy(),
+      quality: { kind: "step1-data-integrity", assessment: { ...integrity, status: "VALID" } },
+      assessmentTimestamp: "2024-01-01T00:00:00.000Z",
+    });
+    expect(r.consumedSeriesIdentity).toBeTruthy();
+    expect(r.diagnostics?.closedBarCount).toBe(s.length);
   });
 });

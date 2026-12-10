@@ -23,9 +23,14 @@ import type { MifUnifiedQualityAssessment } from "../../quality/unified/types.js
 import { mifCandlesToStructureCandles } from "../adapter/mif-to-structure-candle.js";
 import type { MifMarketStructureAssessment } from "../market-structure/types.js";
 import {
+  parseRevisionAvailableAtSec,
+  resolveComparableClose,
+} from "../market-structure/evidence-availability.js";
+import {
   graphSwingsToStructureSwings,
   validateCanonicalSwingGraphForConsumer,
 } from "../market-structure/swing-graph.js";
+import type { MifToStructureCandleResult } from "../adapter/mif-to-structure-candle.js";
 import {
   evaluateMifAnalyticalQualityGate,
   type MifQualityGateSource,
@@ -75,8 +80,10 @@ import {
   type MifMarketRegimePolicyRegistry,
 } from "./policies.js";
 import {
+  computeAdmittedConsumedSeriesIdentity,
   computeConsumedSeriesIdentity,
   computeMarketRegimeInputIdentity,
+  computeRegimeAuthorityBindDigest,
 } from "./stable-identity.js";
 import type {
   MifBreakoutEvidence,
@@ -223,16 +230,50 @@ function emptyDims(): MifRegimeDimensionAvailability {
 function filterCandlesAsOf(
   candles: readonly MifCanonicalCandle[],
   consumerAsOfSec: number,
+  timeframe: string,
+  strict: boolean,
 ): { admitted: MifCanonicalCandle[]; excludedCount: number } {
   const admitted: MifCanonicalCandle[] = [];
   let excludedCount = 0;
   for (const c of candles) {
-    const open = typeof c.openTimeUtc === "number" && Number.isFinite(c.openTimeUtc)
-      ? c.openTimeUtc
-      : c.openTimeSec;
-    const avail =
-      typeof c.availableAtUtcSec === "number" && Number.isFinite(c.availableAtUtcSec)
-        ? c.availableAtUtcSec
+    if (strict) {
+      const openUtc = (c as { openTimeUtc?: number | null }).openTimeUtc;
+      if (typeof openUtc !== "number" || !Number.isFinite(openUtc)) {
+        excludedCount++;
+        continue;
+      }
+      const avail = parseRevisionAvailableAtSec(c);
+      if (avail == null) {
+        excludedCount++;
+        continue;
+      }
+      const comparable = resolveComparableClose(c, timeframe);
+      if (
+        comparable.kind !== "AUTHORITATIVE_CLOSE"
+        || comparable.closeSec == null
+        || comparable.reasonCodes.some((r) => r.includes("CONTRADICTORY"))
+      ) {
+        excludedCount++;
+        continue;
+      }
+      const closeSec = comparable.comparableCloseUtcSec ?? comparable.closeSec;
+      if (openUtc > consumerAsOfSec || avail > consumerAsOfSec || closeSec > consumerAsOfSec) {
+        excludedCount++;
+        continue;
+      }
+      admitted.push(c);
+      continue;
+    }
+    const open =
+      typeof (c as { openTimeUtc?: number | null }).openTimeUtc === "number"
+      && Number.isFinite((c as { openTimeUtc?: number }).openTimeUtc)
+        ? (c as { openTimeUtc: number }).openTimeUtc
+        : c.openTimeSec;
+    const avail = parseRevisionAvailableAtSec(c);
+    const comparable = resolveComparableClose(c, timeframe);
+    const closeSec =
+      comparable.kind === "AUTHORITATIVE_CLOSE" && comparable.closeSec != null
+        ? comparable.closeSec
         : null;
     if (open > consumerAsOfSec) {
       excludedCount++;
@@ -242,9 +283,31 @@ function filterCandlesAsOf(
       excludedCount++;
       continue;
     }
+    if (closeSec != null && closeSec > consumerAsOfSec) {
+      excludedCount++;
+      continue;
+    }
+    if (
+      comparable.reasonCodes.some((r) => r.includes("CONTRADICTORY"))
+    ) {
+      excludedCount++;
+      continue;
+    }
     admitted.push(c);
   }
   return { admitted, excludedCount };
+}
+
+function admittedClosedMifFromAdapter(
+  asOfCandles: readonly MifCanonicalCandle[],
+  adapted: MifToStructureCandleResult,
+): MifCanonicalCandle[] {
+  const closedTimes = new Set(
+    adapted.structureCandles.slice(0, adapted.closedCount).map((sc) => sc.time),
+  );
+  return asOfCandles.filter(
+    (c) => c.candleState === "CLOSED" && closedTimes.has(c.openTimeSec),
+  );
 }
 
 function qualitySeriesMatches(
@@ -254,6 +317,7 @@ function qualitySeriesMatches(
   timeframe: string,
 ): boolean {
   if (!quality) return false;
+  const authorityBind = computeRegimeAuthorityBindDigest(candles);
   if (quality.kind === "step1-data-integrity") {
     const expected = computeStep1InputIdentity({
       candles,
@@ -269,11 +333,23 @@ function qualitySeriesMatches(
       authorityId: null,
       authorityVersion: null,
     });
-    return quality.assessment.inputIdentity === expected;
+    if (quality.assessment.inputIdentity !== expected) return false;
+    const stored = quality.assessment.regimeAuthorityBindDigest;
+    if (quality.assessment.inputIdentity && stored != null && stored !== authorityBind) {
+      return false;
+    }
+    if (quality.assessment.inputIdentity && quality.assessment.assessmentId && stored == null) {
+      return false;
+    }
+    return true;
   }
   // Unified quality: bind via nested dataIntegrity identity when present.
   const di = (quality.assessment as MifUnifiedQualityAssessment as {
-    dataIntegrity?: { inputIdentity?: string } | null;
+    dataIntegrity?: {
+      inputIdentity?: string;
+      regimeAuthorityBindDigest?: string;
+      assessmentId?: string;
+    } | null;
   }).dataIntegrity;
   if (di?.inputIdentity) {
     const expected = computeStep1InputIdentity({
@@ -290,7 +366,12 @@ function qualitySeriesMatches(
       authorityId: null,
       authorityVersion: null,
     });
-    return di.inputIdentity === expected;
+    if (di.inputIdentity !== expected) return false;
+    if (di.regimeAuthorityBindDigest != null && di.regimeAuthorityBindDigest !== authorityBind) {
+      return false;
+    }
+    if (di.assessmentId && di.regimeAuthorityBindDigest == null) return false;
+    return true;
   }
   return false;
 }
@@ -328,9 +409,12 @@ function buildAssessment(input: {
   graphIdentity: string | null;
   structureParamsDigest: string | null;
   previousStructure: string | null;
+  consumedCandles?: readonly MifCanonicalCandle[];
 }): MifMarketRegimeAssessment {
   const policyForIdentity = input.policy ?? MIF_POLICY_HFM_MARKET_REGIME;
-  const consumedSeriesIdentity = computeConsumedSeriesIdentity(input.candles);
+  const consumedSeriesIdentity = input.consumedCandles?.length
+    ? computeAdmittedConsumedSeriesIdentity(input.consumedCandles)
+    : computeConsumedSeriesIdentity(input.candles);
   const inputIdentity = computeMarketRegimeInputIdentity({
     contractId: MIF_MARKET_REGIME_CONTRACT_ID,
     contractVersion: MIF_MARKET_REGIME_CONTRACT_VERSION,
@@ -406,12 +490,18 @@ function buildAssessment(input: {
 export function assessMifMarketRegime(input: AssessMifMarketRegimeInput): MifMarketRegimeAssessment {
   const providerSymbol = String(input.providerSymbol || "").trim().toUpperCase();
   const timeframe = String(input.timeframe || "").trim();
-  const assessmentTimestamp = input.assessmentTimestamp ?? new Date().toISOString();
-  const instrument = input.instrument ?? null;
-  const rawCandles = input.candles ?? [];
   const requireGraph = input.requireCanonicalGraph === true;
   const requireAsOf = input.requireAsOfApplicability ?? requireGraph;
   const explicitStandalone = input.structureMode === "STANDALONE";
+  const assessmentTimestampRaw = input.assessmentTimestamp;
+  const assessmentTimestamp =
+    assessmentTimestampRaw != null && String(assessmentTimestampRaw).trim()
+      ? assessmentTimestampRaw
+      : requireAsOf
+        ? ""
+        : new Date().toISOString();
+  const instrument = input.instrument ?? null;
+  const rawCandles = input.candles ?? [];
 
   const { policy, findings: policyFindings } = resolvePolicy(input);
   const emptyTransition = {
@@ -509,7 +599,7 @@ export function assessMifMarketRegime(input: AssessMifMarketRegimeInput): MifMar
   }
 
   const { admitted: asOfCandles } = consumerAsOfSec != null
-    ? filterCandlesAsOf(rawCandles, consumerAsOfSec)
+    ? filterCandlesAsOf(rawCandles, consumerAsOfSec, timeframe, requireAsOf)
     : { admitted: [...rawCandles], excludedCount: 0 };
 
   const gate = evaluateMifAnalyticalQualityGate({
@@ -707,6 +797,7 @@ export function assessMifMarketRegime(input: AssessMifMarketRegimeInput): MifMar
     timeframe,
     includeForming: false,
   });
+  const consumedClosedCandles = admittedClosedMifFromAdapter(asOfCandles, adapted);
   if (adapted.blocking || !adapted.ok) {
     const conflict = adapted.issues.some((i) => i.code === "CONFLICTING_CLOSED_REVISION");
     findings.push({
@@ -1046,12 +1137,20 @@ export function assessMifMarketRegime(input: AssessMifMarketRegimeInput): MifMar
     });
   }
 
-  // Gap limitations withhold confirmed breakout when continuity broken in lookback tip.
+  const lookbackHasGap = adapted.structureCandles.slice(-policy.lookbackBars).some(
+    (c) => (c as { observationGapAfter?: boolean }).observationGapAfter,
+  );
   const gapBlocksConfirmed =
     coverageLimitations.some((c) => c.startsWith("GAP_AFTER_"))
-    && adapted.structureCandles.slice(-policy.lookbackBars).some(
-      (c) => (c as { observationGapAfter?: boolean }).observationGapAfter,
-    );
+    && lookbackHasGap;
+  const gapWithholdsClassification = requireAsOf && gapBlocksConfirmed;
+  if (gapWithholdsClassification) {
+    findings.push({
+      code: MIF_REG_COVERAGE_LIMITATION,
+      severity: "blocking",
+      message: "observation gap in lookback withholds confirmed regime classification",
+    });
+  }
 
   const trendEvidence = classifyTrend({
     swings,
@@ -1071,13 +1170,67 @@ export function assessMifMarketRegime(input: AssessMifMarketRegimeInput): MifMar
     atrPeriod: policy.atrPeriod,
     policy,
     range: rangeEvidence,
+    providerSymbol,
+    timeframe,
   });
   if (gapBlocksConfirmed && breakoutEvidence.state === "CONFIRMED") {
     breakoutEvidence = { ...breakoutEvidence, state: "POTENTIAL" };
-    findings.push({
-      code: MIF_REG_COVERAGE_LIMITATION,
-      severity: "warning",
-      message: "breakout confirmation withheld to POTENTIAL due to observation gap",
+    if (!gapWithholdsClassification) {
+      findings.push({
+        code: MIF_REG_COVERAGE_LIMITATION,
+        severity: "warning",
+        message: "breakout confirmation withheld to POTENTIAL due to observation gap",
+      });
+    }
+  }
+
+  if (gapWithholdsClassification) {
+    return buildAssessment({
+      providerSymbol,
+      timeframe,
+      instrument,
+      policy,
+      status: "INSUFFICIENT_DATA",
+      findings,
+      qualityRef,
+      direction: "UNKNOWN",
+      structure: "UNKNOWN",
+      volatility: volatilityEvidence.independentlyApplicable
+        ? volatilityEvidence.classification
+        : "UNKNOWN",
+      compositeLabel: "INSUFFICIENT_DATA",
+      structureMode,
+      dimensionAvailability: {
+        trend: "WITHHELD",
+        range: "WITHHELD",
+        breakout: "WITHHELD",
+        volatility: volatilityEvidence.independentlyApplicable ? "AVAILABLE" : "WITHHELD",
+      },
+      trendEvidence,
+      rangeEvidence,
+      breakoutEvidence,
+      volatilityEvidence,
+      transition: { ...emptyTransition, reason: "gap withholds classification" },
+      diagnostics: buildMarketRegimeDiagnostics({
+        reason: "gap withholds classification",
+        closedBarCount: adapted.closedCount,
+        confirmedSwingCount,
+        atrMethodId: policy.atrMethodId,
+        atrValue: atrRes.atr,
+        atrPeriod: policy.atrPeriod,
+        structureMode,
+        graphIdentity,
+        consumerAsOfSec,
+        coverageLimitations,
+      }),
+      candles: asOfCandles,
+      consumedCandles: consumedClosedCandles,
+      assessmentTimestamp,
+      consumerAsOfSec,
+      assessmentId: input.assessmentId,
+      graphIdentity,
+      structureParamsDigest: paramsDigest,
+      previousStructure: input.previousStructure ?? null,
     });
   }
 
@@ -1096,6 +1249,8 @@ export function assessMifMarketRegime(input: AssessMifMarketRegimeInput): MifMar
     persistBars: policy.structurePersistBars,
     sameCandidateStreak: input.sameCandidateStreak ?? 0,
     currentBreakoutState: breakoutEvidence.state,
+    currentDirection: resolved.direction,
+    previousDirection: input.previousDirection ?? null,
   });
 
   const structure = hyst.structure;
@@ -1135,12 +1290,15 @@ export function assessMifMarketRegime(input: AssessMifMarketRegimeInput): MifMar
   const previousStructure = input.previousStructure ?? null;
   const changed = previousStructure != null && previousStructure !== structure;
 
+  const breakoutDim: MifRegimeDimensionAvailability["breakout"] =
+    breakoutEvidence.insufficientPrior ? "UNAVAILABLE" : "AVAILABLE";
+
   const dimensionAvailability: MifRegimeDimensionAvailability = {
     trend: trendEvidence.directionHint === "UNKNOWN" && !resolved.conflicting
       ? "WITHHELD"
       : "AVAILABLE",
     range: rangeEvidence.widthAtr != null ? "AVAILABLE" : "WITHHELD",
-    breakout: breakoutEvidence.state === "NONE" ? "AVAILABLE" : "AVAILABLE",
+    breakout: breakoutDim,
     volatility: volatilityEvidence.independentlyApplicable ? "AVAILABLE" : "WITHHELD",
   };
 
@@ -1187,6 +1345,7 @@ export function assessMifMarketRegime(input: AssessMifMarketRegimeInput): MifMar
       coverageLimitations,
     }),
     candles: asOfCandles,
+    consumedCandles: consumedClosedCandles,
     assessmentTimestamp,
     consumerAsOfSec,
     assessmentId: input.assessmentId,
