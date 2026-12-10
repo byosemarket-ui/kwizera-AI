@@ -81,7 +81,6 @@ import {
 } from "./policies.js";
 import {
   computeAdmittedConsumedSeriesIdentity,
-  computeConsumedSeriesIdentity,
   computeMarketRegimeInputIdentity,
   computeRegimeAuthorityBindDigest,
 } from "./stable-identity.js";
@@ -302,12 +301,32 @@ function admittedClosedMifFromAdapter(
   asOfCandles: readonly MifCanonicalCandle[],
   adapted: MifToStructureCandleResult,
 ): MifCanonicalCandle[] {
-  const closedTimes = new Set(
-    adapted.structureCandles.slice(0, adapted.closedCount).map((sc) => sc.time),
-  );
-  return asOfCandles.filter(
-    (c) => c.candleState === "CLOSED" && closedTimes.has(c.openTimeSec),
-  );
+  const out: MifCanonicalCandle[] = [];
+  const closed = adapted.structureCandles.slice(0, adapted.closedCount);
+  for (const sc of closed) {
+    const idx = sc.sourceInputIndex;
+    if (typeof idx === "number" && Number.isInteger(idx) && idx >= 0 && idx < asOfCandles.length) {
+      const src = asOfCandles[idx]!;
+      if (src.candleState !== "CLOSED") continue;
+      if (sc.sourceRevision != null) {
+        // Prefer exact revision bind when adapter published one.
+        const srcRev = (src as { sourceRevision?: string | null }).sourceRevision;
+        // Adapter revision is computed onto StructureCandle; match open/OHLC membership via index.
+        if (srcRev != null && srcRev !== sc.sourceRevision) continue;
+      }
+      out.push(src);
+      continue;
+    }
+    // Fallback only when adapter omitted sourceInputIndex (should be rare).
+    const match = asOfCandles.find(
+      (c) =>
+        c.candleState === "CLOSED"
+        && c.openTimeSec === sc.time
+        && (sc.sourceRevision == null || (c as { sourceRevision?: string | null }).sourceRevision === sc.sourceRevision),
+    );
+    if (match) out.push(match);
+  }
+  return out;
 }
 
 function qualitySeriesMatches(
@@ -412,9 +431,10 @@ function buildAssessment(input: {
   consumedCandles?: readonly MifCanonicalCandle[];
 }): MifMarketRegimeAssessment {
   const policyForIdentity = input.policy ?? MIF_POLICY_HFM_MARKET_REGIME;
-  const consumedSeriesIdentity = input.consumedCandles?.length
-    ? computeAdmittedConsumedSeriesIdentity(input.consumedCandles)
-    : computeConsumedSeriesIdentity(input.candles);
+  // Never label raw supplied series as admitted consumed on blocked/empty paths.
+  const consumedSeriesIdentity = computeAdmittedConsumedSeriesIdentity(
+    input.consumedCandles ?? [],
+  );
   const inputIdentity = computeMarketRegimeInputIdentity({
     contractId: MIF_MARKET_REGIME_CONTRACT_ID,
     contractVersion: MIF_MARKET_REGIME_CONTRACT_VERSION,
@@ -430,6 +450,8 @@ function buildAssessment(input: {
     graphIdentity: input.graphIdentity,
     structureParamsDigest: input.structureParamsDigest,
     previousStructure: input.previousStructure,
+    previousDirection: input.transition.previousDirection ?? null,
+    consumedSeriesIdentity,
   });
   const warningCodes = input.findings
     .filter((f) => f.severity === "warning" || f.severity === "degraded")
@@ -976,7 +998,14 @@ export function assessMifMarketRegime(input: AssessMifMarketRegimeInput): MifMar
   let swings: StructureSwing[] = [];
   let structuralBlocked = false;
 
-  if (requireGraph && !explicitStandalone) {
+  if (requireGraph && explicitStandalone) {
+    findings.push({
+      code: MIF_REG_GRAPH_REQUIRED,
+      severity: "blocking",
+      message: "strict requireCanonicalGraph cannot be bypassed by STANDALONE selection",
+    });
+    structuralBlocked = true;
+  } else if (requireGraph) {
     const graph = input.marketStructure?.canonicalSwingGraph ?? null;
     if (!graph) {
       findings.push({
@@ -1172,6 +1201,7 @@ export function assessMifMarketRegime(input: AssessMifMarketRegimeInput): MifMar
     range: rangeEvidence,
     providerSymbol,
     timeframe,
+    consumerAsOfSec,
   });
   if (gapBlocksConfirmed && breakoutEvidence.state === "CONFIRMED") {
     breakoutEvidence = { ...breakoutEvidence, state: "POTENTIAL" };

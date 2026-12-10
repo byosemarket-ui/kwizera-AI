@@ -155,6 +155,15 @@ export function buildMifAiReasoningContext(
       qualityStatus: String(e.qualityStatus),
       candleState: e.candleState ?? null,
       notes: clip(e.notes ?? ""),
+      // Producer assessment / input identity — required for regime/MIF HTTP grounding.
+      sourceAssessmentId:
+        typeof e.sourceAssessmentId === "string" && e.sourceAssessmentId
+          ? e.sourceAssessmentId
+          : null,
+      sourceInputIdentity:
+        typeof e.sourceInputIdentity === "string" && e.sourceInputIdentity
+          ? e.sourceInputIdentity
+          : null,
       // P02-F005 — retain typed structural identity from production measurements.
       canonicalGraphIdentity:
         graphIdentity != null ? String(graphIdentity) : null,

@@ -672,8 +672,13 @@ export function runMifHfmOpportunityPipelineFromSeries(
       // Optional stale gate: authoritative comparable closure only (not revision availability).
       const tip = adapted.candles[adapted.candles.length - 1]!;
       let staleTfFailure: string | null = null;
-      if (typeof input.maxCandleAgeSec === "number" && Number.isFinite(input.maxCandleAgeSec)) {
-        if (input.maxCandleAgeSec <= 0) {
+      // Omitted optional config is distinct from an invalid supplied value (incl. NaN/Infinity).
+      if (input.maxCandleAgeSec !== undefined && input.maxCandleAgeSec !== null) {
+        if (typeof input.maxCandleAgeSec !== "number" || !Number.isFinite(input.maxCandleAgeSec)) {
+          failureCodes.push("UNKNOWN_FRESHNESS");
+          staleTfFailure = `${tf}: maxCandleAgeSec must be a finite positive number`;
+          errors.push(staleTfFailure);
+        } else if (input.maxCandleAgeSec <= 0) {
           failureCodes.push("UNKNOWN_FRESHNESS");
           staleTfFailure = `${tf}: maxCandleAgeSec must be positive`;
           errors.push(staleTfFailure);

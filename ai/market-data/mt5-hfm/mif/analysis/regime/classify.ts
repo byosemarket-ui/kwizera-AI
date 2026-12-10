@@ -8,6 +8,11 @@
 import { createHash } from "node:crypto";
 import type { StructureCandle, StructureSwing } from "../../../../../forex-structure/types.js";
 import { atrAt } from "../../../../../forex-ai/automated-trading/auto-engine/strategy/evaluate.js";
+import type { MifCanonicalCandle } from "../../canonical/candle.js";
+import {
+  authoritativeComparableCloseSec,
+  parseRevisionAvailableAtSec,
+} from "../market-structure/evidence-availability.js";
 import { confirmedOnly, isClosedCandle } from "../patterns/geometry.js";
 import type {
   MifBreakoutEvidence,
@@ -20,6 +25,60 @@ import type {
   MifTrendEvidence,
   MifVolatilityEvidence,
 } from "./types.js";
+
+/** Confirmation usable time = max(authoritative close, revision availability). */
+export function resolveBreakoutConfirmationUsableTime(
+  confirmationCandle: StructureCandle | null | undefined,
+  timeframe: string,
+): {
+  confirmationOccurrenceOpenTimeSec: number | null;
+  authoritativeComparableCloseSec: number | null;
+  revisionAvailableAtSec: number | null;
+  confirmationUsableTime: number | null;
+} {
+  if (!confirmationCandle) {
+    return {
+      confirmationOccurrenceOpenTimeSec: null,
+      authoritativeComparableCloseSec: null,
+      revisionAvailableAtSec: null,
+      confirmationUsableTime: null,
+    };
+  }
+  const open = confirmationCandle.time;
+  // Prefer adapter-stamped authoritative comparable close. Do not re-resolve via a
+  // StructureCandle→MifCanonicalCandle cast (structure uses `.time`, not openTimeSec).
+  let closeAuth: number | null = null;
+  if (
+    confirmationCandle.comparableCloseKind === "AUTHORITATIVE_CLOSE"
+    && typeof confirmationCandle.comparableCloseSec === "number"
+    && Number.isFinite(confirmationCandle.comparableCloseSec)
+  ) {
+    closeAuth = confirmationCandle.comparableCloseSec;
+  } else {
+    const reconstructed = {
+      openTimeSec: confirmationCandle.time,
+      closeTimeSec: confirmationCandle.closeTimeSec ?? null,
+      timebase: confirmationCandle.timebase ?? null,
+      timestampNormalizationStatus: confirmationCandle.timestampNormalizationStatus ?? null,
+      brokerUtcOffsetSec: confirmationCandle.brokerUtcOffsetSec ?? null,
+      openTimeUtc: confirmationCandle.openTimeUtc ?? null,
+      availableAt: confirmationCandle.availableAt ?? null,
+      availableAtUtcSec: confirmationCandle.availableAtUtcSec ?? null,
+    } as MifCanonicalCandle;
+    closeAuth = authoritativeComparableCloseSec(reconstructed, timeframe);
+  }
+  const avail = parseRevisionAvailableAtSec(confirmationCandle);
+  const usable =
+    closeAuth != null && avail != null && Number.isFinite(closeAuth) && Number.isFinite(avail)
+      ? Math.max(closeAuth, avail)
+      : null;
+  return {
+    confirmationOccurrenceOpenTimeSec: open,
+    authoritativeComparableCloseSec: closeAuth,
+    revisionAvailableAtSec: avail,
+    confirmationUsableTime: usable,
+  };
+}
 
 function closedOnly(candles: readonly StructureCandle[]): StructureCandle[] {
   return candles.filter((c) => isClosedCandle(c));
@@ -166,11 +225,14 @@ type BreakoutAttempt = {
   direction: MifRegimeDirection;
   boundary: number;
   breakCandle: StructureCandle;
+  confirmationCandle: StructureCandle | null;
   atrAnchor: number;
   buffer: number;
   priorEndTime: number;
+  breakIndex: number;
   follow: number;
   failed: boolean;
+  confirmationOccurrenceOpenTimeSec: number | null;
   confirmationUsableTime: number | null;
   historicallyConfirmed: boolean;
 };
@@ -182,12 +244,15 @@ function evaluateBreakoutAttempt(input: {
   priorLow: number;
   atrPeriod: number;
   policy: MifMarketRegimePolicy;
-  after: StructureCandle[];
+  /** Candidate break bar — evaluated only at this tip (O(1) break check). */
+  breakIndex: number;
+  timeframe: string;
+  consumerAsOfSec?: number | null;
 }): BreakoutAttempt | null {
-  const priorEndIndex = input.closed.findIndex(
-    (c) => c.time === input.prior[input.prior.length - 1]!.time,
-  );
+  const priorEndIndex = input.breakIndex - 1;
   if (priorEndIndex < input.atrPeriod) return null;
+  const breakCandle = input.closed[input.breakIndex];
+  if (!breakCandle) return null;
 
   const highs = input.closed.map((c) => c.high);
   const lows = input.closed.map((c) => c.low);
@@ -201,39 +266,30 @@ function evaluateBreakoutAttempt(input: {
   }
 
   const buf = input.policy.breakoutBufferAtr * atrAnchor;
-
-  let breakCandle: StructureCandle | null = null;
   let direction: MifRegimeDirection = "NEUTRAL";
   let boundary: number | null = null;
-
-  for (const c of input.after) {
-    if (c.close > input.priorHigh + buf) {
-      breakCandle = c;
-      direction = "UP";
-      boundary = input.priorHigh;
-      break;
-    }
-    if (c.close < input.priorLow - buf) {
-      breakCandle = c;
-      direction = "DOWN";
-      boundary = input.priorLow;
-      break;
-    }
+  if (breakCandle.close > input.priorHigh + buf) {
+    direction = "UP";
+    boundary = input.priorHigh;
+  } else if (breakCandle.close < input.priorLow - buf) {
+    direction = "DOWN";
+    boundary = input.priorLow;
+  } else {
+    return null;
   }
-  if (!breakCandle || boundary == null) return null;
 
-  const post = input.after.filter((c) => c.time > breakCandle!.time);
+  const post = input.closed.slice(input.breakIndex + 1);
   let follow = 0;
   let failed = false;
-  let confirmationUsableTime: number | null = null;
+  let confirmationCandle: StructureCandle | null = null;
   let historicallyConfirmed = false;
   for (const c of post.slice(0, input.policy.breakoutFailBars)) {
     if (direction === "UP") {
       if (c.close > boundary + buf) {
         follow++;
-        if (follow >= input.policy.breakoutConfirmBars) {
+        if (follow >= input.policy.breakoutConfirmBars && confirmationCandle == null) {
+          confirmationCandle = c;
           historicallyConfirmed = true;
-          if (confirmationUsableTime == null) confirmationUsableTime = c.time;
         }
       }
       if (c.close < boundary - buf) {
@@ -243,9 +299,9 @@ function evaluateBreakoutAttempt(input: {
     } else {
       if (c.close < boundary - buf) {
         follow++;
-        if (follow >= input.policy.breakoutConfirmBars) {
+        if (follow >= input.policy.breakoutConfirmBars && confirmationCandle == null) {
+          confirmationCandle = c;
           historicallyConfirmed = true;
-          if (confirmationUsableTime == null) confirmationUsableTime = c.time;
         }
       }
       if (c.close > boundary + buf) {
@@ -255,19 +311,43 @@ function evaluateBreakoutAttempt(input: {
     }
   }
 
+  const usable = resolveBreakoutConfirmationUsableTime(confirmationCandle, input.timeframe);
+  let confirmationUsableTime = usable.confirmationUsableTime;
+  // Consumer cutoff: usable time after as-of cannot establish confirmed usable time.
+  if (
+    confirmationUsableTime != null
+    && input.consumerAsOfSec != null
+    && Number.isFinite(input.consumerAsOfSec)
+    && confirmationUsableTime > input.consumerAsOfSec
+  ) {
+    confirmationUsableTime = null;
+  }
+
   return {
     direction,
     boundary,
     breakCandle,
+    confirmationCandle,
     atrAnchor,
     buffer: buf,
     priorEndTime: input.prior[input.prior.length - 1]!.time,
+    breakIndex: input.breakIndex,
     follow,
     failed,
+    confirmationOccurrenceOpenTimeSec: usable.confirmationOccurrenceOpenTimeSec,
     confirmationUsableTime,
     // Retain historical confirmation when a later failure changes current state.
     historicallyConfirmed,
   };
+}
+
+/** Current applicability uses the justified confirm/fail observation window only. */
+function isBreakoutCurrentlyApplicable(
+  attempt: BreakoutAttempt,
+  tipIndex: number,
+  policy: MifMarketRegimePolicy,
+): boolean {
+  return tipIndex <= attempt.breakIndex + policy.breakoutFailBars;
 }
 
 export function classifyBreakout(input: {
@@ -279,6 +359,7 @@ export function classifyBreakout(input: {
   range: MifRangeEvidence;
   providerSymbol?: string;
   timeframe?: string;
+  consumerAsOfSec?: number | null;
 }): MifBreakoutEvidence {
   const empty: MifBreakoutEvidence = {
     state: "NONE",
@@ -302,18 +383,17 @@ export function classifyBreakout(input: {
     return { ...empty, insufficientPrior: true };
   }
 
-  // Bounded causal scan: prior for a break is exactly the lookbackBars ending
-  // immediately before that break candle — not a tip-relative body window.
-  // Fixed-start tip growth therefore keeps earlier occurrence identity stable.
+  const timeframe = input.timeframe ?? "H1";
+  // Bounded causal scan: O(n) break checks; ATR only at candidate break indices.
+  // Do not stop at the first historical non-failed attempt — current applicability
+  // is decided against the tip using the justified confirm/fail window.
   const attempts: BreakoutAttempt[] = [];
   for (let i = lookback; i < closed.length; i++) {
-    const priorEndIdx = i - 1;
-    if (priorEndIdx < input.atrPeriod) continue;
+    if (i - 1 < input.atrPeriod) continue;
     const prior = closed.slice(i - lookback, i);
     if (prior.length < lookback) continue;
     const priorHigh = Math.max(...prior.map((c) => c.high));
     const priorLow = Math.min(...prior.map((c) => c.low));
-    const after = closed.slice(i);
     const attempt = evaluateBreakoutAttempt({
       closed,
       prior,
@@ -321,24 +401,62 @@ export function classifyBreakout(input: {
       priorLow,
       atrPeriod: input.atrPeriod,
       policy: input.policy,
-      after,
+      breakIndex: i,
+      timeframe,
+      consumerAsOfSec: input.consumerAsOfSec,
     });
     if (!attempt) continue;
-    // Accept only when this index is the break (skip non-break bars).
-    if (attempt.breakCandle.time !== closed[i]!.time) continue;
     attempts.push(attempt);
-    // Keep scanning after FAILED so a later valid attempt can become current.
-    if (!attempt.failed) {
-      // Non-failed POTENTIAL/CONFIRMED is the current applicable attempt.
-      // Still continue only if we want the latest; latest non-failed wins.
-      // Drop earlier failed-only trail by retaining this as terminal current.
-      break;
-    }
   }
 
   if (!attempts.length) return empty;
 
-  const selected = attempts[attempts.length - 1]!;
+  const tipIndex = closed.length - 1;
+  const anyHistoricalConfirm = attempts.some((a) => a.historicallyConfirmed);
+  const currentAttempts = attempts.filter((a) =>
+    isBreakoutCurrentlyApplicable(a, tipIndex, input.policy),
+  );
+  // Prefer progressed current attempts (confirm/fail/follow) so a tip-as-break
+  // against an inflated prior does not eclipse a still-applicable confirmed occurrence.
+  const progressed = currentAttempts.filter(
+    (a) => a.historicallyConfirmed || a.failed || a.follow > 0,
+  );
+  const selected =
+    progressed.length > 0
+      ? progressed[progressed.length - 1]!
+      : currentAttempts.length > 0
+        ? currentAttempts[currentAttempts.length - 1]!
+        : null;
+
+  if (!selected) {
+    // Expired historical confirmation is retained without remaining current CONFIRMED.
+    const last = attempts[attempts.length - 1]!;
+    const occurrenceIdentity = createHash("sha256")
+      .update(
+        JSON.stringify({
+          providerSymbol: input.providerSymbol ?? null,
+          timeframe,
+          boundary: last.boundary,
+          direction: last.direction,
+          breakCandleOpenTimeSec: last.breakCandle.time,
+          atrAnchor: last.atrAnchor,
+          buffer: last.buffer,
+          priorEndTime: last.priorEndTime,
+          // Occurrence identity binds break observation revision + prior deps only.
+          // Confirmation is state evolution of the same occurrence.
+          sourceRevision: last.breakCandle.sourceRevision ?? null,
+        }),
+        "utf8",
+      )
+      .digest("hex");
+    return {
+      ...empty,
+      historicallyConfirmed: anyHistoricalConfirm,
+      occurrenceIdentity: anyHistoricalConfirm ? occurrenceIdentity : null,
+      confirmationUsableTime: null,
+    };
+  }
+
   const disp =
     selected.atrAnchor > 0
       ? (selected.direction === "UP"
@@ -350,17 +468,21 @@ export function classifyBreakout(input: {
     .update(
       JSON.stringify({
         providerSymbol: input.providerSymbol ?? null,
-        timeframe: input.timeframe ?? null,
+        timeframe,
         boundary: selected.boundary,
         direction: selected.direction,
         breakCandleOpenTimeSec: selected.breakCandle.time,
         atrAnchor: selected.atrAnchor,
         buffer: selected.buffer,
         priorEndTime: selected.priorEndTime,
+        sourceRevision: selected.breakCandle.sourceRevision ?? null,
       }),
       "utf8",
     )
     .digest("hex");
+
+  const confirmedNow =
+    selected.historicallyConfirmed && selected.confirmationUsableTime != null;
 
   const base = {
     direction: selected.direction,
@@ -372,15 +494,19 @@ export function classifyBreakout(input: {
     buffer: selected.buffer,
     occurrenceIdentity,
     confirmationUsableTime: selected.confirmationUsableTime,
-    historicallyConfirmed: selected.historicallyConfirmed,
+    historicallyConfirmed: selected.historicallyConfirmed || anyHistoricalConfirm,
     insufficientPrior: false,
   };
 
   if (selected.failed) {
     return { ...base, state: "FAILED" };
   }
-  if (selected.historicallyConfirmed) {
+  if (confirmedNow) {
     return { ...base, state: "CONFIRMED" };
+  }
+  if (selected.historicallyConfirmed && selected.confirmationUsableTime == null) {
+    // Price follow-through without usable-time authority → not confirmed current.
+    return { ...base, state: "POTENTIAL" };
   }
   if (selected.follow > 0 || selected.breakCandle) {
     return { ...base, state: "POTENTIAL" };

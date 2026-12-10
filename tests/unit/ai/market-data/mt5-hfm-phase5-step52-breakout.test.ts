@@ -202,7 +202,8 @@ describe("Phase 5 Step 5.2 — causal breakout", () => {
     expect(pot.state).toBe("POTENTIAL");
     expect(conf.state).toBe("CONFIRMED");
     expect(conf.historicallyConfirmed).toBe(true);
-    expect(conf.confirmationUsableTime).toBe(T0 + 31 * STEP);
+    // Usable time is max(authoritative close, availability), not open time.
+    expect(conf.confirmationUsableTime).toBe(T0 + 31 * STEP + STEP);
     expect(pot.occurrenceIdentity).toBe(conf.occurrenceIdentity);
   });
 
@@ -218,7 +219,7 @@ describe("Phase 5 Step 5.2 — causal breakout", () => {
     ];
     const bo = classifyPair(series);
     expect(bo.state).toBe("CONFIRMED");
-    expect(bo.confirmationUsableTime).toBe(T0 + 32 * STEP);
+    expect(bo.confirmationUsableTime).toBe(T0 + 32 * STEP + STEP);
   });
 
   it("confirmed then failed retains historicallyConfirmed with FAILED state", () => {
@@ -231,7 +232,7 @@ describe("Phase 5 Step 5.2 — causal breakout", () => {
     const bo = classifyPair(series);
     expect(bo.state).toBe("FAILED");
     expect(bo.historicallyConfirmed).toBe(true);
-    expect(bo.confirmationUsableTime).toBe(T0 + 31 * STEP);
+    expect(bo.confirmationUsableTime).toBe(T0 + 31 * STEP + STEP);
   });
 
   it("first failed attempt then later valid attempt becomes current", () => {
@@ -282,11 +283,14 @@ describe("Phase 5 Step 5.2 — causal breakout", () => {
     expect(bo.confirmationUsableTime).toBeNull();
   });
 
-  it("fixed-start prefix replay keeps occurrence identity when tip grows", () => {
+  it("fixed-start prefix replay keeps occurrence identity when tip grows within fail window", () => {
+    // Base tip already at breakIndex+3 (failBars edge). Grow tip with larger failBars
+    // so prior dependencies stay intact and current applicability is preserved.
+    const p = policy({ breakoutFailBars: 8 });
     const base = breakoutUp();
-    const extended = breakoutUp({ tipExtra: 5 });
-    const a = classifyPair(base);
-    const b = classifyPair(extended);
+    const extended = breakoutUp({ tipExtra: 3 });
+    const a = classifyPair(base, p);
+    const b = classifyPair(extended, p);
     expect(a.state).not.toBe("NONE");
     expect(b.state).not.toBe("NONE");
     expect(a.breakCandleOpenTimeSec).toBe(b.breakCandleOpenTimeSec);
@@ -295,18 +299,36 @@ describe("Phase 5 Step 5.2 — causal breakout", () => {
     expect(a.occurrenceIdentity).toBe(b.occurrenceIdentity);
   });
 
-  it("sliding-window replay may change identity when prior dependencies are dropped", () => {
-    const full = breakoutUp({ tipExtra: 8 });
-    const slid = full.slice(8); // drop early prior bars
+  it("sliding-window that preserves lookback dependencies keeps occurrence identity", () => {
+    // Bars outside the 20-bar lookback do not bind occurrence identity; dropping them
+    // must preserve identity. (Removing lookback bars themselves yields insufficientPrior.)
+    const full = [
+      ...calmRange(40),
+      candle(40, 103.5, 100.2, 103.2),
+      candle(41, 103.8, 102.8, 103.5),
+    ];
+    const slid = full.slice(10); // drops bars outside lookback of break@40
     const a = classifyPair(full);
     const b = classifyPair(slid);
     expect(a.state).not.toBe("NONE");
-    // Sliding can change or drop the attempt; either identity change or NONE is acceptable.
-    if (b.state === "NONE") {
-      expect(b.occurrenceIdentity).toBeNull();
-    } else {
-      expect(b.occurrenceIdentity === a.occurrenceIdentity || b.occurrenceIdentity !== a.occurrenceIdentity).toBe(true);
-    }
+    expect(b.state).not.toBe("NONE");
+    expect(a.boundary).toBe(b.boundary);
+    expect(a.breakCandleOpenTimeSec).toBe(b.breakCandleOpenTimeSec);
+    expect(b.occurrenceIdentity).toBe(a.occurrenceIdentity);
+  });
+
+  it("sliding-window that removes lookback-required bars drops the attempt", () => {
+    const full = [
+      ...calmRange(30),
+      candle(30, 103.5, 100.2, 103.2),
+      candle(31, 103.8, 102.8, 103.5),
+    ];
+    const slid = full.slice(15); // leaves < lookbackBars before break
+    const a = classifyPair(full);
+    const b = classifyPair(slid);
+    expect(a.state).not.toBe("NONE");
+    expect(b.state).toBe("NONE");
+    expect(b.insufficientPrior || b.occurrenceIdentity == null).toBe(true);
   });
 
   it("marks insufficientPrior / UNAVAILABLE when prior window is shorter than lookbackBars", () => {

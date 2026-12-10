@@ -36,9 +36,11 @@ export function computeRegimeAuthorityBindDigest(
   candles: readonly MifCanonicalCandle[],
 ): string {
   const payload = {
-    kind: "mif-regime-authority-bind-v1",
+    kind: "mif-regime-authority-bind-v2",
     candles: candles.map((c) => ({
       openTimeUtc: (c as { openTimeUtc?: number | null }).openTimeUtc ?? null,
+      // Bind ISO availability when accepted by parseRevisionAvailableAtSec.
+      availableAt: c.availableAt ?? null,
       availableAtUtcSec: c.availableAtUtcSec ?? null,
       availabilityStatus: c.availabilityStatus ?? null,
       timestampNormalizationStatus:
@@ -86,6 +88,8 @@ export function computeMarketRegimeInputIdentity(input: {
   graphIdentity: string | null;
   structureParamsDigest: string | null;
   previousStructure: string | null;
+  previousDirection?: string | null;
+  consumedSeriesIdentity?: string | null;
 }): string {
   const payload = {
     contractId: input.contractId,
@@ -122,6 +126,8 @@ export function computeMarketRegimeInputIdentity(input: {
     graphIdentity: input.graphIdentity,
     structureParamsDigest: input.structureParamsDigest,
     previousStructure: input.previousStructure,
+    previousDirection: input.previousDirection ?? null,
+    consumedSeriesIdentity: input.consumedSeriesIdentity ?? null,
     candles: input.candles.map(candleSlice),
   };
   return createHash("sha256").update(stableSerialize(payload), "utf8").digest("hex");
