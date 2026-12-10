@@ -7,6 +7,7 @@ import { assessMifDataIntegrity } from "../../mif/quality/assess-data-integrity.
 import { assessMifMarketStructure } from "../../mif/analysis/market-structure/assess-market-structure.js";
 import { assessMifSupportResistance } from "../../mif/analysis/support-resistance/assess-support-resistance.js";
 import { assessMifLiquidityReference } from "../../mif/analysis/liquidity-reference/assess-liquidity-reference.js";
+import { assessMifMarketRegime } from "../../mif/analysis/regime/assess-market-regime.js";
 import {
   buildTypedStructuralEvidence,
   type MifTypedStructuralEvidence,
@@ -19,6 +20,10 @@ import {
   buildTypedLiquidityEvidence,
   type MifTypedLiquidityEvidence,
 } from "../../mif/analysis/liquidity-reference/typed-liquidity-evidence.js";
+import {
+  buildTypedRegimeEvidence,
+  type MifTypedRegimeEvidence,
+} from "../../mif/analysis/regime/typed-regime-evidence.js";
 import { buildMifSeriesFromChartsSnapshot } from "../../mif/orchestration/series-from-snapshot.js";
 
 const STRUCTURE_TF_PREFERENCE = ["H1", "H4", "M30", "M15", "M5"] as const;
@@ -31,6 +36,7 @@ export function buildTypedStructuralEvidenceFromChartsSnapshot(input: {
   typed: MifTypedStructuralEvidence | null;
   typedSr: MifTypedSrEvidence | null;
   typedLiquidity: MifTypedLiquidityEvidence | null;
+  typedRegime: MifTypedRegimeEvidence | null;
   timeframe: string | null;
   limitations: string[];
 } {
@@ -44,6 +50,7 @@ export function buildTypedStructuralEvidenceFromChartsSnapshot(input: {
       typed: null,
       typedSr: null,
       typedLiquidity: null,
+      typedRegime: null,
       timeframe: null,
       limitations: ["STRUCTURAL_SERIES_ABSENT"],
     };
@@ -64,6 +71,7 @@ export function buildTypedStructuralEvidenceFromChartsSnapshot(input: {
       typed: null,
       typedSr: null,
       typedLiquidity: null,
+      typedRegime: null,
       timeframe: null,
       limitations: [...limitations, "STRUCTURAL_SERIES_INSUFFICIENT"],
     };
@@ -76,6 +84,7 @@ export function buildTypedStructuralEvidenceFromChartsSnapshot(input: {
       typed: null,
       typedSr: null,
       typedLiquidity: null,
+      typedRegime: null,
       timeframe: preferred,
       limitations: [...limitations, "STRUCTURAL_SERIES_INSUFFICIENT"],
     };
@@ -148,8 +157,40 @@ export function buildTypedStructuralEvidenceFromChartsSnapshot(input: {
     typedLiquidity = null;
   }
 
+  let typedRegime: MifTypedRegimeEvidence | null = null;
+  try {
+    const regime = assessMifMarketRegime({
+      candles: [...candles],
+      providerSymbol: String(input.snapshot.symbol || "").toUpperCase(),
+      timeframe: preferred,
+      quality,
+      marketStructure: ms,
+      requireCanonicalGraph: true,
+      requireAsOfApplicability: true,
+      assessmentTimestamp,
+    });
+    typedRegime = buildTypedRegimeEvidence(regime);
+    if (!typedRegime) {
+      limitations.push("REGIME_TYPED_EVIDENCE_ABSENT");
+    } else if (typedRegime.structure === "UNKNOWN") {
+      limitations.push("REGIME_STRUCTURE_UNKNOWN");
+    }
+    if (typedRegime) {
+      limitations.push(...typedRegime.limitations.filter((l) =>
+        l !== "analyticalRegimeInformationOnly"
+        && l !== "doesNotApproveAiReasoning"
+      ));
+    }
+  } catch {
+    limitations.push("REGIME_TYPED_EVIDENCE_BUILD_FAILED");
+    typedRegime = null;
+  }
+
   if (!typedLiquidity) {
     limitations.push("TYPED_LIQUIDITY_ABSENT");
+  }
+  if (!typedRegime) {
+    limitations.push("TYPED_REGIME_ABSENT");
   }
 
   return {
@@ -159,6 +200,7 @@ export function buildTypedStructuralEvidenceFromChartsSnapshot(input: {
     },
     typedSr,
     typedLiquidity,
+    typedRegime,
     timeframe: preferred,
     limitations: [...new Set(limitations)],
   };

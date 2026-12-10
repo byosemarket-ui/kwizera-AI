@@ -194,6 +194,7 @@ export async function runHfmAiReasoning(input: {
     let typedStructuralEvidence: Record<string, unknown> | null = null;
     let typedSrEvidence: Record<string, unknown> | null = null;
     let typedLiquidityEvidence: Record<string, unknown> | null = null;
+    let typedRegimeEvidence: Record<string, unknown> | null = null;
     try {
       const snap = evidence.context.snapshot;
       if (snap) {
@@ -211,11 +212,15 @@ export async function runHfmAiReasoning(input: {
         if (built.typedLiquidity) {
           typedLiquidityEvidence = built.typedLiquidity as unknown as Record<string, unknown>;
         }
+        if (built.typedRegime) {
+          typedRegimeEvidence = built.typedRegime as unknown as Record<string, unknown>;
+        }
       }
     } catch {
       typedStructuralEvidence = null;
       typedSrEvidence = null;
       typedLiquidityEvidence = null;
+      typedRegimeEvidence = null;
     }
 
     const unified = buildHfmUnifiedAiAnalysisInput({
@@ -228,6 +233,7 @@ export async function runHfmAiReasoning(input: {
       typedStructuralEvidence,
       typedSrEvidence,
       typedLiquidityEvidence,
+      typedRegimeEvidence,
     });
 
     const lineageBase: HfmReasoningLineage = {

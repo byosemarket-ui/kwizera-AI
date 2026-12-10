@@ -49,6 +49,7 @@ export type MifProductionFailureCode =
   | "HFM_TIMEOUT"
   | "MISSING_CANDLES"
   | "STALE_CANDLES"
+  | "UNKNOWN_FRESHNESS"
   | "INVALID_OHLC"
   | "INSTRUMENT_MISMATCH"
   | "TIMEFRAME_MISMATCH"
@@ -117,6 +118,9 @@ export interface MifProductionTfAssessmentSnapshot {
   regimeStatus: string | null;
   regimeDirection: string | null;
   regimeStructure: string | null;
+  regimeVolatility?: string | null;
+  regimeBreakoutState?: string | null;
+  regimeLimitations?: readonly string[] | null;
   fibonacciStatus: string | null;
   chartPatternsStatus: string | null;
   harmonicStatus: string | null;
