@@ -1,7 +1,7 @@
 /**
- * Phase 5C Step 2 — market regime diagnostics.
+ * Phase 5 Step 5.2 — market regime diagnostics.
  */
-import type { MifMarketRegimeDiagnostics } from "./types.js";
+import type { MifMarketRegimeDiagnostics, MifRegimeStructureMode } from "./types.js";
 
 export function buildMarketRegimeDiagnostics(input: {
   reason: string;
@@ -10,6 +10,11 @@ export function buildMarketRegimeDiagnostics(input: {
   atrMethodId: string;
   atrValue: number | null;
   atrPeriod: number;
+  structureMode?: MifRegimeStructureMode;
+  graphIdentity?: string | null;
+  consumedSeriesIdentity?: string | null;
+  consumerAsOfSec?: number | null;
+  coverageLimitations?: readonly string[];
 }): MifMarketRegimeDiagnostics {
   return {
     overallStatusReason: input.reason,
@@ -18,5 +23,10 @@ export function buildMarketRegimeDiagnostics(input: {
     atrMethodId: input.atrMethodId,
     atrValue: input.atrValue,
     atrPeriod: input.atrPeriod,
+    structureMode: input.structureMode ?? "NONE",
+    graphIdentity: input.graphIdentity ?? null,
+    consumedSeriesIdentity: input.consumedSeriesIdentity ?? null,
+    consumerAsOfSec: input.consumerAsOfSec ?? null,
+    coverageLimitations: input.coverageLimitations ?? [],
   };
 }
