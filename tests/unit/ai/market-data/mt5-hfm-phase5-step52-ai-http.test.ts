@@ -53,15 +53,18 @@ function upSeries(n = 55): MifCanonicalCandle[] {
   const out: MifCanonicalCandle[] = [];
   for (let i = 0; i < n; i++) {
     const t = T0 + i * STEP;
-    const c = 100 + i * 0.6;
+    // Swing-bearing ramp (same geometry as integration fixtures) for graph-backed A4.
+    const base = 100 + i * 0.8;
+    const bump = i % 5 === 2 ? 2.5 : i % 5 === 4 ? -1.2 : 0;
+    const c = base + bump;
     out.push(
       baseCanonicalCandle({
         providerSymbol: "XAUUSD",
         timeframe: "H1",
         openTimeSec: t,
         open: c - 0.2,
-        high: c + 1,
-        low: c - 1,
+        high: c + 1.2,
+        low: c - 1.2,
         close: c,
         tickVolume: 1,
         realVolume: null,
