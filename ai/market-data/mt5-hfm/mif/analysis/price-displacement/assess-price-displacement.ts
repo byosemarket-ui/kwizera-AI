@@ -15,6 +15,7 @@ import {
   parseConsumerAsOfSec,
   type NumericalAdmissionMode,
 } from "../numerical-admission.js";
+import { computeObservationRevisionKey } from "../observation-identity.js";
 import {
   evaluateMifAnalyticalQualityGate,
   type MifQualityGateSource,
@@ -75,10 +76,12 @@ function resolveBoundary(
       : pref.refType === "SWING_LOW"
         ? "SUPPORT"
         : null;
+  // A1 contract: SWING_HIGH → BUY_SIDE (resistance), SWING_LOW → SELL_SIDE (support).
+  // Do not invert A1 refSide into opposing S/R labels (P06-F017).
   const fromSide =
-    pref.refSide === "SELL_SIDE"
+    pref.refSide === "BUY_SIDE"
       ? "RESISTANCE"
-      : pref.refSide === "BUY_SIDE"
+      : pref.refSide === "SELL_SIDE"
         ? "SUPPORT"
         : null;
   if (fromType && fromSide && fromType !== fromSide) {
@@ -89,11 +92,27 @@ function resolveBoundary(
 
   // Usable time: prefer swing evidenceUsableTime when published on matching swing.
   let usableTimeSec: number | null = null;
+  let referenceRevision: string | null = null;
   const swings = ms.swings ?? [];
   for (const s of swings) {
-    if (s.swingId === pref.refId && typeof s.evidenceUsableTime === "number") {
-      usableTimeSec = s.evidenceUsableTime;
+    if (s.swingId === pref.refId) {
+      if (typeof s.evidenceUsableTime === "number") usableTimeSec = s.evidenceUsableTime;
+      if (typeof s.sourceRevision === "string" && s.sourceRevision) {
+        referenceRevision = s.sourceRevision;
+      }
       break;
+    }
+  }
+  if (usableTimeSec == null) {
+    const graphSwings = ms.canonicalSwingGraph?.swings ?? [];
+    for (const s of graphSwings) {
+      if (s.swingId === pref.refId && typeof s.evidenceUsableTime === "number") {
+        usableTimeSec = s.evidenceUsableTime;
+        if (typeof s.sourceRevision === "string" && s.sourceRevision) {
+          referenceRevision = s.sourceRevision;
+        }
+        break;
+      }
     }
   }
 
@@ -108,6 +127,7 @@ function resolveBoundary(
     providerSymbol: ms.providerSymbol ?? providerSymbol,
     timeframe: ms.timeframe ?? timeframe,
     structureStatus: ms.status ?? null,
+    referenceRevision,
   };
 }
 
@@ -119,13 +139,15 @@ export function assessMifPriceDisplacement(
 ): MifPriceDisplacementAssessment {
   const providerSymbol = String(input.providerSymbol || "").trim().toUpperCase();
   const timeframe = String(input.timeframe || "").trim().toUpperCase();
-  const assessmentTimestamp = input.assessmentTimestamp ?? new Date().toISOString();
-  const policy = resolvePriceDisplacementPolicy(input.policy);
-  const instrument = input.instrument ?? null;
-  const consumerAsOfSec = parseConsumerAsOfSec(assessmentTimestamp);
   const admissionMode: NumericalAdmissionMode =
     input.admissionMode
     ?? (input.requireAsOfApplicability ? "strict" : "compatibility");
+  const assessmentTimestamp =
+    input.assessmentTimestamp
+    ?? (admissionMode === "strict" ? "" : new Date().toISOString());
+  const policy = resolvePriceDisplacementPolicy(input.policy);
+  const instrument = input.instrument ?? null;
+  const consumerAsOfSec = parseConsumerAsOfSec(assessmentTimestamp || null);
 
   const gate = evaluateMifAnalyticalQualityGate({
     quality: input.quality as MifQualityGateSource | null,
@@ -153,7 +175,41 @@ export function assessMifPriceDisplacement(
     reason: string,
     extras?: Partial<MifPriceDisplacementAssessment>,
   ): MifPriceDisplacementAssessment => {
-    const id = idHash({ providerSymbol, timeframe, status, kind, reason });
+    const tipCandle = input.candles?.[input.candles.length - 1];
+    const id = idHash({
+      providerSymbol,
+      timeframe,
+      status,
+      kind,
+      reason,
+      rawCount: (input.candles ?? []).length,
+      tipOpen: tipCandle?.openTimeSec ?? null,
+      tipRev: tipCandle
+        ? computeObservationRevisionKey({
+          time: tipCandle.openTimeSec,
+          open: tipCandle.open,
+          high: tipCandle.high,
+          low: tipCandle.low,
+          close: tipCandle.close,
+          candleState: tipCandle.candleState,
+          availableAtUtcSec:
+            (tipCandle as { availableAtUtcSec?: number | null }).availableAtUtcSec ?? null,
+          availableAt: tipCandle.availableAt ?? null,
+          openTimeUtc: (tipCandle as { openTimeUtc?: number | null }).openTimeUtc ?? null,
+          brokerUtcOffsetSec:
+            (tipCandle as { brokerUtcOffsetSec?: number | null }).brokerUtcOffsetSec ?? null,
+          timestampNormalizationStatus:
+            (tipCandle as { timestampNormalizationStatus?: string | null })
+              .timestampNormalizationStatus ?? null,
+          timebase: tipCandle.timebase ?? null,
+        })
+        : null,
+      qualityId: gate.qualityInputIdentity,
+      admissionMode,
+      consumerAsOfSec,
+      policyContent: calcParams,
+      consumedSeriesContentIdentity: extras?.consumedSeriesContentIdentity ?? null,
+    });
     return {
       contractId: MIF_PRICE_DISPLACEMENT_CONTRACT_ID,
       contractVersion: MIF_PRICE_DISPLACEMENT_CONTRACT_VERSION,
@@ -168,7 +224,7 @@ export function assessMifPriceDisplacement(
       policyVersion: policy.policyVersion || MIF_PRICE_DISPLACEMENT_POLICY_VERSION,
       engineId: MIF_PRICE_DISPLACEMENT_ENGINE_ID,
       engineVersion: MIF_PRICE_DISPLACEMENT_ENGINE_VERSION,
-      assessmentTimestamp,
+      assessmentTimestamp: assessmentTimestamp || "STRICT_CUTOFF_REQUIRED",
       status,
       displacementKind: kind,
       confirmed: false,
@@ -193,6 +249,13 @@ export function assessMifPriceDisplacement(
 
   if (!providerSymbol || !timeframe) {
     return empty("BLOCKED", "INVALID", "identity required");
+  }
+  if (admissionMode === "strict" && !input.assessmentTimestamp) {
+    return empty(
+      "INSUFFICIENT_DATA",
+      "INSUFFICIENT_DATA",
+      "strict admission requires explicit assessmentTimestamp cutoff",
+    );
   }
   if (!gate.present || gate.qualityStatus === "BLOCKED" || gate.qualityStatus === "MISSING") {
     return empty("BLOCKED", "BLOCKED_BY_QUALITY", `quality ${gate.qualityStatus}`);
@@ -285,7 +348,11 @@ export function assessMifPriceDisplacement(
     );
   }
 
-  const confirmedEligible = gate.allowsConfirmedAnchors === true;
+  // P06-F013/F009 — confirmed eligibility requires quality allow-list AND strict admission.
+  const confirmedEligible =
+    gate.allowsConfirmedAnchors === true
+    && admission.strictConfirmedEligible === true
+    && admissionMode === "strict";
 
   // FORMING tip: never confirmed — provisional observation only.
   if (tipIsForming) {
@@ -363,11 +430,26 @@ export function assessMifPriceDisplacement(
         ? "DEGRADED"
         : "VALID";
 
+  const tipRev = computeObservationRevisionKey({
+    time: tip.openTimeSec,
+    open: tip.open,
+    high: tip.high,
+    low: tip.low,
+    close: tip.close,
+    candleState: tip.candleState,
+    availableAtUtcSec: (tip as { availableAtUtcSec?: number | null }).availableAtUtcSec ?? null,
+    availableAt: tip.availableAt ?? null,
+    openTimeUtc: (tip as { openTimeUtc?: number | null }).openTimeUtc ?? null,
+    brokerUtcOffsetSec: (tip as { brokerUtcOffsetSec?: number | null }).brokerUtcOffsetSec ?? null,
+    timestampNormalizationStatus:
+      (tip as { timestampNormalizationStatus?: string | null }).timestampNormalizationStatus ?? null,
+    timebase: tip.timebase ?? null,
+  });
   const id = idHash({
     providerSymbol,
     timeframe,
     tip: tip.openTimeSec,
-    tipRevision: (tip as { sourceRevision?: string | null }).sourceRevision ?? null,
+    tipRevisionKey: tipRev,
     tipAvail: (tip as { availableAtUtcSec?: number | null }).availableAtUtcSec ?? null,
     atr: metrics.atr,
     priorAtr: metrics.priorAtr ?? null,
@@ -378,10 +460,15 @@ export function assessMifPriceDisplacement(
     structuralDisplacement,
     boundaryPrice: boundary?.price ?? null,
     refId: boundary?.refId ?? null,
+    referenceRevision: boundary?.referenceRevision ?? null,
+    usableTimeSec: boundary?.usableTimeSec ?? null,
     structureAssessmentId: boundary?.structureAssessmentId ?? null,
     graphIdentity: boundary?.graphIdentity ?? null,
     policyId: policy.policyId,
     policyVersion: policy.policyVersion,
+    policyContent: calcParams,
+    admissionMode,
+    admissionLineageIdentity: admission.admissionLineageIdentity,
     consumedSeriesContentIdentity: admission.consumedSeriesContentIdentity,
     consumerAsOfSec,
     confirmedEligible,

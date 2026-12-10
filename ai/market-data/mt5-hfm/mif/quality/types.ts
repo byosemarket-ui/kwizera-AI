@@ -122,6 +122,14 @@ export interface MifStep1DataIntegrityAssessment extends MifSafetyFlags {
   inputIdentity: string;
   /** Supplemental availability/timebase bind for A4 regime attach (optional additive). */
   regimeAuthorityBindDigest?: string;
+  /** Exact coverage requirement used for inputIdentity (P06-F014 rebind). */
+  coverageRequirementForIdentity?: {
+    consumerId: string;
+    minValidCandles: number;
+  } | null;
+  /** Exact session authority id used for inputIdentity (P06-F014 rebind). */
+  authorityIdForIdentity?: string | null;
+  authorityVersionForIdentity?: string | null;
   scope: "step1-data-integrity";
   providerId: MifProviderId;
   providerSymbol: string;

@@ -4,9 +4,12 @@
  * (mif-price-displacement) confirmed directional displacement with coherent direction.
  * Volatility-only / generic candle-only / regime proxy never create strict candidates.
  */
+import { MIF_MOMENTUM_ENGINE_ID } from "../../analysis/momentum/contracts.js";
+import { MIF_PRICE_DISPLACEMENT_ENGINE_ID } from "../../analysis/price-displacement/contracts.js";
 import { MIF_OPPORTUNITY_DETECTION_POLICY_VERSION } from "../contracts.js";
 import { buildOpportunityCandidate } from "../build-candidate.js";
 import type {
+  MifDetectionEvidenceRef,
   MifOpportunityDetectionContext,
   MifOpportunityDetector,
   MifOpportunityDirection,
@@ -74,30 +77,63 @@ function mapPhase(raw: string | null): ExpansionPhase {
   return "INSUFFICIENT_EVIDENCE";
 }
 
-function parseDisplacement(notes: string | undefined): {
+function measValue(
+  ev: MifDetectionEvidenceRef | null | undefined,
+  id: string,
+): string | number | boolean | null {
+  const m = ev?.measurements?.find((x) => x.id === id || x.name === id);
+  if (!m) return null;
+  const v = m.value;
+  if (v == null) return null;
+  if (typeof v === "number" || typeof v === "boolean" || typeof v === "string") return v;
+  return null;
+}
+
+function parseFiniteNumber(raw: unknown): number | null {
+  if (typeof raw === "number" && Number.isFinite(raw)) return raw;
+  if (typeof raw === "string" && raw.trim() && raw !== "null" && raw !== "NONE") {
+    const n = Number(raw);
+    return Number.isFinite(n) ? n : null;
+  }
+  return null;
+}
+
+function parseDisplacement(ev: MifDetectionEvidenceRef): {
   direction: string | null;
   phase: ExpansionPhase;
   atrExpand: boolean | null;
   expand: boolean | null;
-  magnitude: string | null;
+  magnitude: number | null;
+  magnitudeUnit: string | null;
   closeState: string | null;
   candleOnly: boolean;
   dedicatedA6: boolean;
   dedicatedNonStructural: boolean;
   confirmed: boolean | null;
+  confirmedEligible: boolean | null;
+  kind: string | null;
+  tipOpenTimeSec: number | null;
+  observationRevision: string | null;
   regimeProxy: boolean;
   invalid: boolean;
+  producerOk: boolean;
 } {
+  const notes = ev.notes;
   const direction =
-    noteValue(notes, "direction")
+    (measValue(ev, "direction") as string | null)
+    ?? noteValue(notes, "direction")
     ?? noteValue(notes, "impulseDirection")
     ?? noteValue(notes, "side");
   const phaseRaw =
-    noteValue(notes, "phase")
+    (measValue(ev, "phase") as string | null)
+    ?? noteValue(notes, "phase")
     ?? noteValue(notes, "expansionPhase")
-    ?? noteValue(notes, "momentumPhase")
     ?? noteValue(notes, "state");
   const phase = mapPhase(phaseRaw);
+  const kind =
+    (measValue(ev, "displacementKind") as string | null)
+    ?? noteValue(notes, "kind")
+    ?? null;
 
   const atrRaw = noteValue(notes, "atrExpand") ?? noteValue(notes, "atrNormExpand");
   const atrExpand =
@@ -116,30 +152,72 @@ function parseDisplacement(notes: string | undefined): {
         : null;
 
   const magnitude =
-    noteValue(notes, "magnitude")
-    ?? noteValue(notes, "strength")
-    ?? noteValue(notes, "atrNorm");
+    parseFiniteNumber(measValue(ev, "bodyAtr"))
+    ?? parseFiniteNumber(noteValue(notes, "magnitude"))
+    ?? parseFiniteNumber(noteValue(notes, "bodyAtr"));
+  const magnitudeUnit =
+    (measValue(ev, "magnitudeUnit") as string | null)
+    ?? noteValue(notes, "magnitudeUnit")
+    ?? (measValue(ev, "bodyAtr") != null ? "body_atr" : null);
 
-  const closeState = noteValue(notes, "closeState");
+  const closeState =
+    (measValue(ev, "candleState") as string | null)
+    ?? noteValue(notes, "closeState")
+    ?? ev.candleState;
   const candleOnly =
     noteValue(notes, "candleOnly") === "TRUE"
     || noteValue(notes, "largeCandleOnly") === "TRUE";
+  // Strict dedicated A6 — positive producer identity only (no free-form engine note inference).
   const dedicatedA6 =
-    noteValue(notes, "dedicatedA6") === "TRUE"
-    || noteValue(notes, "engine") === "mif-price-displacement"
-    || (notes ?? "").includes("engine=mif-price-displacement");
+    ev.sourceEngine === MIF_PRICE_DISPLACEMENT_ENGINE_ID
+    && noteValue(notes, "dedicatedA6") === "TRUE"
+    && typeof ev.sourceAssessmentId === "string"
+    && ev.sourceAssessmentId.length > 0
+    && typeof ev.sourceInputIdentity === "string"
+    && ev.sourceInputIdentity.length > 0;
   const dedicatedNonStructural = noteValue(notes, "dedicatedNonStructural") === "TRUE";
-  const confirmedRaw = noteValue(notes, "confirmed");
+  const confirmedRaw =
+    measValue(ev, "confirmed") != null
+      ? String(measValue(ev, "confirmed")).toUpperCase()
+      : noteValue(notes, "confirmed");
   const confirmed =
-    confirmedRaw === "TRUE" ? true : confirmedRaw === "FALSE" ? false : null;
+    confirmedRaw === "TRUE" || confirmedRaw === "true"
+      ? true
+      : confirmedRaw === "FALSE" || confirmedRaw === "false"
+        ? false
+        : null;
+  const confirmedEligibleRaw =
+    measValue(ev, "confirmedEligible") != null
+      ? String(measValue(ev, "confirmedEligible")).toUpperCase()
+      : noteValue(notes, "confirmedEligible");
+  const confirmedEligible =
+    confirmedEligibleRaw === "TRUE" || confirmedEligibleRaw === "true"
+      ? true
+      : confirmedEligibleRaw === "FALSE" || confirmedEligibleRaw === "false"
+        ? false
+        : null;
   const regimeProxy =
     (notes ?? "").includes("PARTIAL from regime")
-    || noteValue(notes, "PARTIAL") === "TRUE";
-  const quality = noteValue(notes, "quality") ?? "VALID";
+    || noteValue(notes, "PARTIAL") === "TRUE"
+    || (ev.sourceEngine != null && ev.sourceEngine !== MIF_PRICE_DISPLACEMENT_ENGINE_ID);
+  const quality = noteValue(notes, "quality") ?? ev.qualityStatus ?? "VALID";
   const invalid =
     quality === "INVALID"
     || quality === "MISSING"
     || noteValue(notes, "invalid") === "TRUE";
+  const tipOpenTimeSec =
+    parseFiniteNumber(measValue(ev, "tipOpenTimeSec"))
+    ?? parseFiniteNumber(noteValue(notes, "openTimeSec"));
+  const observationRevision =
+    (measValue(ev, "observationRevisionKey") as string | null)
+    ?? noteValue(notes, "observationRevisionKey")
+    ?? (tipOpenTimeSec != null ? `tipOpen:${tipOpenTimeSec}` : null);
+
+  const producerOk =
+    dedicatedA6
+    && (ev.sourceContractId == null
+      || ev.sourceContractId === "kwizera.mif.price-displacement.v1"
+      || noteValue(notes, "contract")?.includes("kwizera.mif.price-displacement") === true);
 
   return {
     direction,
@@ -147,13 +225,19 @@ function parseDisplacement(notes: string | undefined): {
     atrExpand,
     expand,
     magnitude,
+    magnitudeUnit,
     closeState,
     candleOnly,
     dedicatedA6,
     dedicatedNonStructural,
     confirmed,
+    confirmedEligible,
+    kind,
+    tipOpenTimeSec,
+    observationRevision,
     regimeProxy,
     invalid,
+    producerOk,
   };
 }
 
@@ -184,7 +268,7 @@ function parseVolatility(notes: string | undefined): {
   return { state, expanding, directional, invalid };
 }
 
-function parseDedicatedMomentum(notes: string | undefined): {
+function parseDedicatedMomentum(ev: MifDetectionEvidenceRef): {
   present: boolean;
   direction: string | null;
   phase: ExpansionPhase;
@@ -192,8 +276,12 @@ function parseDedicatedMomentum(notes: string | undefined): {
   confirmedEligible: boolean | null;
   dedicatedA5: boolean;
   conflicting: boolean;
+  tipOpenTimeSec: number | null;
+  observationRevision: string | null;
+  producerOk: boolean;
 } {
-  if (!notes) {
+  const notes = ev.notes;
+  if (!notes && !ev.sourceEngine) {
     return {
       present: false,
       direction: null,
@@ -202,6 +290,9 @@ function parseDedicatedMomentum(notes: string | undefined): {
       confirmedEligible: null,
       dedicatedA5: false,
       conflicting: false,
+      tipOpenTimeSec: null,
+      observationRevision: null,
+      producerOk: false,
     };
   }
   if (noteValue(notes, "fabricated") === "TRUE") {
@@ -213,26 +304,56 @@ function parseDedicatedMomentum(notes: string | undefined): {
       confirmedEligible: false,
       dedicatedA5: false,
       conflicting: false,
+      tipOpenTimeSec: null,
+      observationRevision: null,
+      producerOk: false,
     };
   }
-  const direction = noteValue(notes, "direction");
+  const direction =
+    (measValue(ev, "direction") as string | null) ?? noteValue(notes, "direction");
   const phase = mapPhase(
-    noteValue(notes, "phase")
+    (measValue(ev, "phase") as string | null)
+      ?? noteValue(notes, "phase")
       ?? noteValue(notes, "momentumPhase")
       ?? noteValue(notes, "state"),
   );
-  const confirmedEligibleRaw = noteValue(notes, "confirmedEligible");
+  const confirmedEligibleRaw =
+    measValue(ev, "confirmedEligible") != null
+      ? String(measValue(ev, "confirmedEligible")).toUpperCase()
+      : noteValue(notes, "confirmedEligible");
   const confirmedEligible =
-    confirmedEligibleRaw === "TRUE"
+    confirmedEligibleRaw === "TRUE" || confirmedEligibleRaw === "true"
       ? true
-      : confirmedEligibleRaw === "FALSE"
+      : confirmedEligibleRaw === "FALSE" || confirmedEligibleRaw === "false"
         ? false
         : null;
+  // Strict dedicated A5 — positive producer identity only (no rocMethod free-form inference).
   const dedicatedA5 =
-    noteValue(notes, "dedicatedA5") === "TRUE"
-    || noteValue(notes, "engine") === "mif-momentum"
-    || (notes ?? "").includes("rocMethod=percent_change");
-  const conflicting = noteValue(notes, "conflictingIndicators") === "TRUE";
+    ev.sourceEngine === MIF_MOMENTUM_ENGINE_ID
+    && noteValue(notes, "dedicatedA5") === "TRUE"
+    && typeof ev.sourceAssessmentId === "string"
+    && ev.sourceAssessmentId.length > 0
+    && typeof ev.sourceInputIdentity === "string"
+    && ev.sourceInputIdentity.length > 0;
+  const conflicting =
+    noteValue(notes, "conflictingIndicators") === "TRUE"
+    || measValue(ev, "conflictingIndicators") === true
+    || String(measValue(ev, "conflictingIndicators")).toUpperCase() === "TRUE";
+  const tipOpenTimeSec =
+    parseFiniteNumber(measValue(ev, "tipOpenTimeSec"))
+    ?? parseFiniteNumber(noteValue(notes, "tipOpenTimeSec"));
+  const tipOpenForRev =
+    parseFiniteNumber(measValue(ev, "tipOpenTimeSec"))
+    ?? parseFiniteNumber(noteValue(notes, "tipOpenTimeSec"));
+  const observationRevision =
+    (measValue(ev, "observationRevisionKey") as string | null)
+    ?? noteValue(notes, "observationRevisionKey")
+    ?? (tipOpenForRev != null ? `tipOpen:${tipOpenForRev}` : null);
+  const producerOk =
+    dedicatedA5
+    && (ev.sourceContractId == null
+      || ev.sourceContractId === "kwizera.mif.momentum.v1"
+      || noteValue(notes, "contract")?.includes("kwizera.mif.momentum") === true);
   return {
     present: true,
     direction,
@@ -241,14 +362,27 @@ function parseDedicatedMomentum(notes: string | undefined): {
     confirmedEligible,
     dedicatedA5,
     conflicting,
+    tipOpenTimeSec,
+    observationRevision,
+    producerOk,
   };
 }
 
 function hasDocumentedDisplacement(d: ReturnType<typeof parseDisplacement>): boolean {
-  // Strict: confirmed dedicated directional displacement — not TR expansion alone.
-  if (d.confirmed === true && d.dedicatedA6) return true;
-  if (d.phase === "DISPLACEMENT_CONFIRMED" && d.dedicatedA6) return true;
-  if (d.dedicatedNonStructural && d.confirmed === true) return true;
+  // Strict: confirmed dedicated directional displacement — not TR expansion alone / phase label.
+  if (d.kind === "NO_DISPLACEMENT") return false;
+  if (d.confirmed === true && d.confirmedEligible === true && d.dedicatedA6 && d.producerOk) {
+    return true;
+  }
+  if (
+    d.dedicatedNonStructural
+    && d.confirmed === true
+    && d.confirmedEligible === true
+    && d.dedicatedA6
+    && d.producerOk
+  ) {
+    return true;
+  }
   return false;
 }
 
@@ -359,7 +493,7 @@ function evaluateMomentumExpansion(context: MifOpportunityDetectionContext): {
     };
   }
 
-  const displacement = parseDisplacement(displacementEv!.notes);
+  const displacement = parseDisplacement(displacementEv!);
   if (displacement.invalid) {
     return {
       candidate: null,
@@ -368,7 +502,7 @@ function evaluateMomentumExpansion(context: MifOpportunityDetectionContext): {
     };
   }
   // P06-F004 — regime proxy cannot strictly qualify.
-  if (displacement.regimeProxy || !displacement.dedicatedA6) {
+  if (displacement.regimeProxy || !displacement.dedicatedA6 || !displacement.producerOk) {
     return {
       candidate: null,
       warnings: [...warnings, "dedicated A6 mif-price-displacement required"],
@@ -398,15 +532,34 @@ function evaluateMomentumExpansion(context: MifOpportunityDetectionContext): {
     };
   }
 
-  if (displacement.confirmed === false) {
+  if (displacement.confirmed !== true) {
     return {
       candidate: null,
-      warnings: [...warnings, "A6 confirmed=false"],
+      warnings: [...warnings, "A6 confirmed must be positively true"],
       diagnostics: "unconfirmed displacement cannot qualify Momentum Expansion",
     };
   }
+  if (displacement.confirmedEligible !== true) {
+    return {
+      candidate: null,
+      warnings: [...warnings, "A6 confirmedEligible must be positively true"],
+      diagnostics: "A6 not confirmed-eligible under strict admission/quality",
+    };
+  }
+  if (
+    displacement.kind === "NO_DISPLACEMENT"
+    || displacement.kind === "FORMING"
+    || displacement.kind === "INVALID"
+    || displacement.kind === "INSUFFICIENT_DATA"
+  ) {
+    return {
+      candidate: null,
+      warnings: [...warnings, `A6 kind=${displacement.kind} cannot qualify`],
+      diagnostics: "NO_DISPLACEMENT / ineligible kind cannot qualify Momentum Expansion",
+    };
+  }
 
-  // Direction required.
+  // Direction required — positive UP/DOWN only.
   const bullish =
     displacement.direction === "UP"
     || displacement.direction === "BUY"
@@ -420,6 +573,16 @@ function evaluateMomentumExpansion(context: MifOpportunityDetectionContext): {
       candidate: null,
       warnings,
       diagnostics: `displacement direction=${displacement.direction ?? "MISSING"} not established`,
+    };
+  }
+  if (
+    (bullish && displacement.kind != null && displacement.kind !== "BULLISH_DISPLACEMENT")
+    || (bearish && displacement.kind != null && displacement.kind !== "BEARISH_DISPLACEMENT")
+  ) {
+    return {
+      candidate: null,
+      warnings: [...warnings, "A6 kind/direction incoherent"],
+      diagnostics: `kind=${displacement.kind} incoherent with direction=${displacement.direction}`,
     };
   }
 
@@ -436,19 +599,17 @@ function evaluateMomentumExpansion(context: MifOpportunityDetectionContext): {
     };
   }
 
-  // Magnitude must be finite numeric body/ATR (not categorical NONE/INVALID).
-  const magnitudeNum = displacement.magnitude != null ? Number(displacement.magnitude) : NaN;
+  // Magnitude must be finite positive body/ATR (reject NaN/Infinity/zero/negative/categorical).
   if (
     displacement.magnitude == null
-    || displacement.magnitude === "MISSING"
-    || displacement.magnitude === "INVALID"
-    || displacement.magnitude === "NONE"
-    || (Number.isFinite(magnitudeNum) && !(magnitudeNum > 0))
+    || !Number.isFinite(displacement.magnitude)
+    || !(displacement.magnitude > 0)
+    || displacement.magnitudeUnit !== "body_atr"
   ) {
     return {
       candidate: null,
-      warnings: [...warnings, "displacement magnitude missing, invalid, or non-positive"],
-      diagnostics: "cannot claim expansion without positive numeric body/ATR magnitude",
+      warnings: [...warnings, "displacement magnitude missing, non-finite, or non-positive body_atr"],
+      diagnostics: "cannot claim expansion without positive finite body/ATR magnitude",
     };
   }
 
@@ -505,7 +666,7 @@ function evaluateMomentumExpansion(context: MifOpportunityDetectionContext): {
       diagnostics: "missing dedicated mif-momentum assessment — no strict Momentum Expansion",
     };
   }
-  const mom = parseDedicatedMomentum(momentumEv!.notes);
+  const mom = parseDedicatedMomentum(momentumEv!);
   if (mom.fabricated) {
     return {
       candidate: null,
@@ -513,18 +674,18 @@ function evaluateMomentumExpansion(context: MifOpportunityDetectionContext): {
       diagnostics: "fabricated MOMENTUM evidence rejected",
     };
   }
-  if (!mom.dedicatedA5) {
+  if (!mom.dedicatedA5 || !mom.producerOk) {
     return {
       candidate: null,
       warnings: [...warnings, "dedicated A5 producer identity required"],
       diagnostics: "MOMENTUM evidence lacks dedicated A5 provenance",
     };
   }
-  if (mom.confirmedEligible === false) {
+  if (mom.confirmedEligible !== true) {
     return {
       candidate: null,
-      warnings: [...warnings, "A5 confirmedEligible=false"],
-      diagnostics: "A5 not confirmed-eligible under quality allow-list",
+      warnings: [...warnings, "A5 confirmedEligible must be positively true"],
+      diagnostics: "A5 not confirmed-eligible under quality allow-list / strict admission",
     };
   }
   if (mom.phase !== "MOMENTUM_EXPANDING") {
@@ -541,26 +702,55 @@ function evaluateMomentumExpansion(context: MifOpportunityDetectionContext): {
       diagnostics: "conflicting A5 indicators withhold Momentum Expansion",
     };
   }
-  if (
-    mom.direction
-    && ((bullish && (mom.direction === "DOWN" || mom.direction === "SELL" || mom.direction === "BEARISH"))
-      || (bearish && (mom.direction === "UP" || mom.direction === "BUY" || mom.direction === "BULLISH")))
-  ) {
+  // Positive A5 direction required (missing direction cannot bypass).
+  const momBull =
+    mom.direction === "UP" || mom.direction === "BUY" || mom.direction === "BULLISH";
+  const momBear =
+    mom.direction === "DOWN" || mom.direction === "SELL" || mom.direction === "BEARISH";
+  if (!momBull && !momBear) {
+    return {
+      candidate: null,
+      warnings: [...warnings, "A5 direction missing"],
+      diagnostics: "A5 direction must be explicitly UP or DOWN for strict qualification",
+    };
+  }
+  if ((bullish && momBear) || (bearish && momBull)) {
     return {
       candidate: null,
       warnings: [...warnings, "A5/A6 opposing direction"],
       diagnostics: "opposing dedicated A5 and A6 directions withhold qualification",
     };
   }
-  if (
-    mom.direction
-    && ((bullish && mom.direction !== "UP" && mom.direction !== "BUY" && mom.direction !== "BULLISH")
-      || (bearish && mom.direction !== "DOWN" && mom.direction !== "SELL" && mom.direction !== "BEARISH"))
-  ) {
+  if ((bullish && !momBull) || (bearish && !momBear)) {
     return {
       candidate: null,
       warnings: [...warnings, "A5 direction incoherent with A6"],
       diagnostics: "A5 direction does not support A6 displacement side",
+    };
+  }
+  // Exact observation continuity between A5 and A6.
+  if (
+    mom.tipOpenTimeSec != null
+    && displacement.tipOpenTimeSec != null
+    && mom.tipOpenTimeSec !== displacement.tipOpenTimeSec
+  ) {
+    return {
+      candidate: null,
+      warnings: [...warnings, "A5/A6 observation openTime mismatch"],
+      diagnostics: "A5 and A6 tip observation identities are not continuous",
+    };
+  }
+  if (
+    typeof mom.observationRevision === "string"
+    && mom.observationRevision.length > 0
+    && typeof displacement.observationRevision === "string"
+    && displacement.observationRevision.length > 0
+    && mom.observationRevision !== displacement.observationRevision
+  ) {
+    return {
+      candidate: null,
+      warnings: [...warnings, "A5/A6 observation revision mismatch"],
+      diagnostics: "A5 and A6 observation revisions are not continuous",
     };
   }
 

@@ -88,14 +88,14 @@ describe("Phase 5D Step10 — integration & safety", () => {
           family: "PRICE_DISPLACEMENT",
           sourceEngine: "mif-price-displacement",
           notes:
-            "direction=UP;phase=DISPLACEMENT_CONFIRMED;atrExpand=TRUE;expand=TRUE;magnitude=1.5;closeState=CLOSED;confirmed=TRUE;dedicatedA6=TRUE;dedicatedNonStructural=TRUE;candleOnly=FALSE;engine=mif-price-displacement",
+            "direction=UP;phase=DISPLACEMENT_CONFIRMED;atrExpand=TRUE;expand=TRUE;magnitude=1.5;magnitudeUnit=body_atr;kind=BULLISH_DISPLACEMENT;closeState=CLOSED;confirmed=TRUE;confirmedEligible=TRUE;dedicatedA6=TRUE;openTimeSec=1700144000;observationRevisionKey=tipOpen:1700144000;dedicatedNonStructural=TRUE;candleOnly=FALSE;engine=mif-price-displacement;contract=kwizera.mif.price-displacement.v1@1.1.0",
         }),
         ev({
           evidenceId: "me.momentum",
           family: "MOMENTUM",
           sourceEngine: "mif-momentum",
           notes:
-            "direction=UP;phase=EXPANDING;confirmedEligible=TRUE;dedicatedA5=TRUE;conflictingIndicators=FALSE;rocMethod=percent_change;fabricated=FALSE",
+            "direction=UP;phase=EXPANDING;confirmedEligible=TRUE;dedicatedA5=TRUE;conflictingIndicators=FALSE;fabricated=FALSE;tipOpenTimeSec=1700144000;observationRevisionKey=tipOpen:1700144000;engine=mif-momentum;contract=kwizera.mif.momentum.v1@1.1.0",
         }),
         ev({ evidenceId: "me.vol", family: "VOLATILITY", notes: "volState=HIGH" }),
         ev({

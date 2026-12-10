@@ -261,6 +261,14 @@ export function assessMifDataIntegrity(
     assessmentId: input.assessmentId ?? `step1:${inputIdentity.slice(0, 16)}`,
     inputIdentity,
     regimeAuthorityBindDigest: computeRegimeAuthorityBindDigest(candles),
+    coverageRequirementForIdentity: input.coverageRequirement
+      ? {
+        consumerId: input.coverageRequirement.consumerId,
+        minValidCandles: input.coverageRequirement.minValidCandles,
+      }
+      : null,
+    authorityIdForIdentity: authority?.authorityId ?? null,
+    authorityVersionForIdentity: authority?.authorityVersion ?? null,
     scope: "step1-data-integrity",
     providerId: MIF_PROVIDER_ID,
     providerSymbol: symbol,

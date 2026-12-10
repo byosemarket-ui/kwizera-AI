@@ -66,6 +66,10 @@ export interface StructuralBoundaryInput {
   providerSymbol?: string | null;
   timeframe?: string | null;
   structureStatus?: string | null;
+  /** Exact structural reference revision when published. */
+  referenceRevision?: string | null;
+  /** Tip comparable UTC open for causal gates (prefer over raw broker open). */
+  tipComparableOpenUtcSec?: number | null;
 }
 
 /**
@@ -147,61 +151,77 @@ export function computeDisplacementMetrics(input: {
   let structuralAuthorityOk = false;
 
   const boundary = input.structuralBoundary ?? null;
-  const tipOpen = input.tipOpenTimeSec ?? tip.openTimeSec;
+  const tipOpenUtc =
+    (typeof boundary?.tipComparableOpenUtcSec === "number"
+      && Number.isFinite(boundary.tipComparableOpenUtcSec)
+      ? boundary.tipComparableOpenUtcSec
+      : null)
+    ?? (typeof (tip as { openTimeUtc?: number | null }).openTimeUtc === "number"
+      && Number.isFinite((tip as { openTimeUtc?: number }).openTimeUtc)
+      ? (tip as { openTimeUtc: number }).openTimeUtc
+      : null)
+    ?? (typeof input.tipOpenTimeSec === "number" && Number.isFinite(input.tipOpenTimeSec)
+      ? input.tipOpenTimeSec
+      : tip.openTimeSec);
   if (boundary && atr != null && atr > 0 && Number.isFinite(boundary.price)) {
     structuralBoundaryPrice = boundary.price;
     structuralBoundarySide = boundary.side;
     structuralBoundaryRefId = boundary.refId;
 
+    // Strict structural eligibility — positive proof only (missing metadata withholds).
     const symbolOk =
-      !boundary.providerSymbol
-      || !input.expectedProviderSymbol
-      || boundary.providerSymbol.toUpperCase() === input.expectedProviderSymbol.toUpperCase();
+      !!boundary.providerSymbol
+      && !!input.expectedProviderSymbol
+      && boundary.providerSymbol.toUpperCase() === input.expectedProviderSymbol.toUpperCase();
     const tfOk =
-      !boundary.timeframe
-      || !input.expectedTimeframe
-      || boundary.timeframe.toUpperCase() === input.expectedTimeframe.toUpperCase();
-    const statusBlocked =
-      boundary.structureStatus === "BLOCKED"
-      || boundary.structureStatus === "INSUFFICIENT_DATA";
+      !!boundary.timeframe
+      && !!input.expectedTimeframe
+      && boundary.timeframe.toUpperCase() === input.expectedTimeframe.toUpperCase();
+    const statusConfirmed =
+      boundary.structureStatus === "VALID"
+      || boundary.structureStatus === "WARNING";
     const formedBefore =
-      boundary.formedOpenTimeSec == null
-      || (Number.isFinite(boundary.formedOpenTimeSec)
-        && Number(boundary.formedOpenTimeSec) < tipOpen);
+      typeof boundary.formedOpenTimeSec === "number"
+      && Number.isFinite(boundary.formedOpenTimeSec)
+      && Number(boundary.formedOpenTimeSec) < tipOpenUtc;
+    const usableKnown =
+      typeof boundary.usableTimeSec === "number" && Number.isFinite(boundary.usableTimeSec);
     const usableBefore =
-      boundary.usableTimeSec == null
-      || (Number.isFinite(boundary.usableTimeSec)
-        && Number(boundary.usableTimeSec) <= tipOpen
-        && (input.consumerAsOfSec == null
-          || Number(boundary.usableTimeSec) <= input.consumerAsOfSec));
+      usableKnown
+      && Number(boundary.usableTimeSec) <= tipOpenUtc
+      && (input.consumerAsOfSec == null
+        || Number(boundary.usableTimeSec) <= input.consumerAsOfSec);
     const sideKnown = boundary.side === "SUPPORT" || boundary.side === "RESISTANCE";
+    const graphOk = typeof boundary.graphIdentity === "string" && boundary.graphIdentity.length > 0;
+    const assessmentOk =
+      typeof boundary.structureAssessmentId === "string"
+      && boundary.structureAssessmentId.length > 0;
+    const prior = tipIndex > 0 ? candles[tipIndex - 1] : null;
+    const priorOk = prior != null && typeof prior.close === "number" && Number.isFinite(prior.close);
     structuralAuthorityOk =
       !!boundary.refId
       && sideKnown
       && symbolOk
       && tfOk
-      && !statusBlocked
+      && statusConfirmed
       && formedBefore
-      && usableBefore;
+      && usableBefore
+      && graphOk
+      && assessmentOk
+      && priorOk;
 
-    if (structuralAuthorityOk) {
+    if (structuralAuthorityOk && prior) {
       const buffer = input.structuralBreakBufferAtr * atr;
-      const prior = tipIndex > 0 ? candles[tipIndex - 1] : null;
-      const priorClose = prior?.close;
+      const priorClose = prior.close;
       // New directional crossing: tip close beyond buffer AND prior close was not already beyond.
+      // Equality at boundary+buffer counts as beyond (accepted buffer contract).
       if (boundary.side === "RESISTANCE" && strongBull) {
         const beyond = tip.close >= boundary.price + buffer;
-        const priorAlreadyBeyond =
-          typeof priorClose === "number"
-          && Number.isFinite(priorClose)
-          && priorClose >= boundary.price + buffer;
+        const priorAlreadyBeyond = priorClose >= boundary.price + buffer;
         structuralBreak = beyond && !priorAlreadyBeyond;
       } else if (boundary.side === "SUPPORT" && strongBear) {
         const beyond = tip.close <= boundary.price - buffer;
-        const priorAlreadyBeyond =
-          typeof priorClose === "number"
-          && Number.isFinite(priorClose)
-          && priorClose <= boundary.price - buffer;
+        const priorAlreadyBeyond = priorClose <= boundary.price - buffer;
         structuralBreak = beyond && !priorAlreadyBeyond;
       }
     }

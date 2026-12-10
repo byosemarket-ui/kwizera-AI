@@ -35,26 +35,49 @@ export function qualityAssessmentSeriesMatches(
   if (!quality) return false;
   const authorityBind = computeRegimeAuthorityBindDigest(candles);
   if (quality.kind === "step1-data-integrity") {
+    const a = quality.assessment;
+    const coverageRequirement =
+      a.coverage?.consumerId
+      && typeof a.coverage.requiredMinValidCandles === "number"
+        ? {
+          consumerId: a.coverage.consumerId,
+          minValidCandles: a.coverage.requiredMinValidCandles,
+        }
+        : (a as { coverageRequirementForIdentity?: { consumerId: string; minValidCandles: number } | null })
+          .coverageRequirementForIdentity
+          ?? null;
+    const authorityId =
+      (a as { authorityIdForIdentity?: string | null }).authorityIdForIdentity
+      ?? (() => {
+        for (const f of a.findings ?? []) {
+          const aid = (f.evidence as { authorityId?: string } | undefined)?.authorityId;
+          if (typeof aid === "string" && aid) return aid;
+        }
+        return null;
+      })();
+    const authorityVersion =
+      (a as { authorityVersionForIdentity?: string | null }).authorityVersionForIdentity
+      ?? null;
     const expected = computeStep1InputIdentity({
       candles,
       providerSymbol,
       timeframe,
       engineId: MIF_QUALITY_STEP1_ENGINE_ID,
       engineVersion: MIF_QUALITY_STEP1_ENGINE_VERSION,
-      policyId: quality.assessment.policyId ?? MIF_QUALITY_STEP1_POLICY_ID,
-      policyVersion: quality.assessment.policyVersion ?? MIF_QUALITY_STEP1_POLICY_VERSION,
+      policyId: a.policyId ?? MIF_QUALITY_STEP1_POLICY_ID,
+      policyVersion: a.policyVersion ?? MIF_QUALITY_STEP1_POLICY_VERSION,
       contractId: MIF_QUALITY_CONTRACT_ID,
       contractVersion: MIF_QUALITY_CONTRACT_VERSION,
-      coverageRequirement: null,
-      authorityId: null,
-      authorityVersion: null,
+      coverageRequirement,
+      authorityId,
+      authorityVersion,
     });
-    if (quality.assessment.inputIdentity !== expected) return false;
-    const stored = quality.assessment.regimeAuthorityBindDigest;
-    if (quality.assessment.inputIdentity && stored != null && stored !== authorityBind) {
+    if (a.inputIdentity !== expected) return false;
+    const stored = a.regimeAuthorityBindDigest;
+    if (a.inputIdentity && stored != null && stored !== authorityBind) {
       return false;
     }
-    if (quality.assessment.inputIdentity && quality.assessment.assessmentId && stored == null) {
+    if (a.inputIdentity && a.assessmentId && stored == null) {
       return false;
     }
     return true;
@@ -64,9 +87,34 @@ export function qualityAssessmentSeriesMatches(
       inputIdentity?: string;
       regimeAuthorityBindDigest?: string;
       assessmentId?: string;
+      coverage?: {
+        consumerId?: string | null;
+        requiredMinValidCandles?: number | null;
+      };
+      coverageRequirementForIdentity?: { consumerId: string; minValidCandles: number } | null;
+      authorityIdForIdentity?: string | null;
+      authorityVersionForIdentity?: string | null;
+      findings?: Array<{ evidence?: { authorityId?: string } }>;
     } | null;
   }).dataIntegrity;
   if (di?.inputIdentity) {
+    const coverageRequirement =
+      di.coverage?.consumerId
+      && typeof di.coverage.requiredMinValidCandles === "number"
+        ? {
+          consumerId: di.coverage.consumerId,
+          minValidCandles: di.coverage.requiredMinValidCandles,
+        }
+        : di.coverageRequirementForIdentity ?? null;
+    const authorityId =
+      di.authorityIdForIdentity
+      ?? (() => {
+        for (const f of di.findings ?? []) {
+          const aid = f.evidence?.authorityId;
+          if (typeof aid === "string" && aid) return aid;
+        }
+        return null;
+      })();
     const expected = computeStep1InputIdentity({
       candles,
       providerSymbol,
@@ -77,9 +125,9 @@ export function qualityAssessmentSeriesMatches(
       policyVersion: MIF_QUALITY_STEP1_POLICY_VERSION,
       contractId: MIF_QUALITY_CONTRACT_ID,
       contractVersion: MIF_QUALITY_CONTRACT_VERSION,
-      coverageRequirement: null,
-      authorityId: null,
-      authorityVersion: null,
+      coverageRequirement,
+      authorityId,
+      authorityVersion: di.authorityVersionForIdentity ?? null,
     });
     if (di.inputIdentity !== expected) return false;
     if (di.regimeAuthorityBindDigest != null && di.regimeAuthorityBindDigest !== authorityBind) {

@@ -7,7 +7,9 @@
  * Step 3: multi-timeframe relationships.
  */
 export * from "./adapter/mif-to-structure-candle.js";
+export * from "./numerical-admission.js";
 export * from "./quality/assessment-quality-gate.js";
+export * from "./quality/quality-series-bind.js";
 export * from "./quality/structure-confirmed-anchors.js";
 export * from "./fibonacci/index.js";
 export * from "./patterns/index.js";
