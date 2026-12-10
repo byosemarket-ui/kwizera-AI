@@ -895,12 +895,14 @@ export function assessMifMarketRegime(input: AssessMifMarketRegimeInput): MifMar
       });
       structuralBlocked = true;
     } else {
+      // Validate against the same MIF candle series identity used to build the graph.
+      // StructureCandle fingerprints omit candleState and would false-mismatch (P05-F003).
       const validation = validateCanonicalSwingGraphForConsumer({
         graph,
         providerSymbol,
         timeframe,
         closedCount: adapted.closedCount,
-        candles: adapted.structureCandles,
+        candles: asOfCandles,
         structureParams: params,
         qualityInputIdentity: gate.qualityInputIdentity,
         requireQualityEligible: true,
