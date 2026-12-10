@@ -268,6 +268,8 @@ function assessOneTf(input: {
     timeframe: input.timeframe,
     quality,
     assessmentTimestamp: input.assessmentTimestamp,
+    requireAsOfApplicability: true,
+    admissionMode: "strict",
   });
   const priceDisplacement = assessMifPriceDisplacement({
     candles: [...input.candles],
@@ -276,6 +278,8 @@ function assessOneTf(input: {
     quality,
     marketStructure,
     assessmentTimestamp: input.assessmentTimestamp,
+    requireAsOfApplicability: true,
+    admissionMode: "strict",
   });
   const buyerSellerPressure = assessMifBuyerSellerPressure({
     candles: [...input.candles],

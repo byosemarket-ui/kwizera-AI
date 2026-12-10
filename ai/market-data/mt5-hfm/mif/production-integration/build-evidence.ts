@@ -1117,23 +1117,42 @@ export function buildProductionEvidenceRefs(
               `closeTimeSec=${m?.closeTimeSec ?? "null"}`,
               `assessmentId=${pd.assessmentId}`,
               `inputIdentity=${pd.inputIdentity}`,
+              m?.openTimeSec != null
+                ? `observationRevisionKey=tipOpen:${m.openTimeSec}`
+                : null,
               `engine=mif-price-displacement`,
               `contract=${pd.contractId}@${pd.contractVersion}`,
-            ].join("; ");
+            ].filter(Boolean).join("; ");
             measurements.push(
               meas("symbol", pd.providerSymbol, null, null),
               meas("timeframe", pd.timeframe, null, null),
+              meas("displacementKind", pd.displacementKind, null, null),
+              meas("direction", dir, null, null),
+              meas("phase", phase, null, null),
+              meas("confirmed", pd.confirmed === true, null, null),
+              meas("confirmedEligible", pd.confirmedEligible === true, null, null),
+              meas("magnitudeUnit", "body_atr", null, null),
               meas("atr", m?.atr ?? null, "price", "ATR absolute (SMA-of-TR); not a ratio"),
+              meas("priorAtr", m?.priorAtr ?? null, "price", "causal prior ATR excluding tip TR"),
               meas("atrPeriod", m?.atrPeriod ?? pd.calculationParameters.atrPeriod, "bars", null),
               meas("atrMethod", m?.atrMethodId ?? pd.calculationParameters.atrMethodId, null, null),
               meas("trAtr", m?.trueRangeAtr ?? null, "atr_ratio", "trueRange/ATR — dimensionless"),
               meas("bodyAtr", m?.bodyAtr ?? null, "atr_ratio", "body/ATR — dimensionless"),
               meas("tipOpenTimeSec", m?.openTimeSec ?? null, "unix_sec", null),
               meas("tipCloseTimeSec", m?.closeTimeSec ?? null, "unix_sec", null),
+              meas(
+                "observationRevisionKey",
+                m?.openTimeSec != null ? `tipOpen:${m.openTimeSec}` : null,
+                null,
+                null,
+              ),
+              meas("consumedSeriesContentIdentity", pd.consumedSeriesContentIdentity, null, null),
               meas("candleState", m?.candleState ?? tip ?? "UNKNOWN", null, null),
               meas("calculationStatus", pd.status, null, null),
               meas("dataQualityStatus", qualityStatus, null, null),
               meas("snapshotRef", pd.assessmentId, null, null),
+              meas("typedContractId", "kwizera.mif.typed-price-displacement-evidence.v1", null, null),
+              meas("typedContractVersion", "1.1.0", null, null),
             );
             if (m?.structuralBoundaryPrice != null) {
               levels.push(lvl(
@@ -1575,14 +1594,20 @@ export function buildProductionEvidenceRefs(
               `dedicatedA5=TRUE`,
               `assessmentId=${mom.assessmentId}`,
               `inputIdentity=${mom.inputIdentity}`,
+              mom.sourceTipOpenTimeSec != null
+                ? `observationRevisionKey=tipOpen:${mom.sourceTipOpenTimeSec}`
+                : null,
               `fabricated=FALSE`,
               `notWinProbability=TRUE`,
+              `engine=mif-momentum`,
+              `contract=${mom.contractId}@${mom.contractVersion}`,
             ].filter(Boolean).join("; ");
             measurements.push(
               meas("symbol", mom.providerSymbol, null, null),
               meas("timeframe", mom.timeframe, null, null),
               meas("indicator", "ROC14", null, roc?.definition ?? null),
               meas("roc", roc?.value ?? null, roc?.unit ?? "percent", `period=${roc?.period ?? 14};method=percent_change`),
+              meas("priorRoc", mom.priorRoc ?? null, "percent", null),
               meas("rocPeriod", roc?.period ?? 14, "bars", null),
               meas("rocMethod", "percent_change", null, null),
               meas("rsi", rsi?.value ?? null, rsi?.unit ?? "index_0_100", `period=${rsi?.period ?? 14};method=Wilder`),
@@ -1590,13 +1615,26 @@ export function buildProductionEvidenceRefs(
               meas("rsiMethod", "Wilder", null, null),
               meas("tipOpenTimeSec", mom.sourceTipOpenTimeSec ?? null, "unix_sec", null),
               meas("tipCloseTimeSec", mom.sourceTipCloseTimeSec ?? null, "unix_sec", null),
+              meas(
+                "observationRevisionKey",
+                mom.sourceTipOpenTimeSec != null
+                  ? `tipOpen:${mom.sourceTipOpenTimeSec}`
+                  : null,
+                null,
+                null,
+              ),
+              meas("consumedSeriesContentIdentity", mom.consumedSeriesContentIdentity, null, null),
               meas("candleState", mom.sourceCandleState ?? "CLOSED", null, null),
               meas("direction", mom.direction, null, null),
               meas("phase", mom.phase, null, null),
+              meas("confirmedEligible", mom.confirmedEligible === true, null, null),
+              meas("conflictingIndicators", mom.conflictingIndicators === true, null, null),
               meas("calculationStatus", mom.status, null, null),
               meas("dataQualityStatus", momQ, null, null),
               meas("snapshotRef", mom.assessmentId, null, null),
               meas("warmUpComplete", Boolean(roc?.warmUpComplete && rsi?.warmUpComplete), null, null),
+              meas("typedContractId", "kwizera.mif.typed-momentum-evidence.v1", null, null),
+              meas("typedContractVersion", "1.1.0", null, null),
             );
           } else {
             presence = "ABSENT";

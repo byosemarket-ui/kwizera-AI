@@ -42,7 +42,15 @@ export function fingerprintContextEvidence(ctx: MifOpportunityDetectionContext):
       family: e.family,
       presence: e.presence,
       sourceAssessmentId: e.sourceAssessmentId,
+      sourceInputIdentity: e.sourceInputIdentity,
+      timeframe: e.timeframe,
       qualityStatus: e.qualityStatus,
+      tipOpenTimeSec:
+        e.measurements?.find((m) => m.id === "tipOpenTimeSec")?.value
+        ?? null,
+      observationRevisionKey:
+        e.measurements?.find((m) => m.id === "observationRevisionKey")?.value
+        ?? null,
     })),
   };
   return createHash("sha256").update(stableSerialize(payload), "utf8").digest("hex");

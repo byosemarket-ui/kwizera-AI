@@ -1,5 +1,6 @@
 /**
  * Phase 6 Step 6.2 — B9 strict dedicated A5/A6 qualification + phase distinction.
+ * Hand-authored evidence tests validate detector contract; genuine pipeline tests are separate.
  */
 import { describe, expect, it } from "vitest";
 import {
@@ -8,6 +9,8 @@ import {
   type MifDetectionEvidenceRef,
   type MifOpportunityDetectionContext,
 } from "../../../../ai/market-data/mt5-hfm/mif/index";
+
+const TIP = 1_700_000_000 + 40 * 3600;
 
 function ev(
   over: Partial<MifDetectionEvidenceRef> & Pick<MifDetectionEvidenceRef, "evidenceId" | "family">,
@@ -21,17 +24,24 @@ function ev(
     sourceContractVersion: over.sourceContractVersion ?? "1.0.0",
     sourcePolicyVersion: over.sourcePolicyVersion ?? "1.0.0",
     sourceAssessmentId: over.sourceAssessmentId ?? `${over.evidenceId}.src`,
-    sourceInputIdentity: over.sourceInputIdentity ?? null,
+    sourceInputIdentity:
+      over.sourceInputIdentity === undefined
+        ? `${over.evidenceId}.input`
+        : over.sourceInputIdentity,
     timeframe: over.timeframe ?? "M15",
-    timeframeRole: over.timeframeRole ?? "OPPORTUNITY_FORMATION",
+    timeframeRole: over.timeframeRole ?? "OPPORTUNITY_STRATEGY",
     assessmentTimestamp: over.assessmentTimestamp ?? "2024-06-01T12:00:00.000Z",
     qualityStatus: over.qualityStatus ?? "VALID",
     candleState: over.candleState === undefined ? "CLOSED" : over.candleState,
     notes: over.notes,
+    measurements: over.measurements,
   };
 }
 
-function ctx(evidence: MifDetectionEvidenceRef[], regimeDirection: "UP" | "DOWN" = "UP"): MifOpportunityDetectionContext {
+function ctx(
+  evidence: MifDetectionEvidenceRef[],
+  regimeDirection: "UP" | "DOWN" = "UP",
+): MifOpportunityDetectionContext {
   return {
     contextVersion: "1.0.0",
     providerId: MIF_PROVIDER_ID,
@@ -41,7 +51,7 @@ function ctx(evidence: MifDetectionEvidenceRef[], regimeDirection: "UP" | "DOWN"
     timebase: "BROKER_SERVER",
     dataQualityStatus: "VALID",
     availableTimeframeRoles: [
-      "OPPORTUNITY_FORMATION",
+      "OPPORTUNITY_STRATEGY",
       "PRIMARY_DIRECTION",
       "INTERMEDIATE_STRUCTURE",
       "SETUP_DEVELOPMENT",
@@ -54,7 +64,7 @@ function ctx(evidence: MifDetectionEvidenceRef[], regimeDirection: "UP" | "DOWN"
       regimeDirection,
       regimeStructure: "TRENDING",
       regimeVolatility: "HIGH",
-      availableTimeframeRoles: ["OPPORTUNITY_FORMATION", "PRIMARY_DIRECTION"],
+      availableTimeframeRoles: ["OPPORTUNITY_STRATEGY", "PRIMARY_DIRECTION"],
       evidence: evidence.map((e) => ({
         evidenceId: e.evidenceId,
         family: e.family,
@@ -75,7 +85,12 @@ function ctx(evidence: MifDetectionEvidenceRef[], regimeDirection: "UP" | "DOWN"
 
 const common = [
   ev({ evidenceId: "me.vol", family: "VOLATILITY", notes: "volState=HIGH;expand=TRUE" }),
-  ev({ evidenceId: "me.regime", family: "MARKET_REGIME", candleState: null, notes: "structure=TRENDING;direction=UP" }),
+  ev({
+    evidenceId: "me.regime",
+    family: "MARKET_REGIME",
+    candleState: null,
+    notes: "structure=TRENDING;direction=UP",
+  }),
   ev({ evidenceId: "me.quality", family: "DATA_QUALITY", candleState: null }),
   ev({ evidenceId: "me.candle", family: "CANDLE_CONFIRMATION", notes: "closeState=CLOSED" }),
   ev({ evidenceId: "me.mtf", family: "MULTI_TIMEFRAME_RELATIONSHIP", notes: "relation=ALIGNMENT" }),
@@ -86,8 +101,56 @@ function bullA6(extra = "") {
     evidenceId: "me.displacement",
     family: "PRICE_DISPLACEMENT",
     sourceEngine: "mif-price-displacement",
+    sourceContractId: "kwizera.mif.price-displacement.v1",
+    sourceAssessmentId: "pd:bull",
+    sourceInputIdentity: "pd-input-bull",
     notes:
-      `direction=UP;phase=DISPLACEMENT_CONFIRMED;expand=TRUE;atrExpand=TRUE;magnitude=1.5;closeState=CLOSED;confirmed=TRUE;dedicatedA6=TRUE;dedicatedNonStructural=TRUE;candleOnly=FALSE;engine=mif-price-displacement;${extra}`,
+      `kind=BULLISH_DISPLACEMENT;direction=UP;phase=DISPLACEMENT_CONFIRMED;expand=TRUE;atrExpand=TRUE;magnitude=1.5;magnitudeUnit=body_atr;closeState=CLOSED;confirmed=TRUE;confirmedEligible=TRUE;dedicatedA6=TRUE;dedicatedNonStructural=TRUE;candleOnly=FALSE;engine=mif-price-displacement;openTimeSec=${TIP};observationRevisionKey=tipOpen:${TIP};contract=kwizera.mif.price-displacement.v1@1.1.0;${extra}`,
+    measurements: [
+      { id: "bodyAtr", name: "bodyAtr", value: 1.5, unit: "atr_ratio", note: null },
+      { id: "magnitudeUnit", name: "magnitudeUnit", value: "body_atr", unit: null, note: null },
+      { id: "direction", name: "direction", value: "UP", unit: null, note: null },
+      { id: "displacementKind", name: "displacementKind", value: "BULLISH_DISPLACEMENT", unit: null, note: null },
+      { id: "confirmed", name: "confirmed", value: true, unit: null, note: null },
+      { id: "confirmedEligible", name: "confirmedEligible", value: true, unit: null, note: null },
+      { id: "tipOpenTimeSec", name: "tipOpenTimeSec", value: TIP, unit: "unix_sec", note: null },
+      {
+        id: "observationRevisionKey",
+        name: "observationRevisionKey",
+        value: `tipOpen:${TIP}`,
+        unit: null,
+        note: null,
+      },
+    ],
+  });
+}
+
+function bearA6() {
+  return ev({
+    evidenceId: "me.displacement",
+    family: "PRICE_DISPLACEMENT",
+    sourceEngine: "mif-price-displacement",
+    sourceContractId: "kwizera.mif.price-displacement.v1",
+    sourceAssessmentId: "pd:bear",
+    sourceInputIdentity: "pd-input-bear",
+    notes:
+      `kind=BEARISH_DISPLACEMENT;direction=DOWN;phase=DISPLACEMENT_CONFIRMED;expand=TRUE;magnitude=1.6;magnitudeUnit=body_atr;closeState=CLOSED;confirmed=TRUE;confirmedEligible=TRUE;dedicatedA6=TRUE;dedicatedNonStructural=TRUE;candleOnly=FALSE;engine=mif-price-displacement;openTimeSec=${TIP};observationRevisionKey=tipOpen:${TIP};contract=kwizera.mif.price-displacement.v1@1.1.0`,
+    measurements: [
+      { id: "bodyAtr", name: "bodyAtr", value: 1.6, unit: "atr_ratio", note: null },
+      { id: "magnitudeUnit", name: "magnitudeUnit", value: "body_atr", unit: null, note: null },
+      { id: "direction", name: "direction", value: "DOWN", unit: null, note: null },
+      { id: "displacementKind", name: "displacementKind", value: "BEARISH_DISPLACEMENT", unit: null, note: null },
+      { id: "confirmed", name: "confirmed", value: true, unit: null, note: null },
+      { id: "confirmedEligible", name: "confirmedEligible", value: true, unit: null, note: null },
+      { id: "tipOpenTimeSec", name: "tipOpenTimeSec", value: TIP, unit: "unix_sec", note: null },
+      {
+        id: "observationRevisionKey",
+        name: "observationRevisionKey",
+        value: `tipOpen:${TIP}`,
+        unit: null,
+        note: null,
+      },
+    ],
   });
 }
 
@@ -96,8 +159,50 @@ function bullA5(phase = "EXPANDING") {
     evidenceId: "me.momentum",
     family: "MOMENTUM",
     sourceEngine: "mif-momentum",
+    sourceContractId: "kwizera.mif.momentum.v1",
+    sourceAssessmentId: "mo:bull",
+    sourceInputIdentity: "mo-input-bull",
     notes:
-      `direction=UP;phase=${phase};confirmedEligible=TRUE;dedicatedA5=TRUE;conflictingIndicators=FALSE;rocMethod=percent_change;fabricated=FALSE`,
+      `direction=UP;phase=${phase};confirmedEligible=TRUE;dedicatedA5=TRUE;conflictingIndicators=FALSE;fabricated=FALSE;tipOpenTimeSec=${TIP};observationRevisionKey=tipOpen:${TIP};engine=mif-momentum;contract=kwizera.mif.momentum.v1@1.1.0`,
+    measurements: [
+      { id: "direction", name: "direction", value: "UP", unit: null, note: null },
+      { id: "phase", name: "phase", value: phase, unit: null, note: null },
+      { id: "confirmedEligible", name: "confirmedEligible", value: true, unit: null, note: null },
+      { id: "tipOpenTimeSec", name: "tipOpenTimeSec", value: TIP, unit: "unix_sec", note: null },
+      {
+        id: "observationRevisionKey",
+        name: "observationRevisionKey",
+        value: `tipOpen:${TIP}`,
+        unit: null,
+        note: null,
+      },
+    ],
+  });
+}
+
+function bearA5() {
+  return ev({
+    evidenceId: "me.momentum",
+    family: "MOMENTUM",
+    sourceEngine: "mif-momentum",
+    sourceContractId: "kwizera.mif.momentum.v1",
+    sourceAssessmentId: "mo:bear",
+    sourceInputIdentity: "mo-input-bear",
+    notes:
+      `direction=DOWN;phase=EXPANDING;confirmedEligible=TRUE;dedicatedA5=TRUE;conflictingIndicators=FALSE;fabricated=FALSE;tipOpenTimeSec=${TIP};observationRevisionKey=tipOpen:${TIP};engine=mif-momentum;contract=kwizera.mif.momentum.v1@1.1.0`,
+    measurements: [
+      { id: "direction", name: "direction", value: "DOWN", unit: null, note: null },
+      { id: "phase", name: "phase", value: "EXPANDING", unit: null, note: null },
+      { id: "confirmedEligible", name: "confirmedEligible", value: true, unit: null, note: null },
+      { id: "tipOpenTimeSec", name: "tipOpenTimeSec", value: TIP, unit: "unix_sec", note: null },
+      {
+        id: "observationRevisionKey",
+        name: "observationRevisionKey",
+        value: `tipOpen:${TIP}`,
+        unit: null,
+        note: null,
+      },
+    ],
   });
 }
 
@@ -106,6 +211,14 @@ describe("P6-S62 B9 strict qualification", () => {
     const r = mifMomentumExpansionDetector.evaluate(ctx([bullA6(), bullA5(), ...common]));
     expect(r.candidate?.direction).toBe("BUY");
     expect(r.candidate?.status).toBe("DETECTED");
+    expect(r.candidate?.detectorId).toBe("mif.detector.momentum-expansion");
+  });
+
+  it("SELL when dedicated A5 EXPANDING + A6 confirmed bearish", () => {
+    const r = mifMomentumExpansionDetector.evaluate(
+      ctx([bearA6(), bearA5(), ...common], "DOWN"),
+    );
+    expect(r.candidate?.direction).toBe("SELL");
   });
 
   it("rejects missing dedicated A5", () => {
@@ -114,17 +227,7 @@ describe("P6-S62 B9 strict qualification", () => {
     expect(r.diagnostics).toMatch(/dedicated mif-momentum|missing dedicated/i);
   });
 
-  it("rejects WEAKENING A5 distinctly from EXHAUSTING (P06-F012)", () => {
-    const weak = mifMomentumExpansionDetector.evaluate(ctx([bullA6(), bullA5("WEAKENING"), ...common]));
-    expect(weak.candidate).toBeNull();
-    expect(weak.diagnostics).toMatch(/WEAKENING|MOMENTUM_WEAKENING|not EXPANDING/i);
-
-    const exh = mifMomentumExpansionDetector.evaluate(ctx([bullA6(), bullA5("EXHAUSTING"), ...common]));
-    expect(exh.candidate).toBeNull();
-    expect(exh.diagnostics).toMatch(/EXHAUSTING|not EXPANDING/i);
-  });
-
-  it("rejects opposing A5/A6 directions", () => {
+  it("rejects missing sourceInputIdentity even with favorable notes", () => {
     const r = mifMomentumExpansionDetector.evaluate(
       ctx([
         bullA6(),
@@ -132,12 +235,32 @@ describe("P6-S62 B9 strict qualification", () => {
           evidenceId: "me.momentum",
           family: "MOMENTUM",
           sourceEngine: "mif-momentum",
+          sourceInputIdentity: null,
           notes:
-            "direction=DOWN;phase=EXPANDING;confirmedEligible=TRUE;dedicatedA5=TRUE;conflictingIndicators=FALSE;rocMethod=percent_change;fabricated=FALSE",
+            "direction=UP;phase=EXPANDING;confirmedEligible=TRUE;dedicatedA5=TRUE;rocMethod=percent_change;fabricated=FALSE",
         }),
         ...common,
       ]),
     );
+    expect(r.candidate).toBeNull();
+  });
+
+  it("rejects WEAKENING A5 distinctly from EXHAUSTING (P06-F012)", () => {
+    const weak = mifMomentumExpansionDetector.evaluate(
+      ctx([bullA6(), bullA5("WEAKENING"), ...common]),
+    );
+    expect(weak.candidate).toBeNull();
+    expect(weak.diagnostics).toMatch(/WEAKENING|MOMENTUM_WEAKENING|not EXPANDING/i);
+
+    const exh = mifMomentumExpansionDetector.evaluate(
+      ctx([bullA6(), bullA5("EXHAUSTING"), ...common]),
+    );
+    expect(exh.candidate).toBeNull();
+    expect(exh.diagnostics).toMatch(/EXHAUSTING|not EXPANDING/i);
+  });
+
+  it("rejects opposing A5/A6 directions", () => {
+    const r = mifMomentumExpansionDetector.evaluate(ctx([bullA6(), bearA5(), ...common]));
     expect(r.candidate).toBeNull();
     expect(r.diagnostics).toMatch(/opposing/i);
   });
@@ -166,8 +289,52 @@ describe("P6-S62 B9 strict qualification", () => {
           evidenceId: "me.displacement",
           family: "PRICE_DISPLACEMENT",
           sourceEngine: "mif-price-displacement",
+          sourceContractId: "kwizera.mif.price-displacement.v1",
+          sourceAssessmentId: "pd:none",
+          sourceInputIdentity: "pd-none",
           notes:
-            "direction=UP;phase=STABLE;atrExpand=TRUE;expand=FALSE;magnitude=0.2;closeState=CLOSED;confirmed=FALSE;dedicatedA6=TRUE;candleOnly=FALSE;kind=NO_DISPLACEMENT;engine=mif-price-displacement",
+            "direction=UP;phase=STABLE;atrExpand=TRUE;expand=FALSE;magnitude=2.5;magnitudeUnit=body_atr;closeState=CLOSED;confirmed=FALSE;confirmedEligible=TRUE;dedicatedA6=TRUE;candleOnly=FALSE;kind=NO_DISPLACEMENT;engine=mif-price-displacement",
+          measurements: [
+            { id: "bodyAtr", name: "bodyAtr", value: 2.5, unit: "atr_ratio", note: null },
+            { id: "magnitudeUnit", name: "magnitudeUnit", value: "body_atr", unit: null, note: null },
+            { id: "confirmed", name: "confirmed", value: false, unit: null, note: null },
+            {
+              id: "displacementKind",
+              name: "displacementKind",
+              value: "NO_DISPLACEMENT",
+              unit: null,
+              note: null,
+            },
+          ],
+        }),
+        bullA5(),
+        ...common,
+      ]),
+    );
+    expect(r.candidate).toBeNull();
+  });
+
+  it("rejects NaN / non-finite magnitude", () => {
+    const r = mifMomentumExpansionDetector.evaluate(
+      ctx([
+        ev({
+          ...bullA6(),
+          notes: bullA6().notes,
+          measurements: [
+            { id: "bodyAtr", name: "bodyAtr", value: Number.NaN, unit: "atr_ratio", note: null },
+            { id: "magnitudeUnit", name: "magnitudeUnit", value: "body_atr", unit: null, note: null },
+            { id: "direction", name: "direction", value: "UP", unit: null, note: null },
+            {
+              id: "displacementKind",
+              name: "displacementKind",
+              value: "BULLISH_DISPLACEMENT",
+              unit: null,
+              note: null,
+            },
+            { id: "confirmed", name: "confirmed", value: true, unit: null, note: null },
+            { id: "confirmedEligible", name: "confirmedEligible", value: true, unit: null, note: null },
+            { id: "tipOpenTimeSec", name: "tipOpenTimeSec", value: TIP, unit: "unix_sec", note: null },
+          ],
         }),
         bullA5(),
         ...common,

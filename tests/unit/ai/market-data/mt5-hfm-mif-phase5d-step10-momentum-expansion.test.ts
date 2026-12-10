@@ -28,7 +28,7 @@ function ev(
     sourceContractVersion: over.sourceContractVersion ?? "1.0.0",
     sourcePolicyVersion: over.sourcePolicyVersion ?? "1.0.0",
     sourceAssessmentId: over.sourceAssessmentId ?? `${over.evidenceId}.src`,
-    sourceInputIdentity: over.sourceInputIdentity ?? null,
+    sourceInputIdentity: over.sourceInputIdentity ?? `${over.evidenceId}.input`,
     timeframe: over.timeframe ?? "M15",
     timeframeRole: over.timeframeRole ?? "OPPORTUNITY_FORMATION",
     assessmentTimestamp: over.assessmentTimestamp ?? "2024-06-01T12:00:00.000Z",
@@ -130,14 +130,14 @@ function meContext(over: Partial<MifOpportunityDetectionContext> = {}): MifOppor
         family: "PRICE_DISPLACEMENT",
         sourceEngine: "mif-price-displacement",
         notes:
-          "direction=UP;phase=DISPLACEMENT_CONFIRMED;atrExpand=TRUE;expand=TRUE;magnitude=1.5;magnitudeUnit=body_atr;closeState=CLOSED;confirmed=TRUE;dedicatedA6=TRUE;dedicatedNonStructural=TRUE;candleOnly=FALSE;engine=mif-price-displacement",
+          "kind=BULLISH_DISPLACEMENT;direction=UP;phase=DISPLACEMENT_CONFIRMED;atrExpand=TRUE;expand=TRUE;magnitude=1.5;magnitudeUnit=body_atr;closeState=CLOSED;confirmed=TRUE;confirmedEligible=TRUE;dedicatedA6=TRUE;dedicatedNonStructural=TRUE;candleOnly=FALSE;openTimeSec=1700144000;observationRevisionKey=tipOpen:1700144000;engine=mif-price-displacement;contract=kwizera.mif.price-displacement.v1@1.1.0",
       }),
       ev({
         evidenceId: "me.momentum",
         family: "MOMENTUM",
         sourceEngine: "mif-momentum",
         notes:
-          "direction=UP;phase=EXPANDING;confirmedEligible=TRUE;dedicatedA5=TRUE;conflictingIndicators=FALSE;rocMethod=percent_change;fabricated=FALSE",
+          "direction=UP;phase=EXPANDING;confirmedEligible=TRUE;dedicatedA5=TRUE;conflictingIndicators=FALSE;fabricated=FALSE;tipOpenTimeSec=1700144000;observationRevisionKey=tipOpen:1700144000;engine=mif-momentum;contract=kwizera.mif.momentum.v1@1.1.0",
       }),
       ev({
         evidenceId: "me.vol",
@@ -209,14 +209,14 @@ describe("Phase 5D Step10 — bullish and bearish expansion", () => {
           family: "PRICE_DISPLACEMENT",
           sourceEngine: "mif-price-displacement",
           notes:
-            "direction=DOWN;phase=DISPLACEMENT_CONFIRMED;atrExpand=TRUE;expand=TRUE;magnitude=1.5;closeState=CLOSED;confirmed=TRUE;dedicatedA6=TRUE;dedicatedNonStructural=TRUE;candleOnly=FALSE;engine=mif-price-displacement",
+            "kind=BEARISH_DISPLACEMENT;direction=DOWN;phase=DISPLACEMENT_CONFIRMED;atrExpand=TRUE;expand=TRUE;magnitude=1.5;magnitudeUnit=body_atr;closeState=CLOSED;confirmed=TRUE;confirmedEligible=TRUE;dedicatedA6=TRUE;openTimeSec=1700144000;observationRevisionKey=tipOpen:1700144000;dedicatedNonStructural=TRUE;candleOnly=FALSE;engine=mif-price-displacement;contract=kwizera.mif.price-displacement.v1@1.1.0",
         }),
         ev({
           evidenceId: "me.momentum",
           family: "MOMENTUM",
           sourceEngine: "mif-momentum",
           notes:
-            "direction=DOWN;phase=EXPANDING;confirmedEligible=TRUE;dedicatedA5=TRUE;conflictingIndicators=FALSE;rocMethod=percent_change;fabricated=FALSE",
+            "direction=DOWN;phase=EXPANDING;confirmedEligible=TRUE;dedicatedA5=TRUE;conflictingIndicators=FALSE;fabricated=FALSE;tipOpenTimeSec=1700144000;observationRevisionKey=tipOpen:1700144000;engine=mif-momentum;contract=kwizera.mif.momentum.v1@1.1.0",
         }),
         ev({ evidenceId: "me.vol", family: "VOLATILITY", notes: "volState=EXTREME" }),
         ev({ evidenceId: "me.regime", family: "MARKET_REGIME", candleState: null }),
@@ -498,14 +498,14 @@ describe("Phase 5D Step10 — regime interactions", () => {
           family: "PRICE_DISPLACEMENT",
           sourceEngine: "mif-price-displacement",
           notes:
-            "direction=DOWN;phase=DISPLACEMENT_CONFIRMED;atrExpand=TRUE;expand=TRUE;magnitude=1.5;closeState=CLOSED;confirmed=TRUE;dedicatedA6=TRUE;dedicatedNonStructural=TRUE;candleOnly=FALSE;engine=mif-price-displacement",
+            "kind=BEARISH_DISPLACEMENT;direction=DOWN;phase=DISPLACEMENT_CONFIRMED;atrExpand=TRUE;expand=TRUE;magnitude=1.5;magnitudeUnit=body_atr;closeState=CLOSED;confirmed=TRUE;confirmedEligible=TRUE;dedicatedA6=TRUE;openTimeSec=1700144000;observationRevisionKey=tipOpen:1700144000;dedicatedNonStructural=TRUE;candleOnly=FALSE;engine=mif-price-displacement;contract=kwizera.mif.price-displacement.v1@1.1.0",
         }),
         ev({
           evidenceId: "me.momentum",
           family: "MOMENTUM",
           sourceEngine: "mif-momentum",
           notes:
-            "direction=DOWN;phase=EXPANDING;confirmedEligible=TRUE;dedicatedA5=TRUE;conflictingIndicators=FALSE;rocMethod=percent_change;fabricated=FALSE",
+            "direction=DOWN;phase=EXPANDING;confirmedEligible=TRUE;dedicatedA5=TRUE;conflictingIndicators=FALSE;fabricated=FALSE;tipOpenTimeSec=1700144000;observationRevisionKey=tipOpen:1700144000;engine=mif-momentum;contract=kwizera.mif.momentum.v1@1.1.0",
         }),
         ev({ evidenceId: "me.vol", family: "VOLATILITY", notes: "volState=HIGH" }),
         ev({
