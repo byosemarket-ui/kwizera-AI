@@ -329,7 +329,8 @@ describe("Phase 5C Step2 — market regime", () => {
     });
     if (first.structure !== "RANGING") {
       expect(held.transition.hysteresisHeld).toBe(true);
-      expect(held.structure).toBe("RANGING");
+      expect(held.structure).toBe(first.structure);
+      expect(held.transition.previousStructure).toBe("RANGING");
     }
     const released = assessMifMarketRegime({
       candles: series,

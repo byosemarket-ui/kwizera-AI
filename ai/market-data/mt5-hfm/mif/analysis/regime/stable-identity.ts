@@ -13,15 +13,54 @@ function candleSlice(c: MifCanonicalCandle): Record<string, unknown> {
     providerSymbol: c.providerSymbol,
     timeframe: c.timeframe,
     openTimeSec: c.openTimeSec,
+    openTimeUtc: (c as { openTimeUtc?: number | null }).openTimeUtc ?? null,
+    closeTimeSec: c.closeTimeSec ?? null,
     open: c.open,
     high: c.high,
     low: c.low,
     close: c.close,
     candleState: c.candleState,
+    timebase: c.timebase ?? null,
+    timestampNormalizationStatus:
+      (c as { timestampNormalizationStatus?: string | null }).timestampNormalizationStatus ?? null,
+    brokerUtcOffsetSec:
+      (c as { brokerUtcOffsetSec?: number | null }).brokerUtcOffsetSec ?? null,
     availableAt: c.availableAt ?? null,
     availableAtUtcSec: c.availableAtUtcSec ?? null,
     availabilityStatus: c.availabilityStatus ?? null,
   };
+}
+
+/** Supplemental authority bind for regime quality attach (availability / timebase). */
+export function computeRegimeAuthorityBindDigest(
+  candles: readonly MifCanonicalCandle[],
+): string {
+  const payload = {
+    kind: "mif-regime-authority-bind-v1",
+    candles: candles.map((c) => ({
+      openTimeUtc: (c as { openTimeUtc?: number | null }).openTimeUtc ?? null,
+      availableAtUtcSec: c.availableAtUtcSec ?? null,
+      availabilityStatus: c.availabilityStatus ?? null,
+      timestampNormalizationStatus:
+        (c as { timestampNormalizationStatus?: string | null }).timestampNormalizationStatus ?? null,
+      timebase: c.timebase ?? null,
+      brokerUtcOffsetSec: (c as { brokerUtcOffsetSec?: number | null }).brokerUtcOffsetSec ?? null,
+      closeTimeSec: c.closeTimeSec ?? null,
+    })),
+  };
+  return createHash("sha256").update(stableSerialize(payload), "utf8").digest("hex");
+}
+
+export function computeAdmittedConsumedSeriesIdentity(
+  candles: readonly MifCanonicalCandle[],
+): string {
+  const payload = {
+    kind: "mif-regime-admitted-consumed-series-v1",
+    candles: candles
+      .filter((c) => c.candleState === "CLOSED")
+      .map(candleSlice),
+  };
+  return createHash("sha256").update(stableSerialize(payload), "utf8").digest("hex");
 }
 
 export function computeConsumedSeriesIdentity(candles: readonly MifCanonicalCandle[]): string {

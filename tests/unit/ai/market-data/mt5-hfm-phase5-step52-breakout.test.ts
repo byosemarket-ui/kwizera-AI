@@ -6,7 +6,12 @@ import {
   assessMifDataIntegrity,
   assessMifMarketRegime,
   baseCanonicalCandle,
+  classifyBreakout,
+  classifyRange,
+  classifyTrend,
+  mifCandlesToStructureCandles,
   MIF_POLICY_HFM_MARKET_REGIME,
+  resolvePatternAtr,
   type MifCanonicalCandle,
   type MifMarketRegimePolicy,
 } from "../../../../ai/market-data/mt5-hfm/mif/index";
@@ -33,11 +38,15 @@ function candle(index: number, high: number, low: number, close?: number): MifCa
     spread: null,
     candleState: "CLOSED",
     priceBasis: "bid",
-    timebase: "BROKER_SERVER",
+    timebase: "UTC",
+    timestampNormalizationStatus: "NORMALIZED",
+    openTimeUtc: openTimeSec,
+    brokerUtcOffsetSec: 0,
     timezoneOffsetSec: null,
     brokerTimestampSec: openTimeSec,
     receivedAt: null,
-    availableAt: null,
+    availableAt: new Date((openTimeSec + STEP) * 1000).toISOString(),
+    availableAtUtcSec: openTimeSec + STEP,
     availabilityStatus: "KNOWN",
     sourceDialect: "hfm.historical-bar",
     sourceProvenance: "test",
@@ -89,46 +98,98 @@ function breakoutPair(laterVolSpike: boolean): MifCanonicalCandle[] {
   return out;
 }
 
+function classifyPair(series: MifCanonicalCandle[]) {
+  const p = policy();
+  const adapted = mifCandlesToStructureCandles({
+    candles: series,
+    providerSymbol: "XAUUSD",
+    timeframe: "H1",
+    includeForming: false,
+  });
+  expect(adapted.ok).toBe(true);
+  const atrRes = resolvePatternAtr({
+    candles: adapted.structureCandles,
+    period: p.atrPeriod,
+    methodId: p.atrMethodId,
+  });
+  expect(atrRes.atr).toBeTruthy();
+  const trend = classifyTrend({
+    swings: [],
+    candles: adapted.structureCandles,
+    atr: atrRes.atr!,
+    policy: p,
+  });
+  const range = classifyRange({
+    candles: adapted.structureCandles,
+    atr: atrRes.atr!,
+    policy: p,
+    trend,
+  });
+  return classifyBreakout({
+    candles: adapted.structureCandles,
+    atr: atrRes.atr!,
+    atrPeriod: p.atrPeriod,
+    policy: p,
+    range,
+    providerSymbol: "XAUUSD",
+    timeframe: "H1",
+  });
+}
+
 describe("Phase 5 Step 5.2 — causal breakout", () => {
   it("keeps atrAnchor / occurrenceIdentity stable when only later tip bars change", () => {
-    const calm = breakoutPair(false);
-    const spiked = breakoutPair(true);
-    const qCalm = assessMifDataIntegrity({
-      candles: calm,
+    const a = classifyPair(breakoutPair(false));
+    const b = classifyPair(breakoutPair(true));
+    expect(a.state).not.toBe("NONE");
+    expect(b.state).not.toBe("NONE");
+    expect(a.insufficientPrior).not.toBe(true);
+    expect(a.direction).toBe("UP");
+    expect(b.direction).toBe("UP");
+    expect(a.breakCandleOpenTimeSec).toBe(b.breakCandleOpenTimeSec);
+    expect(a.boundary).toBe(b.boundary);
+    expect(a.atrAnchor).toBe(b.atrAnchor);
+    expect(a.buffer).toBe(b.buffer);
+    expect(a.occurrenceIdentity).toBe(b.occurrenceIdentity);
+    expect(a.occurrenceIdentity).toBeTruthy();
+    expect(a.atrAnchor).not.toBeNull();
+  });
+
+  it("marks insufficientPrior when prior window is shorter than lookbackBars", () => {
+    const short = breakoutPair(false).slice(0, 22);
+    const p = policy({ lookbackBars: 20 });
+    const adapted = mifCandlesToStructureCandles({
+      candles: short,
       providerSymbol: "XAUUSD",
       timeframe: "H1",
-      assessmentTimestamp: "2024-01-01T00:00:00.000Z",
+      includeForming: false,
     });
-    const qSpike = assessMifDataIntegrity({
-      candles: spiked,
+    const atrRes = resolvePatternAtr({
+      candles: adapted.structureCandles,
+      period: p.atrPeriod,
+      methodId: p.atrMethodId,
+    });
+    const trend = classifyTrend({
+      swings: [],
+      candles: adapted.structureCandles,
+      atr: atrRes.atr!,
+      policy: p,
+    });
+    const range = classifyRange({
+      candles: adapted.structureCandles,
+      atr: atrRes.atr!,
+      policy: p,
+      trend,
+    });
+    const bo = classifyBreakout({
+      candles: adapted.structureCandles,
+      atr: atrRes.atr!,
+      atrPeriod: p.atrPeriod,
+      policy: p,
+      range,
       providerSymbol: "XAUUSD",
       timeframe: "H1",
-      assessmentTimestamp: "2024-01-01T00:00:00.000Z",
     });
-    const a = assessMifMarketRegime({
-      candles: calm,
-      providerSymbol: "XAUUSD",
-      timeframe: "H1",
-      policy: policy(),
-      quality: { kind: "step1-data-integrity", assessment: { ...qCalm, status: "VALID" } },
-      assessmentTimestamp: "2024-01-01T00:00:00.000Z",
-    });
-    const b = assessMifMarketRegime({
-      candles: spiked,
-      providerSymbol: "XAUUSD",
-      timeframe: "H1",
-      policy: policy(),
-      quality: { kind: "step1-data-integrity", assessment: { ...qSpike, status: "VALID" } },
-      assessmentTimestamp: "2024-01-01T00:00:00.000Z",
-    });
-    if (a.breakoutEvidence.state !== "NONE" && b.breakoutEvidence.state !== "NONE") {
-      expect(a.breakoutEvidence.breakCandleOpenTimeSec).toBe(b.breakoutEvidence.breakCandleOpenTimeSec);
-      expect(a.breakoutEvidence.atrAnchor).toBe(b.breakoutEvidence.atrAnchor);
-      expect(a.breakoutEvidence.occurrenceIdentity).toBe(b.breakoutEvidence.occurrenceIdentity);
-      expect(a.breakoutEvidence.atrAnchor).not.toBeNull();
-    } else {
-      // Fixtures may withhold breakout under swing gates; still assert atr fields exist when state set.
-      expect(["NONE", "POTENTIAL", "CONFIRMED", "FAILED"]).toContain(a.breakoutEvidence.state);
-    }
+    expect(bo.insufficientPrior).toBe(true);
+    expect(bo.state).toBe("NONE");
   });
 });

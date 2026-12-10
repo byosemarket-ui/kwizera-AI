@@ -1,9 +1,90 @@
 /**
  * Phase 5 Step 5.2 — mocked HTTP / AI surface wiring (no live OpenAI).
  */
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi, afterEach } from "vitest";
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import {
+  assessMifDataIntegrity,
+  assessMifMarketRegime,
+  assessMifMarketStructure,
+  baseCanonicalCandle,
+  buildTypedRegimeEvidence,
+  MIF_POLICY_HFM_MARKET_REGIME,
+  runMifHfmOpportunityPipelineFromSeries,
+  type MifCanonicalCandle,
+} from "../../../../ai/market-data/mt5-hfm/mif/index";
+import { buildMifAiReasoningContext } from "../../../../ai/market-data/mt5-hfm/mif/ai-market-reasoning/context-builder.js";
+import { runMifAiMarketReasoning } from "../../../../ai/market-data/mt5-hfm/mif/ai-market-reasoning/engine.js";
+import { validateAndGroundMifAiReasoningOutput } from "../../../../ai/market-data/mt5-hfm/mif/ai-market-reasoning/validate-output.js";
+import type { MifAiReasoningContext } from "../../../../ai/market-data/mt5-hfm/mif/ai-market-reasoning/types.js";
+import { buildHfmUnifiedAiAnalysisInput } from "../../../../ai/market-data/mt5-hfm/analysis/reasoning/unified-input.js";
+import {
+  buildHfmReasoningSystemPrompt,
+  buildHfmReasoningUserPrompt,
+} from "../../../../ai/market-data/mt5-hfm/analysis/reasoning/prompts.js";
+import {
+  openAiChatJson,
+  openAiChatMultimodalJson,
+} from "../../../../ai/forex-ai/snapshot-openai/openai-client.js";
+
+const T0 = 1_700_000_000;
+const STEP = 3600;
+const DUMMY_KEY = "sk-test-dummy-not-paid";
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+function auth(t: number) {
+  return {
+    closeTimeSec: t + STEP,
+    availableAtUtcSec: t + STEP,
+    availableAt: new Date((t + STEP) * 1000).toISOString(),
+    timebase: "UTC" as const,
+    timestampNormalizationStatus: "NORMALIZED" as const,
+    openTimeUtc: t,
+    brokerUtcOffsetSec: 0,
+  };
+}
+
+function upSeries(n = 55): MifCanonicalCandle[] {
+  const out: MifCanonicalCandle[] = [];
+  for (let i = 0; i < n; i++) {
+    const t = T0 + i * STEP;
+    const c = 100 + i * 0.6;
+    out.push(
+      baseCanonicalCandle({
+        providerSymbol: "XAUUSD",
+        timeframe: "H1",
+        openTimeSec: t,
+        open: c - 0.2,
+        high: c + 1,
+        low: c - 1,
+        close: c,
+        tickVolume: 1,
+        realVolume: null,
+        collapsedVolume: null,
+        volumeType: "tick",
+        candleState: "CLOSED",
+        priceBasis: "bid",
+        timezoneOffsetSec: null,
+        brokerTimestampSec: t,
+        receivedAt: null,
+        availabilityStatus: "KNOWN",
+        sourceDialect: "hfm.historical-bar",
+        sourceProvenance: "test",
+        sourceMode: "HISTORICAL",
+        sourceDataQuality: "ok",
+        validation: { status: "ok", errors: [], warnings: [] },
+        instrument: null,
+        ...auth(t),
+      }),
+    );
+  }
+  return out;
+}
 
 describe("Phase 5 Step 5.2 — AI / HTTP wiring", () => {
   it("unified input accepts typedRegimeEvidence", () => {
@@ -31,5 +112,266 @@ describe("Phase 5 Step 5.2 — AI / HTTP wiring", () => {
     expect(src).toContain("regimeVolatility");
     expect(src).toContain("regimeBreakoutState");
     expect(src).toContain("regimeLimitations");
+  });
+
+  it("typedRegimeEvidence reaches Charts multimodal fetch body (intercepted)", async () => {
+    const candles = upSeries(58);
+    const asOf = new Date((T0 + 65 * STEP) * 1000).toISOString();
+    const integrity = assessMifDataIntegrity({
+      candles,
+      providerSymbol: "XAUUSD",
+      timeframe: "H1",
+      assessmentTimestamp: asOf,
+    });
+    const quality = {
+      kind: "step1-data-integrity" as const,
+      assessment: { ...integrity, status: "VALID" as const },
+    };
+    const ms = assessMifMarketStructure({
+      candles,
+      providerSymbol: "XAUUSD",
+      timeframe: "H1",
+      quality,
+      assessmentTimestamp: asOf,
+    });
+    const regime = assessMifMarketRegime({
+      candles,
+      providerSymbol: "XAUUSD",
+      timeframe: "H1",
+      policy: MIF_POLICY_HFM_MARKET_REGIME,
+      quality,
+      marketStructure: ms,
+      requireCanonicalGraph: true,
+      requireAsOfApplicability: true,
+      assessmentTimestamp: asOf,
+    });
+    const typedRegime = buildTypedRegimeEvidence(regime);
+    expect(typedRegime).toBeTruthy();
+    expect(typedRegime!.overallEligibility).toBeTruthy();
+
+    const built = buildHfmUnifiedAiAnalysisInput({
+      analysisId: "analysis-p5-regime",
+      context: {
+        ok: true,
+        state: "COMPLETED",
+        job: {
+          jobId: "j",
+          provider: "HFM_MT5",
+          symbolAtStart: "XAUUSD",
+          selectedSymbolVersion: 1,
+          chartTimeframeAtStart: "H1",
+          analysisTimeframes: ["H1"],
+          startedAt: asOf,
+          completedAt: asOf,
+          status: "COMPLETED",
+          placesOrders: false,
+          mutatesBroker: false,
+          acceptsForExecution: false,
+        },
+        snapshot: {
+          capturedAt: asOf,
+          symbol: "XAUUSD",
+          snapshotId: "snap-p5-regime",
+          snapshotHash: "e".repeat(64),
+          timeframes: {
+            H4: { timeframe: "H4", candleCount: 1, historical: [], missing: false },
+            H1: { timeframe: "H1", candleCount: candles.length, historical: [], missing: false },
+            M30: { timeframe: "M30", candleCount: 1, historical: [], missing: false },
+            M15: { timeframe: "M15", candleCount: 1, historical: [], missing: false },
+            M5: { timeframe: "M5", candleCount: 1, historical: [], missing: false },
+          },
+        },
+        timings: { collectMs: 0, normalizeMs: 0, validateMs: 0, syncMs: 0, renderMs: 0, totalMs: 0 },
+        diagnostics: [],
+        placesOrders: false,
+        mutatesBroker: false,
+        acceptsForExecution: false,
+        chartImages: {},
+      } as any,
+      imageRefs: [],
+      orchestration: null,
+      scenarioPackage: null,
+      typedRegimeEvidence: typedRegime as unknown as Record<string, unknown>,
+    });
+    const userText = buildHfmReasoningUserPrompt(built.json);
+    expect(userText).toContain(regime.structure);
+    expect(userText).toContain(regime.inputIdentity);
+
+    let captured: string | null = null;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        captured = String(init?.body ?? "");
+        return new Response(
+          JSON.stringify({
+            choices: [{ message: { content: "{}" } }],
+            usage: { prompt_tokens: 1, completion_tokens: 1 },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }),
+    );
+    await openAiChatMultimodalJson({
+      apiKey: DUMMY_KEY,
+      model: "gpt-test",
+      system: buildHfmReasoningSystemPrompt(),
+      userText,
+      images: [],
+      timeoutMs: 15_000,
+    });
+    expect(captured).toBeTruthy();
+    expect(captured!).toContain(regime.structure);
+    expect(captured!).toContain("typedRegimeEvidence");
+  });
+
+  it("MIF engine wire: genuine regime identity in intercepted HTTP; denied admission zero requests", async () => {
+    // Engine-wire + claim-gate scope only — not full server-route/persistence certification (Phase 29).
+    const candles = upSeries(60);
+    const asOf = new Date((T0 + 70 * STEP) * 1000).toISOString();
+    const pipeline = runMifHfmOpportunityPipelineFromSeries(
+      {
+        providerSymbol: "XAUUSD",
+        primaryTimeframe: "H1",
+        timeframes: ["H1"],
+        series: [{
+          timeframe: "H1",
+          bars: [],
+          candles,
+          freshness: "HISTORICAL",
+          source: "HFM_MT5",
+          newestTimestampSec: candles[candles.length - 1]!.openTimeSec,
+        }],
+        assessmentTimestamp: asOf,
+      },
+      { skipProbability: true, skipRanking: true },
+    );
+    const snap = pipeline.timeframeSnapshots.find((s) => s.timeframe === "H1");
+    expect(snap?.regimeStatus).toBeTruthy();
+    expect(snap!.regimeStatus).not.toBe("INSUFFICIENT_DATA");
+    const regimeIdHint = String(snap!.regimeStructure ?? "");
+    expect(regimeIdHint.length).toBeGreaterThan(0);
+
+    const eligibleResult = {
+      ...pipeline,
+      providerId: "HFM_MT5",
+      dataQualityStatus: "VALID",
+      approvedForAiReasoning: true,
+      phase2Quality: { status: "VALID", approvedForAiReasoning: true },
+      placesOrders: false,
+      mutatesBroker: false,
+      acceptsForExecution: false,
+      doesNotApproveAiReasoning: true,
+    };
+    const ctx = buildMifAiReasoningContext({ result: eligibleResult as never });
+    const snapCtx = ctx.timeframeSnapshots.find((s) => s.timeframe === "H1") ?? ctx.timeframeSnapshots[0];
+    expect(snapCtx).toBeTruthy();
+    const direction = String(snapCtx!.regimeDirection ?? "");
+    const structure = String(snapCtx!.regimeStructure ?? "");
+    const volatility = String(snapCtx!.regimeVolatility ?? "");
+    expect(structure.length).toBeGreaterThan(0);
+
+    const eid = ctx.availableEvidenceIds[0] ?? "regime.primary";
+    const payload = {
+      marketOverview: "HFM_MT5 XAUUSD overview from supplied regime context.",
+      higherTimeframeAnalysis: "HTF not independently asserted.",
+      intermediateTimeframeAnalysis: "Intermediate context engine-derived.",
+      lowerTimeframeAnalysis: "LTF not separately supplied.",
+      marketStructureAnalysis: "Structure only from supplied evidence.",
+      marketRegimeAnalysis: `Regime structure=${structure} direction=${direction}.`,
+      liquidityAnalysis: "Liquidity not invented.",
+      momentumAnalysis: "Momentum not invented.",
+      displacementAnalysis: "Displacement not claimed.",
+      patternAnalysis: "No additional pattern.",
+      opportunityAnalysis: "Analytical non-executable opportunity only.",
+      rankingInterpretation:
+        "Ranking score measures analytical setup quality only; it is distinct from historical probability and is not win probability.",
+      probabilityInterpretation: "Probability unavailable (null); null is not zero.",
+      evidenceSummary: "Evidence from supplied regime and candle refs.",
+      bullishScenario: {
+        side: "BULLISH",
+        status: "WAITING_FOR_CONFIRMATION",
+        summary: "Conditional on supplied evidence.",
+        supportingEvidenceRefs: [eid],
+        contradictingEvidenceRefs: [],
+        keyLevels: [],
+        invalidation: "Invalidated if supplied evidence withdrawn.",
+      },
+      bearishScenario: {
+        side: "BEARISH",
+        status: "WAITING_FOR_CONFIRMATION",
+        summary: "Conditional on supplied evidence.",
+        supportingEvidenceRefs: [eid],
+        contradictingEvidenceRefs: [],
+        keyLevels: [],
+        invalidation: "Invalidated if supplied evidence withdrawn.",
+      },
+      preferredBias: "NEUTRAL",
+      confidence: "LOW",
+      uncertaintyNotes: ["Synthetic fixture; analytical only."],
+      nextObservationPriorities: ["Confirm regime dimensions against later CLOSED bars."],
+      placesOrders: false,
+      mutatesBroker: false,
+      acceptsForExecution: false,
+    };
+    const grounded = validateAndGroundMifAiReasoningOutput(JSON.stringify(payload), ctx as MifAiReasoningContext);
+    expect(grounded.ok).toBe(true);
+
+    let http = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        http += 1;
+        const body = String(init?.body ?? "");
+        expect(body).toContain(structure);
+        if (volatility && volatility !== "null") expect(body.toUpperCase()).toMatch(/VOL|REGIME/);
+        return new Response(
+          JSON.stringify({
+            choices: [{ message: { content: JSON.stringify(payload) } }],
+            usage: { prompt_tokens: 1, completion_tokens: 1 },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }),
+    );
+    const chatJson = vi.fn(async (input: { system: string; user: string }) => {
+      expect(input.user.toUpperCase()).toContain(structure.toUpperCase());
+      expect(input.user).toMatch(/regime|REGIME|structure|STRUCTURE/i);
+      return openAiChatJson({
+        apiKey: DUMMY_KEY,
+        model: "gpt-test",
+        system: input.system,
+        user: input.user,
+        timeoutMs: 15_000,
+      });
+    });
+    const run = await runMifAiMarketReasoning({
+      result: eligibleResult as never,
+      chatJson: chatJson as never,
+    });
+    expect(chatJson).toHaveBeenCalledTimes(1);
+    expect(http).toBe(1);
+    expect(run.status).toBe("SUCCESS");
+    expect(run.placesOrders).toBe(false);
+
+    http = 0;
+    chatJson.mockClear();
+    const denied = await runMifAiMarketReasoning({
+      result: {
+        ...eligibleResult,
+        dataQualityStatus: "BLOCKED",
+        approvedForAiReasoning: false,
+        phase2Quality: { status: "BLOCKED", approvedForAiReasoning: false },
+      } as never,
+      chatJson: chatJson as never,
+    });
+    expect(chatJson).toHaveBeenCalledTimes(0);
+    expect(http).toBe(0);
+    expect(denied.status).toBe("BLOCKED_BY_DATA_QUALITY");
+
+    const invalid = validateAndGroundMifAiReasoningOutput(
+      JSON.stringify({ status: "SUCCESS", placesOrders: true }),
+      ctx as MifAiReasoningContext,
+    );
+    expect(invalid.ok).toBe(false);
   });
 });

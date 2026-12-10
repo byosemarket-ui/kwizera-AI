@@ -12,6 +12,8 @@ import type { MifMarketRegimeAssessment } from "./types.js";
 
 export const MIF_TYPED_REGIME_EVIDENCE_VERSION = "1.1.0" as const;
 
+export type MifTypedRegimeOverallEligibility = "VALID" | "WARNING" | "WITHHELD";
+
 export interface MifTypedRegimeEvidence {
   contractVersion: typeof MIF_TYPED_REGIME_EVIDENCE_VERSION;
   contractId: typeof MIF_MARKET_REGIME_CONTRACT_ID;
@@ -21,10 +23,15 @@ export interface MifTypedRegimeEvidence {
   assessmentId: string;
   inputIdentity: string;
   consumedSeriesIdentity: string | null;
+  policyId: string | null;
+  policyVersion: string | null;
+  atrMethod: string | null;
   providerId: string;
   providerSymbol: string;
   timeframe: string;
   status: string;
+  overallEligibility: MifTypedRegimeOverallEligibility;
+  analyticalEligible: boolean;
   direction: string;
   structure: string;
   volatility: string;
@@ -38,15 +45,24 @@ export interface MifTypedRegimeEvidence {
     breakout: string;
     volatility: string;
   };
+  range: {
+    high: number | null;
+    low: number | null;
+    widthAtr: number | null;
+  };
   breakout: {
     state: string;
     direction: string;
     boundary: number | null;
     atrAnchor: number | null;
     occurrenceIdentity: string | null;
+    confirmationUsableTime: number | null;
+    historicallyConfirmed: boolean;
+    insufficientPrior: boolean;
   };
   volatilityEvidence: {
     atr: number | null;
+    atrBaseline: number | null;
     atrRatio: number | null;
     classification: string;
     baselineSampleCount: number;
@@ -95,6 +111,17 @@ export function buildTypedRegimeEvidence(
     limitations.push("STRUCTURE_UNKNOWN");
   }
 
+  const overallEligibility: MifTypedRegimeOverallEligibility =
+    assessment.status === "VALID"
+      ? "VALID"
+      : assessment.status === "WARNING" || assessment.status === "DEGRADED"
+        ? "WARNING"
+        : "WITHHELD";
+  const analyticalEligible =
+    assessment.status === "VALID"
+    || assessment.status === "WARNING"
+    || assessment.status === "DEGRADED";
+
   return {
     contractVersion: MIF_TYPED_REGIME_EVIDENCE_VERSION,
     contractId: MIF_MARKET_REGIME_CONTRACT_ID,
@@ -104,10 +131,15 @@ export function buildTypedRegimeEvidence(
     assessmentId: assessment.assessmentId,
     inputIdentity: assessment.inputIdentity,
     consumedSeriesIdentity: assessment.consumedSeriesIdentity ?? null,
+    policyId: assessment.policyId ?? null,
+    policyVersion: assessment.policyVersion ?? null,
+    atrMethod: assessment.diagnostics?.atrMethodId ?? null,
     providerId: assessment.providerId,
     providerSymbol: assessment.providerSymbol,
     timeframe: assessment.timeframe,
     status: assessment.status,
+    overallEligibility,
+    analyticalEligible,
     direction: assessment.direction,
     structure: assessment.structure,
     volatility: assessment.volatility,
@@ -121,15 +153,24 @@ export function buildTypedRegimeEvidence(
       breakout: assessment.dimensionAvailability?.breakout ?? "UNKNOWN",
       volatility: assessment.dimensionAvailability?.volatility ?? "UNKNOWN",
     },
+    range: {
+      high: assessment.rangeEvidence?.high ?? null,
+      low: assessment.rangeEvidence?.low ?? null,
+      widthAtr: assessment.rangeEvidence?.widthAtr ?? null,
+    },
     breakout: {
       state: assessment.breakoutEvidence?.state ?? "NONE",
       direction: assessment.breakoutEvidence?.direction ?? "UNKNOWN",
       boundary: assessment.breakoutEvidence?.boundary ?? null,
       atrAnchor: assessment.breakoutEvidence?.atrAnchor ?? null,
       occurrenceIdentity: assessment.breakoutEvidence?.occurrenceIdentity ?? null,
+      confirmationUsableTime: assessment.breakoutEvidence?.confirmationUsableTime ?? null,
+      historicallyConfirmed: assessment.breakoutEvidence?.historicallyConfirmed ?? false,
+      insufficientPrior: assessment.breakoutEvidence?.insufficientPrior ?? false,
     },
     volatilityEvidence: {
       atr: assessment.volatilityEvidence?.atr ?? null,
+      atrBaseline: assessment.volatilityEvidence?.atrBaseline ?? null,
       atrRatio: assessment.volatilityEvidence?.atrRatio ?? null,
       classification: assessment.volatilityEvidence?.classification ?? "UNKNOWN",
       baselineSampleCount: assessment.volatilityEvidence?.baselineSampleCount ?? 0,

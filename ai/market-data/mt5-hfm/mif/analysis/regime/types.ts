@@ -120,6 +120,12 @@ export interface MifBreakoutEvidence {
   buffer: number | null;
   /** Stable occurrence identity when a break is recognized. */
   occurrenceIdentity: string | null;
+  /** Open time (sec) of the bar that confirmed follow-through, when applicable. */
+  confirmationUsableTime?: number | null;
+  /** True when a break was historically confirmed even if current state is FAILED/NONE. */
+  historicallyConfirmed?: boolean;
+  /** True when prior-window length is below policy.lookbackBars. */
+  insufficientPrior?: boolean;
 }
 
 export interface MifVolatilityEvidence {
@@ -138,7 +144,7 @@ export type MifRegimeStructureMode = "GRAPH" | "STANDALONE" | "NONE";
 export interface MifRegimeDimensionAvailability {
   trend: "AVAILABLE" | "WITHHELD" | "UNKNOWN";
   range: "AVAILABLE" | "WITHHELD" | "UNKNOWN";
-  breakout: "AVAILABLE" | "WITHHELD" | "UNKNOWN";
+  breakout: "AVAILABLE" | "WITHHELD" | "UNKNOWN" | "UNAVAILABLE";
   volatility: "AVAILABLE" | "WITHHELD" | "UNKNOWN";
 }
 

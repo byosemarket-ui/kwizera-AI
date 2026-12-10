@@ -217,15 +217,35 @@ describe("Phase 5D.5 — pipeline validation / failures", () => {
     expect(r.analysisStatus).toBe("FAILED_UPSTREAM_DATA");
   });
 
-  it("applies STALE_CANDLES when comparable tip close is known-stale", () => {
+  it("applies STALE_CANDLES when authoritative tip close is known-stale", () => {
+    const bars = barsForTf("H1", 80, { withUtcAuthority: true });
+    const adapted = adaptHfmHistoricalBars(bars, {
+      symbol: "XAUUSD",
+      timeframe: "H1",
+      nowUtcSec: T0 + 100 * 3600,
+    });
+    const candles = adapted.candles.map((c) => ({
+      ...c,
+      timebase: "UTC" as const,
+      closeTimeSec: c.openTimeSec + 3600,
+      openTimeUtc: c.openTimeUtc ?? c.openTimeSec,
+    }));
     const r = runMifHfmOpportunityPipelineFromSeries({
       providerSymbol: "XAUUSD",
       timeframes: ["H1"],
-      series: multiTfSeries(["H1"], { withUtcAuthority: true }),
+      series: [{
+        timeframe: "H1",
+        bars,
+        candles,
+        freshness: "LIVE",
+        source: "HFM_MT5",
+        newestTimestampSec: candles[candles.length - 1]!.openTimeSec,
+      }],
       assessmentTimestamp: "2099-01-01T00:00:00.000Z",
       maxCandleAgeSec: 3600,
     });
     expect(r.failureCodes).toContain("STALE_CANDLES");
+    expect(r.resolvedTimeframes).not.toContain("H1");
   });
 
   it("applies UNKNOWN_FRESHNESS when tip closure authority is unknown", () => {

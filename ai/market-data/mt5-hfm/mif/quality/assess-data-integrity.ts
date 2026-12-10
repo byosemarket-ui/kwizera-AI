@@ -25,6 +25,7 @@ import { detectDuplicateCandles } from "./duplicate-detector.js";
 import { detectCandleGaps } from "./gap-detector.js";
 import { validateCandleOhlcIntegrity } from "./ohlc-validator.js";
 import { sessionCalendarUncertaintyFinding } from "./session-uncertainty.js";
+import { computeRegimeAuthorityBindDigest } from "../analysis/regime/stable-identity.js";
 import { computeStep1InputIdentity } from "./stable-identity.js";
 import type {
   AssessDataIntegrityInput,
@@ -259,6 +260,7 @@ export function assessMifDataIntegrity(
     contractVersion: MIF_QUALITY_CONTRACT_VERSION,
     assessmentId: input.assessmentId ?? `step1:${inputIdentity.slice(0, 16)}`,
     inputIdentity,
+    regimeAuthorityBindDigest: computeRegimeAuthorityBindDigest(candles),
     scope: "step1-data-integrity",
     providerId: MIF_PROVIDER_ID,
     providerSymbol: symbol,
