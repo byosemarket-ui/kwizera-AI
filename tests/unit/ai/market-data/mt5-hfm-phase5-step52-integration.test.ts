@@ -205,9 +205,17 @@ describe("Phase 5 Step 5.2 — integration wiring", () => {
       },
       { skipProbability: true, skipRanking: true },
     );
-    expect(result.regime.status).not.toBe("INSUFFICIENT_DATA");
-    expect(result.regime.structureMode).toBe("GRAPH");
+    // Public pipeline exposes regime via timeframeSnapshots (not a top-level regime object).
+    const snap = result.timeframeSnapshots.find((s) => s.timeframe === "H1");
+    expect(snap).toBeTruthy();
+    expect(snap!.regimeStatus).not.toBe("INSUFFICIENT_DATA");
+    expect(snap!.regimeStatus).not.toBeNull();
+    expect(["VALID", "WARNING", "DEGRADED"]).toContain(snap!.regimeStatus);
+    const limitations = snap!.regimeLimitations ?? [];
+    expect(limitations.join(";")).not.toMatch(/GRAPH_INAPPLICABLE/);
+    expect(result.contextSummary?.hasRegime).toBe(true);
     // Regime must not hard-block OD evaluation solely due to false graph fingerprint mismatch.
-    expect(["VALID", "WARNING", "DEGRADED"]).toContain(result.regime.status);
+    expect(result.failureCodes).not.toContain("GRAPH_INAPPLICABLE");
+    expect(["OK", "OK_EMPTY_CANDIDATES", "PARTIAL_DEGRADED"]).toContain(result.analysisStatus);
   });
 });
