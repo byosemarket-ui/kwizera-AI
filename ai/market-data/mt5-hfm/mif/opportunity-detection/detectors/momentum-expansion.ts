@@ -1,8 +1,8 @@
 /**
- * Phase 5D Step 10 — Momentum Expansion Opportunity Detector.
- * Directional expansion from PARTIAL PRICE_DISPLACEMENT + VOLATILITY + MARKET_REGIME.
- * MOMENTUM oscillator family remains PLANNED — never fabricated.
- * Volatility-only / large-candle-only / direction-without-expansion never create candidates.
+ * Phase 5D Step 10 / Phase 6 Step 6.2 — Momentum Expansion Opportunity Detector.
+ * Strict production requires dedicated A5 (mif-momentum) EXPANDING + dedicated A6
+ * (mif-price-displacement) confirmed directional displacement with coherent direction.
+ * Volatility-only / generic candle-only / regime proxy never create strict candidates.
  */
 import { MIF_OPPORTUNITY_DETECTION_POLICY_VERSION } from "../contracts.js";
 import { buildOpportunityCandidate } from "../build-candidate.js";
@@ -26,31 +26,47 @@ import {
 } from "./shared.js";
 
 const STRATEGY_ID = "MOMENTUM_EXPANSION" as const;
-const STRATEGY_DEFINITION_VERSION = "1.0.0";
+const STRATEGY_DEFINITION_VERSION = "1.1.0";
 
 /** Mapped expansion observation labels (notes → detector vocabulary). */
 type ExpansionPhase =
   | "MOMENTUM_BUILDING"
   | "MOMENTUM_EXPANDING"
+  | "MOMENTUM_WEAKENING"
   | "MOMENTUM_EXHAUSTING"
   | "MOMENTUM_CONFLICTING"
+  | "MOMENTUM_STABLE"
+  | "MOMENTUM_FLAT"
+  | "DISPLACEMENT_CONFIRMED"
   | "INSUFFICIENT_EVIDENCE";
 
 function mapPhase(raw: string | null): ExpansionPhase {
   if (raw === "EXPANDING" || raw === "EXPANSION" || raw === "MOMENTUM_EXPANDING") {
     return "MOMENTUM_EXPANDING";
   }
+  if (raw === "DISPLACEMENT_CONFIRMED") {
+    return "DISPLACEMENT_CONFIRMED";
+  }
   if (raw === "BUILDING" || raw === "MOMENTUM_BUILDING" || raw === "BUILD") {
     return "MOMENTUM_BUILDING";
+  }
+  // P06-F012 — preserve WEAKENING distinct from EXHAUSTING.
+  if (raw === "WEAKENING" || raw === "MOMENTUM_WEAKENING") {
+    return "MOMENTUM_WEAKENING";
   }
   if (
     raw === "EXHAUSTING"
     || raw === "EXHAUSTION"
     || raw === "EXHAUSTED"
     || raw === "MOMENTUM_EXHAUSTING"
-    || raw === "WEAKENING"
   ) {
     return "MOMENTUM_EXHAUSTING";
+  }
+  if (raw === "STABLE" || raw === "MOMENTUM_STABLE") {
+    return "MOMENTUM_STABLE";
+  }
+  if (raw === "FLAT" || raw === "MOMENTUM_FLAT") {
+    return "MOMENTUM_FLAT";
   }
   if (raw === "CONFLICTING" || raw === "CONFLICT" || raw === "MOMENTUM_CONFLICTING") {
     return "MOMENTUM_CONFLICTING";
@@ -66,6 +82,10 @@ function parseDisplacement(notes: string | undefined): {
   magnitude: string | null;
   closeState: string | null;
   candleOnly: boolean;
+  dedicatedA6: boolean;
+  dedicatedNonStructural: boolean;
+  confirmed: boolean | null;
+  regimeProxy: boolean;
   invalid: boolean;
 } {
   const direction =
@@ -104,6 +124,17 @@ function parseDisplacement(notes: string | undefined): {
   const candleOnly =
     noteValue(notes, "candleOnly") === "TRUE"
     || noteValue(notes, "largeCandleOnly") === "TRUE";
+  const dedicatedA6 =
+    noteValue(notes, "dedicatedA6") === "TRUE"
+    || noteValue(notes, "engine") === "mif-price-displacement"
+    || (notes ?? "").includes("engine=mif-price-displacement");
+  const dedicatedNonStructural = noteValue(notes, "dedicatedNonStructural") === "TRUE";
+  const confirmedRaw = noteValue(notes, "confirmed");
+  const confirmed =
+    confirmedRaw === "TRUE" ? true : confirmedRaw === "FALSE" ? false : null;
+  const regimeProxy =
+    (notes ?? "").includes("PARTIAL from regime")
+    || noteValue(notes, "PARTIAL") === "TRUE";
   const quality = noteValue(notes, "quality") ?? "VALID";
   const invalid =
     quality === "INVALID"
@@ -118,6 +149,10 @@ function parseDisplacement(notes: string | undefined): {
     magnitude,
     closeState,
     candleOnly,
+    dedicatedA6,
+    dedicatedNonStructural,
+    confirmed,
+    regimeProxy,
     invalid,
   };
 }
@@ -149,11 +184,14 @@ function parseVolatility(notes: string | undefined): {
   return { state, expanding, directional, invalid };
 }
 
-function parseOptionalMomentum(notes: string | undefined): {
+function parseDedicatedMomentum(notes: string | undefined): {
   present: boolean;
   direction: string | null;
   phase: ExpansionPhase;
   fabricated: boolean;
+  confirmedEligible: boolean | null;
+  dedicatedA5: boolean;
+  conflicting: boolean;
 } {
   if (!notes) {
     return {
@@ -161,6 +199,9 @@ function parseOptionalMomentum(notes: string | undefined): {
       direction: null,
       phase: "INSUFFICIENT_EVIDENCE",
       fabricated: false,
+      confirmedEligible: null,
+      dedicatedA5: false,
+      conflicting: false,
     };
   }
   if (noteValue(notes, "fabricated") === "TRUE") {
@@ -169,6 +210,9 @@ function parseOptionalMomentum(notes: string | undefined): {
       direction: null,
       phase: "INSUFFICIENT_EVIDENCE",
       fabricated: true,
+      confirmedEligible: false,
+      dedicatedA5: false,
+      conflicting: false,
     };
   }
   const direction = noteValue(notes, "direction");
@@ -177,21 +221,34 @@ function parseOptionalMomentum(notes: string | undefined): {
       ?? noteValue(notes, "momentumPhase")
       ?? noteValue(notes, "state"),
   );
-  return { present: true, direction, phase, fabricated: false };
+  const confirmedEligibleRaw = noteValue(notes, "confirmedEligible");
+  const confirmedEligible =
+    confirmedEligibleRaw === "TRUE"
+      ? true
+      : confirmedEligibleRaw === "FALSE"
+        ? false
+        : null;
+  const dedicatedA5 =
+    noteValue(notes, "dedicatedA5") === "TRUE"
+    || noteValue(notes, "engine") === "mif-momentum"
+    || (notes ?? "").includes("rocMethod=percent_change");
+  const conflicting = noteValue(notes, "conflictingIndicators") === "TRUE";
+  return {
+    present: true,
+    direction,
+    phase,
+    fabricated: false,
+    confirmedEligible,
+    dedicatedA5,
+    conflicting,
+  };
 }
 
-function hasDocumentedExpansion(d: ReturnType<typeof parseDisplacement>): boolean {
-  if (d.phase === "MOMENTUM_EXPANDING") return true;
-  if (d.atrExpand === true) return true;
-  if (d.expand === true) return true;
-  if (
-    d.magnitude === "EXPANDING"
-    || d.magnitude === "STRONG"
-    || d.magnitude === "EXPANSION"
-  ) {
-    // Magnitude alone without expand/phase/atrExpand is not enough — caller checks.
-    return false;
-  }
+function hasDocumentedDisplacement(d: ReturnType<typeof parseDisplacement>): boolean {
+  // Strict: confirmed dedicated directional displacement — not TR expansion alone.
+  if (d.confirmed === true && d.dedicatedA6) return true;
+  if (d.phase === "DISPLACEMENT_CONFIRMED" && d.dedicatedA6) return true;
+  if (d.dedicatedNonStructural && d.confirmed === true) return true;
   return false;
 }
 
@@ -310,7 +367,18 @@ function evaluateMomentumExpansion(context: MifOpportunityDetectionContext): {
       diagnostics: "invalid price displacement",
     };
   }
-  if (displacement.candleOnly) {
+  // P06-F004 — regime proxy cannot strictly qualify.
+  if (displacement.regimeProxy || !displacement.dedicatedA6) {
+    return {
+      candidate: null,
+      warnings: [...warnings, "dedicated A6 mif-price-displacement required"],
+      diagnostics: "regime proxy / non-dedicated displacement is not strict Momentum Expansion",
+    };
+  }
+
+  // P06-F001 — generic candle-only (no dedicated confirmed non-structural) still rejected.
+  // Dedicated confirmed non-structural A6 may proceed when A5 also qualifies.
+  if (displacement.candleOnly && !displacement.dedicatedNonStructural) {
     return {
       candidate: null,
       warnings: [...warnings, "large candle alone is insufficient"],
@@ -330,26 +398,11 @@ function evaluateMomentumExpansion(context: MifOpportunityDetectionContext): {
     };
   }
 
-  // Exhaustion ≠ fresh expansion.
-  if (displacement.phase === "MOMENTUM_EXHAUSTING") {
+  if (displacement.confirmed === false) {
     return {
       candidate: null,
-      warnings: [...warnings, "momentum exhausting — not fresh expansion"],
-      diagnostics: "MOMENTUM_EXHAUSTING rejects expansion candidate",
-    };
-  }
-  if (displacement.phase === "MOMENTUM_CONFLICTING") {
-    return {
-      candidate: null,
-      warnings: [...warnings, "conflicting momentum evidence"],
-      diagnostics: "MOMENTUM_CONFLICTING — no expansion candidate",
-    };
-  }
-  if (displacement.phase === "MOMENTUM_BUILDING") {
-    return {
-      candidate: null,
-      warnings: [...warnings, "momentum building without documented expansion"],
-      diagnostics: "MOMENTUM_BUILDING — positive momentum without expansion is not a candidate",
+      warnings: [...warnings, "A6 confirmed=false"],
+      diagnostics: "unconfirmed displacement cannot qualify Momentum Expansion",
     };
   }
 
@@ -370,46 +423,32 @@ function evaluateMomentumExpansion(context: MifOpportunityDetectionContext): {
     };
   }
 
-  // Expansion must be documented — direction/magnitude alone insufficient.
-  const expanding = hasDocumentedExpansion(displacement);
-  if (!expanding) {
-    // Positive/negative momentum without expansion.
-    if (
-      displacement.magnitude === "WEAK"
-      || displacement.magnitude === "MODERATE"
-      || displacement.magnitude === "NONE"
-      || displacement.magnitude == null
-      || displacement.expand === false
-      || displacement.atrExpand === false
-      || displacement.phase === "INSUFFICIENT_EVIDENCE"
-    ) {
-      return {
-        candidate: null,
-        warnings: [
-          ...warnings,
-          "directional momentum without documented expansion (atrExpand/expand/phase=EXPANDING)",
-        ],
-        diagnostics: "momentum without expansion does not create a candidate",
-      };
-    }
+  // Confirmed dedicated displacement required — TR expansion alone insufficient (P06-F020).
+  const displacementOk = hasDocumentedDisplacement(displacement);
+  if (!displacementOk) {
     return {
       candidate: null,
-      warnings,
-      diagnostics: "expansion not established from displacement notes",
+      warnings: [
+        ...warnings,
+        "dedicated confirmed directional displacement required (range expansion alone insufficient)",
+      ],
+      diagnostics: "A6 confirmed dedicated displacement not established",
     };
   }
 
-  // Magnitude must be present and not INVALID when expansion is claimed.
+  // Magnitude must be finite numeric body/ATR (not categorical NONE/INVALID).
+  const magnitudeNum = displacement.magnitude != null ? Number(displacement.magnitude) : NaN;
   if (
     displacement.magnitude == null
     || displacement.magnitude === "MISSING"
     || displacement.magnitude === "INVALID"
     || displacement.magnitude === "NONE"
+    || (Number.isFinite(magnitudeNum) && !(magnitudeNum > 0))
   ) {
     return {
       candidate: null,
-      warnings: [...warnings, "momentum magnitude missing or invalid"],
-      diagnostics: "cannot claim expansion without documented magnitude",
+      warnings: [...warnings, "displacement magnitude missing, invalid, or non-positive"],
+      diagnostics: "cannot claim expansion without positive numeric body/ATR magnitude",
     };
   }
 
@@ -455,41 +494,81 @@ function evaluateMomentumExpansion(context: MifOpportunityDetectionContext): {
     };
   }
 
-  // Optional PLANNED momentum family — never fabricate; reject fabricated notes.
-  const momentumEv = findEvidenceById(context, "me.momentum");
-  if (momentumEv) {
-    if (momentumEv.presence === "PRESENT") {
-      const mom = parseOptionalMomentum(momentumEv.notes);
-      if (mom.fabricated) {
-        return {
-          candidate: null,
-          warnings: [...warnings, "fabricated MOMENTUM oscillator notes rejected"],
-          diagnostics: "MOMENTUM family is PLANNED — do not fabricate acceleration/oscillator values",
-        };
-      }
-      if (mom.phase === "MOMENTUM_EXHAUSTING" || mom.phase === "MOMENTUM_CONFLICTING") {
-        return {
-          candidate: null,
-          warnings: [...warnings, `optional me.momentum phase=${mom.phase}`],
-          diagnostics: "optional MOMENTUM evidence conflicts with expansion thesis",
-        };
-      }
-      if (
-        mom.direction
-        && ((bullish && (mom.direction === "DOWN" || mom.direction === "SELL"))
-          || (bearish && (mom.direction === "UP" || mom.direction === "BUY")))
-      ) {
-        warnings.push("optional me.momentum direction conflicts with displacement — retained");
-      }
-    }
-  }
-
-  // Volatility-only directional=false with no independent expansion already handled;
-  // if vol claims non-directional and displacement somehow weak — keep vol as context only.
-  if (vol.directional === false && !expanding) {
+  // Strict dedicated A5 required (P06-F001/F021 contract).
+  const momentumEv =
+    findEvidenceById(context, "me.momentum")
+    ?? findEvidenceByFamily(context, "MOMENTUM");
+  if (!isPresentUsable(momentumEv)) {
     return {
       candidate: null,
-      warnings: [...warnings, "non-directional volatility without expansion"],
+      warnings: [...warnings, "dedicated A5 MOMENTUM evidence required"],
+      diagnostics: "missing dedicated mif-momentum assessment — no strict Momentum Expansion",
+    };
+  }
+  const mom = parseDedicatedMomentum(momentumEv!.notes);
+  if (mom.fabricated) {
+    return {
+      candidate: null,
+      warnings: [...warnings, "fabricated MOMENTUM notes rejected"],
+      diagnostics: "fabricated MOMENTUM evidence rejected",
+    };
+  }
+  if (!mom.dedicatedA5) {
+    return {
+      candidate: null,
+      warnings: [...warnings, "dedicated A5 producer identity required"],
+      diagnostics: "MOMENTUM evidence lacks dedicated A5 provenance",
+    };
+  }
+  if (mom.confirmedEligible === false) {
+    return {
+      candidate: null,
+      warnings: [...warnings, "A5 confirmedEligible=false"],
+      diagnostics: "A5 not confirmed-eligible under quality allow-list",
+    };
+  }
+  if (mom.phase !== "MOMENTUM_EXPANDING") {
+    return {
+      candidate: null,
+      warnings: [...warnings, `A5 phase=${mom.phase} — not EXPANDING`],
+      diagnostics: `A5 phase=${mom.phase} rejects fresh Momentum Expansion`,
+    };
+  }
+  if (mom.conflicting || mom.phase === "MOMENTUM_CONFLICTING") {
+    return {
+      candidate: null,
+      warnings: [...warnings, "A5 conflicting indicators"],
+      diagnostics: "conflicting A5 indicators withhold Momentum Expansion",
+    };
+  }
+  if (
+    mom.direction
+    && ((bullish && (mom.direction === "DOWN" || mom.direction === "SELL" || mom.direction === "BEARISH"))
+      || (bearish && (mom.direction === "UP" || mom.direction === "BUY" || mom.direction === "BULLISH")))
+  ) {
+    return {
+      candidate: null,
+      warnings: [...warnings, "A5/A6 opposing direction"],
+      diagnostics: "opposing dedicated A5 and A6 directions withhold qualification",
+    };
+  }
+  if (
+    mom.direction
+    && ((bullish && mom.direction !== "UP" && mom.direction !== "BUY" && mom.direction !== "BULLISH")
+      || (bearish && mom.direction !== "DOWN" && mom.direction !== "SELL" && mom.direction !== "BEARISH"))
+  ) {
+    return {
+      candidate: null,
+      warnings: [...warnings, "A5 direction incoherent with A6"],
+      diagnostics: "A5 direction does not support A6 displacement side",
+    };
+  }
+
+  // Volatility-only directional=false cannot substitute for A5 expansion.
+  if (vol.directional === false && mom.phase !== "MOMENTUM_EXPANDING") {
+    return {
+      candidate: null,
+      warnings: [...warnings, "non-directional volatility without A5 expansion"],
       diagnostics: "volatility expansion without directional momentum rejected",
     };
   }
@@ -619,8 +698,9 @@ function evaluateMomentumExpansion(context: MifOpportunityDetectionContext): {
 
   const status = transitionOrSoft ? "NEEDS_CONFIRMATION" : "DETECTED";
 
-  const supportingEvidenceIds = [
+  const supporting = [
     "me.displacement",
+    "me.momentum",
     "me.vol",
     "me.regime",
     "me.quality",
@@ -635,21 +715,22 @@ function evaluateMomentumExpansion(context: MifOpportunityDetectionContext): {
     findEvidenceById(context, "me.regime"),
     momentumEv,
   ]) {
-    if (e && isPresentUsable(e) && !supportingEvidenceIds.includes(e.evidenceId)) {
-      supportingEvidenceIds.push(e.evidenceId);
+    if (e && isPresentUsable(e) && !supporting.includes(e.evidenceId)) {
+      supporting.push(e.evidenceId);
     }
   }
 
   const thesis =
     direction === "BUY"
-      ? "Potential bullish momentum expansion with ATR-normalized displacement"
-      : "Potential bearish momentum expansion with ATR-normalized displacement";
+      ? "Potential bullish momentum expansion with dedicated A5+A6 evidence"
+      : "Potential bearish momentum expansion with dedicated A5+A6 evidence";
   const rationale = [
-    `Displacement phase=${displacement.phase} direction=${displacement.direction} atrExpand=${displacement.atrExpand} expand=${displacement.expand} magnitude=${displacement.magnitude} (PRICE_DISPLACEMENT PARTIAL).`,
+    `A6 kind/phase=${displacement.phase} direction=${displacement.direction} confirmed=${displacement.confirmed} magnitude=${displacement.magnitude} dedicatedA6=${displacement.dedicatedA6}.`,
+    `A5 phase=${mom.phase} direction=${mom.direction} confirmedEligible=${mom.confirmedEligible}.`,
     `Volatility state=${vol.state} expanding=${vol.expanding} (context only — not directional alone).`,
     `Regime structure=${regime.structure} direction=${regime.direction} volatility=${regime.volatility}.`,
     mtf.source !== "absent" ? `MTF relation=${mtf.relation}.` : "MTF optional evidence not supplied.",
-    "MOMENTUM oscillator family is PLANNED — not fabricated. Large candle / vol-only / direction-without-expansion never confirm. Not a win probability.",
+    "Strict qualification uses dedicated A5 EXPANDING + dedicated A6 confirmed displacement. Generic candle-only / regime proxy rejected. Not a win probability.",
   ].join(" ");
 
   const candidate = buildOpportunityCandidate({
@@ -663,13 +744,13 @@ function evaluateMomentumExpansion(context: MifOpportunityDetectionContext): {
     status,
     thesis,
     rationale,
-    supportingEvidenceIds,
+    supportingEvidenceIds: supporting,
     conflictingEvidenceIds,
     requiredConfirmations: ["me.atr_displace"],
     invalidationConditions: ["me.exhaustion"],
     knownLimitations: [
-      "MOMENTUM oscillator family is PLANNED — expansion inferred from PARTIAL displacement + volatility + regime.",
-      "Does not invent acceleration, RSI/MACD, or HFM tick volume as global FX volume.",
+      "Requires dedicated A5 EXPANDING and dedicated A6 confirmed directional displacement.",
+      "Does not invent HFM tick volume as global FX volume.",
       "Does not treat expansion magnitude as trade success probability.",
       "Analytical candidate only — not executable.",
     ],
@@ -683,7 +764,7 @@ function evaluateMomentumExpansion(context: MifOpportunityDetectionContext): {
     candidate,
     warnings,
     diagnostics:
-      `momentum-expansion candidate direction=${direction} status=${status} phase=${displacement.phase}`,
+      `momentum-expansion candidate direction=${direction} status=${status} a5=${mom.phase} a6=${displacement.phase}`,
   };
 }
 
@@ -702,7 +783,7 @@ export const mifMomentumExpansionDetector: MifOpportunityDetector = {
   ],
   supportedSymbols: null,
   notes:
-    "Phase 5D Step 10 — momentum expansion via PARTIAL displacement+volatility+regime; CLOSED confirmation; MOMENTUM PLANNED.",
+    "Phase 6 Step 6.2 — strict Momentum Expansion via dedicated A5+A6; CLOSED confirmation; regime proxy and generic candle-only rejected.",
   placesOrders: false,
   mutatesBroker: false,
   acceptsForExecution: false,

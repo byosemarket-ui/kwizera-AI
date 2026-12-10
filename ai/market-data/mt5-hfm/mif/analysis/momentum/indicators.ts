@@ -1,5 +1,5 @@
 /**
- * Phase 5D.6 — deterministic momentum indicators on CLOSED closes only.
+ * Phase 5D.6 / Phase 6 Step 6.2 — deterministic momentum indicators on CLOSED closes only.
  *
  * ROC(period): 100 * (close[i] - close[i-period]) / close[i-period]
  *   Units: percent. Warm-up: needs period prior closed bars.
@@ -12,13 +12,28 @@
  *
  * Never uses tickVolume as global FX volume.
  * Never fabricates values during warm-up (returns null).
+ * Invalid periods never report warmUpComplete=true (P06-F015/F022).
  */
+
+function isValidPeriod(period: number): boolean {
+  return typeof period === "number" && Number.isFinite(period) && Number.isInteger(period) && period >= 1;
+}
+
+function allFiniteCloses(closes: readonly number[], from: number, toExclusive: number): boolean {
+  for (let i = from; i < toExclusive; i++) {
+    if (!Number.isFinite(closes[i]!)) return false;
+  }
+  return true;
+}
 
 export function rateOfChange(
   closes: readonly number[],
   period: number,
 ): { value: number | null; warmUpComplete: boolean } {
-  if (period < 1 || closes.length <= period) {
+  if (!isValidPeriod(period)) {
+    return { value: null, warmUpComplete: false };
+  }
+  if (closes.length <= period) {
     return { value: null, warmUpComplete: false };
   }
   const cur = closes[closes.length - 1]!;
@@ -33,7 +48,13 @@ export function wilderRsi(
   closes: readonly number[],
   period: number,
 ): { value: number | null; warmUpComplete: boolean } {
-  if (period < 1 || closes.length < period + 1) {
+  if (!isValidPeriod(period)) {
+    return { value: null, warmUpComplete: false };
+  }
+  if (closes.length < period + 1) {
+    return { value: null, warmUpComplete: false };
+  }
+  if (!allFiniteCloses(closes, 0, closes.length)) {
     return { value: null, warmUpComplete: false };
   }
   let gainSum = 0;
@@ -63,6 +84,7 @@ export function priorRateOfChange(
   closes: readonly number[],
   period: number,
 ): number | null {
+  if (!isValidPeriod(period)) return null;
   if (closes.length <= period + 1) return null;
   return rateOfChange(closes.slice(0, -1), period).value;
 }

@@ -6,11 +6,11 @@
  */
 export const MIF_PRICE_DISPLACEMENT_CONTRACT_ID =
   "kwizera.mif.price-displacement.v1" as const;
-export const MIF_PRICE_DISPLACEMENT_CONTRACT_VERSION = "1.0.0" as const;
+export const MIF_PRICE_DISPLACEMENT_CONTRACT_VERSION = "1.1.0" as const;
 export const MIF_PRICE_DISPLACEMENT_ENGINE_ID = "mif-price-displacement" as const;
-export const MIF_PRICE_DISPLACEMENT_ENGINE_VERSION = "1.0.0" as const;
+export const MIF_PRICE_DISPLACEMENT_ENGINE_VERSION = "1.1.0" as const;
 export const MIF_PRICE_DISPLACEMENT_POLICY_ID = "mif-hfm-price-displacement" as const;
-export const MIF_PRICE_DISPLACEMENT_POLICY_VERSION = "1.0.0" as const;
+export const MIF_PRICE_DISPLACEMENT_POLICY_VERSION = "1.1.0" as const;
 /** Same ATR method as regime/patterns: SMA of True Range. */
 export const MIF_PRICE_DISPLACEMENT_ATR_METHOD_ID = "SMA_OF_TR" as const;
 

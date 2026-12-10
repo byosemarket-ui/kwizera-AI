@@ -57,6 +57,15 @@ function baseSummary(over: Record<string, unknown> = {}) {
         sourceContractId: null,
       },
       {
+        evidenceId: "me.momentum",
+        family: "MOMENTUM" as const,
+        presence: "PRESENT" as const,
+        qualityStatus: "VALID" as const,
+        closedCandleSatisfied: true,
+        sourceAssessmentId: null,
+        sourceContractId: null,
+      },
+      {
         evidenceId: "me.vol",
         family: "VOLATILITY" as const,
         presence: "PRESENT" as const,
@@ -119,8 +128,16 @@ function meContext(over: Partial<MifOpportunityDetectionContext> = {}): MifOppor
       ev({
         evidenceId: "me.displacement",
         family: "PRICE_DISPLACEMENT",
+        sourceEngine: "mif-price-displacement",
         notes:
-          "direction=UP;phase=EXPANDING;atrExpand=true;expand=true;magnitude=STRONG;closeState=CLOSED",
+          "direction=UP;phase=DISPLACEMENT_CONFIRMED;atrExpand=TRUE;expand=TRUE;magnitude=1.5;magnitudeUnit=body_atr;closeState=CLOSED;confirmed=TRUE;dedicatedA6=TRUE;dedicatedNonStructural=TRUE;candleOnly=FALSE;engine=mif-price-displacement",
+      }),
+      ev({
+        evidenceId: "me.momentum",
+        family: "MOMENTUM",
+        sourceEngine: "mif-momentum",
+        notes:
+          "direction=UP;phase=EXPANDING;confirmedEligible=TRUE;dedicatedA5=TRUE;conflictingIndicators=FALSE;rocMethod=percent_change;fabricated=FALSE",
       }),
       ev({
         evidenceId: "me.vol",
@@ -190,8 +207,16 @@ describe("Phase 5D Step10 — bullish and bearish expansion", () => {
         ev({
           evidenceId: "me.displacement",
           family: "PRICE_DISPLACEMENT",
+          sourceEngine: "mif-price-displacement",
           notes:
-            "direction=DOWN;phase=EXPANDING;atrExpand=true;magnitude=STRONG;closeState=CLOSED",
+            "direction=DOWN;phase=DISPLACEMENT_CONFIRMED;atrExpand=TRUE;expand=TRUE;magnitude=1.5;closeState=CLOSED;confirmed=TRUE;dedicatedA6=TRUE;dedicatedNonStructural=TRUE;candleOnly=FALSE;engine=mif-price-displacement",
+        }),
+        ev({
+          evidenceId: "me.momentum",
+          family: "MOMENTUM",
+          sourceEngine: "mif-momentum",
+          notes:
+            "direction=DOWN;phase=EXPANDING;confirmedEligible=TRUE;dedicatedA5=TRUE;conflictingIndicators=FALSE;rocMethod=percent_change;fabricated=FALSE",
         }),
         ev({ evidenceId: "me.vol", family: "VOLATILITY", notes: "volState=EXTREME" }),
         ev({ evidenceId: "me.regime", family: "MARKET_REGIME", candleState: null }),
@@ -267,7 +292,7 @@ describe("Phase 5D Step10 — volatility, candle, magnitude gates", () => {
           evidenceId: "me.displacement",
           family: "PRICE_DISPLACEMENT",
           notes:
-            "direction=UP;phase=EXPANDING;atrExpand=true;magnitude=STRONG;closeState=CLOSED;candleOnly=true",
+            "direction=UP;phase=EXPANDING;atrExpand=TRUE;magnitude=1.5;closeState=CLOSED;candleOnly=TRUE;confirmed=FALSE;dedicatedA6=FALSE",
         }),
         ev({ evidenceId: "me.vol", family: "VOLATILITY", notes: "volState=HIGH" }),
         ev({ evidenceId: "me.quality", family: "DATA_QUALITY", candleState: null }),
@@ -302,13 +327,14 @@ describe("Phase 5D Step10 — volatility, candle, magnitude gates", () => {
   });
 
   it("rejects fabricated acceleration / MOMENTUM notes", () => {
+    const base = meContext().evidence!;
     const ctx = meContext({
       evidence: [
-        ...meContext().evidence!,
+        ...base.filter((e) => e.evidenceId !== "me.momentum"),
         ev({
           evidenceId: "me.momentum",
           family: "MOMENTUM",
-          notes: "fabricated=true;phase=EXPANDING;direction=UP",
+          notes: "fabricated=TRUE;phase=EXPANDING;direction=UP;dedicatedA5=TRUE",
         }),
       ],
     });
@@ -470,8 +496,16 @@ describe("Phase 5D Step10 — regime interactions", () => {
         ev({
           evidenceId: "me.displacement",
           family: "PRICE_DISPLACEMENT",
+          sourceEngine: "mif-price-displacement",
           notes:
-            "direction=DOWN;phase=EXPANDING;atrExpand=true;magnitude=STRONG;closeState=CLOSED",
+            "direction=DOWN;phase=DISPLACEMENT_CONFIRMED;atrExpand=TRUE;expand=TRUE;magnitude=1.5;closeState=CLOSED;confirmed=TRUE;dedicatedA6=TRUE;dedicatedNonStructural=TRUE;candleOnly=FALSE;engine=mif-price-displacement",
+        }),
+        ev({
+          evidenceId: "me.momentum",
+          family: "MOMENTUM",
+          sourceEngine: "mif-momentum",
+          notes:
+            "direction=DOWN;phase=EXPANDING;confirmedEligible=TRUE;dedicatedA5=TRUE;conflictingIndicators=FALSE;rocMethod=percent_change;fabricated=FALSE",
         }),
         ev({ evidenceId: "me.vol", family: "VOLATILITY", notes: "volState=HIGH" }),
         ev({

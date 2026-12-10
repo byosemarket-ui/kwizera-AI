@@ -115,6 +115,18 @@ jobs:
           tests/unit/ai/market-data/mt5-hfm-phase5-step52-bounded-acceptance.test.ts
           tests/unit/ai/market-data/mt5-hfm-mif-phase5d5-production-integration.test.ts
 
+      - name: Run Phase 6 HFM Momentum Displacement Expansion regressions
+        run: >
+          npx vitest run
+          tests/unit/ai/market-data/mt5-hfm-mif-phase5d6-completion.test.ts
+          tests/unit/ai/market-data/mt5-hfm-mif-phase5d7-completion.test.ts
+          tests/unit/ai/market-data/mt5-hfm-mif-phase5d7-detector-audit.test.ts
+          tests/unit/ai/market-data/mt5-hfm-mif-phase5d-step10-momentum-expansion.test.ts
+          tests/unit/ai/market-data/mt5-hfm-mif-phase5d-step10-integration-safety.test.ts
+          tests/unit/ai/market-data/mt5-hfm-phase6-step62-numerical-authority.test.ts
+          tests/unit/ai/market-data/mt5-hfm-phase6-step62-b9-qualification.test.ts
+          tests/unit/ai/market-data/mt5-hfm-phase6-step62-twelve-timeframe.test.ts
+
       - name: Run Phase 1 HFM Python agent quality checks
         run: |
           python3 -m py_compile services/mt5-hfm-agent/mt5_control.py

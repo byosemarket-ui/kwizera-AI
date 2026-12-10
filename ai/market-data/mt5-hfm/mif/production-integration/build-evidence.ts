@@ -1069,24 +1069,36 @@ export function buildProductionEvidenceRefs(
                   : m?.direction === "UP" || m?.direction === "DOWN"
                     ? m.direction
                     : "NONE";
-            const expanding =
-              m?.trueRangeAtr != null && m.trueRangeAtr >= 1.2;
+            // Range expansion (TR/ATR) is descriptive only — not Momentum Expansion phase.
+            const rangeExpand =
+              m?.trueRangeAtr != null && Number.isFinite(m.trueRangeAtr) && m.trueRangeAtr >= 1.2;
+            // P06-F020 — EXPANDING phase only for confirmed dedicated directional displacement.
             const phase = pd.provisional
               ? "FORMING"
-              : expanding
-                ? "EXPANDING"
-                : pd.confirmed
-                  ? "EXPANDING"
-                  : "STABLE";
+              : pd.confirmed
+                ? "DISPLACEMENT_CONFIRMED"
+                : "STABLE";
+            const dedicatedNonStructural =
+              pd.confirmed === true
+              && m?.strongCandle === true
+              && !pd.structuralDisplacement;
+            // candleOnly remains a descriptive flag for strong non-structural candles;
+            // generic candle-only without dedicated confirmation stays rejectable by B9.
+            const candleOnly =
+              m?.strongCandle === true
+              && !pd.structuralDisplacement
+              && pd.confirmed !== true;
             notes = [
               `kind=${pd.displacementKind}`,
               `direction=${dir}`,
               `phase=${phase}`,
-              `atrExpand=${expanding ? "TRUE" : "FALSE"}`,
-              `expand=${expanding || pd.confirmed ? "TRUE" : "FALSE"}`,
+              `atrExpand=${rangeExpand ? "TRUE" : "FALSE"}`,
+              `expand=${pd.confirmed ? "TRUE" : "FALSE"}`,
               `magnitude=${m?.bodyAtr ?? "null"}`,
+              `magnitudeUnit=body_atr`,
               `trAtr=${m?.trueRangeAtr ?? "null"}`,
               `atr=${m?.atr ?? "null"}`,
+              `priorAtr=${m?.priorAtr ?? "null"}`,
               `atrPeriod=${m?.atrPeriod ?? pd.calculationParameters.atrPeriod}`,
               `atrMethod=${m?.atrMethodId ?? pd.calculationParameters.atrMethodId}`,
               `atrUnit=price`,
@@ -1095,11 +1107,16 @@ export function buildProductionEvidenceRefs(
               `strongCandle=${m?.strongCandle === true ? "TRUE" : "FALSE"}`,
               `structuralBreak=${m?.structuralBreak === true ? "TRUE" : "FALSE"}`,
               `structuralDisplacement=${pd.structuralDisplacement ? "TRUE" : "FALSE"}`,
-              `candleOnly=${m?.strongCandle && !pd.structuralDisplacement ? "TRUE" : "FALSE"}`,
+              `candleOnly=${candleOnly ? "TRUE" : "FALSE"}`,
+              `dedicatedNonStructural=${dedicatedNonStructural ? "TRUE" : "FALSE"}`,
+              `dedicatedA6=TRUE`,
               `confirmed=${pd.confirmed ? "TRUE" : "FALSE"}`,
+              `confirmedEligible=${pd.confirmedEligible === true ? "TRUE" : "FALSE"}`,
               `provisional=${pd.provisional ? "TRUE" : "FALSE"}`,
               `openTimeSec=${m?.openTimeSec ?? "null"}`,
               `closeTimeSec=${m?.closeTimeSec ?? "null"}`,
+              `assessmentId=${pd.assessmentId}`,
+              `inputIdentity=${pd.inputIdentity}`,
               `engine=mif-price-displacement`,
               `contract=${pd.contractId}@${pd.contractVersion}`,
             ].join("; ");
@@ -1159,10 +1176,23 @@ export function buildProductionEvidenceRefs(
               `PARTIAL from regime displacementAtr — dedicated engine unavailable`,
             ].join("; ");
           } else if (input.priceDisplacement) {
+            // P06-F003 — preserve truthful provenance on ABSENT/withheld dedicated assessments.
             presence = "ABSENT";
             qualityStatus = pdQ === "UNKNOWN" ? "MISSING" : pdQ;
+            sourceEngine = input.priceDisplacement.engineId;
+            sourceContractId = input.priceDisplacement.contractId;
+            sourceContractVersion = input.priceDisplacement.contractVersion;
+            sourcePolicyVersion = input.priceDisplacement.policyVersion;
             sourceAssessmentId = input.priceDisplacement.assessmentId;
-            notes = `PRICE_DISPLACEMENT status=${input.priceDisplacement.status} kind=${input.priceDisplacement.displacementKind}`;
+            sourceInputIdentity = input.priceDisplacement.inputIdentity;
+            notes = [
+              `PRICE_DISPLACEMENT status=${input.priceDisplacement.status}`,
+              `kind=${input.priceDisplacement.displacementKind}`,
+              `confirmed=${input.priceDisplacement.confirmed ? "TRUE" : "FALSE"}`,
+              `engine=${input.priceDisplacement.engineId}`,
+              `assessmentId=${input.priceDisplacement.assessmentId}`,
+              `ABSENT — dedicated assessment present but not presentable`,
+            ].join("; ");
           } else {
             presence = "ABSENT";
             qualityStatus = "MISSING";
@@ -1528,6 +1558,7 @@ export function buildProductionEvidenceRefs(
               `phase=${mom.phase}`,
               roc?.value != null ? `roc=${roc.value}` : null,
               rsi?.value != null ? `rsi=${rsi.value}` : null,
+              mom.priorRoc != null ? `priorRoc=${mom.priorRoc}` : null,
               roc ? `rocPeriod=${roc.period}` : null,
               rsi ? `rsiPeriod=${rsi.period}` : null,
               `rocMethod=percent_change`,
@@ -1539,6 +1570,11 @@ export function buildProductionEvidenceRefs(
                 ? `tipCloseTimeSec=${mom.sourceTipCloseTimeSec}`
                 : null,
               `candleState=${mom.sourceCandleState ?? "CLOSED"}`,
+              `confirmedEligible=${mom.confirmedEligible === true ? "TRUE" : "FALSE"}`,
+              `conflictingIndicators=${mom.conflictingIndicators ? "TRUE" : "FALSE"}`,
+              `dedicatedA5=TRUE`,
+              `assessmentId=${mom.assessmentId}`,
+              `inputIdentity=${mom.inputIdentity}`,
               `fabricated=FALSE`,
               `notWinProbability=TRUE`,
             ].filter(Boolean).join("; ");
