@@ -180,21 +180,53 @@ describe("P02-F001 exact observation revision identity", () => {
     expect(byRevision[0]!.high).toBe(1.1);
   });
 
-  it("graph fingerprint uses adapted consumed series, not raw CLOSED prefix after duplicate skip", () => {
+  it("conflicting CLOSED revisions fail closed (P05-F011; input order is not authority)", () => {
     const base = series(40);
-    const dup = candle(base[10]!.openTimeSec, {
+    const conflict = candle(base[10]!.openTimeSec, {
       high: 500,
       low: 90,
       open: 100,
       close: 100,
       candleState: "CLOSED",
     });
-    const withDup = [...base.slice(0, 10), dup, ...base.slice(10)];
+    const withConflict = [...base.slice(0, 10), conflict, ...base.slice(10)];
+    const adapted = mifCandlesToStructureCandles({
+      candles: withConflict,
+      providerSymbol: "XAUUSD",
+      timeframe: "H1",
+    });
+    expect(adapted.ok).toBe(false);
+    expect(adapted.blocking).toBe(true);
+    expect(adapted.structureCandles).toHaveLength(0);
+    expect(adapted.issues.some((i) => i.code === "CONFLICTING_CLOSED_REVISION")).toBe(true);
+    const ms = assessMifMarketStructure({
+      candles: withConflict,
+      providerSymbol: "XAUUSD",
+      timeframe: "H1",
+      quality: quality(withConflict),
+      assessmentTimestamp: new Date((T0 + 50 * 3600) * 1000).toISOString(),
+    });
+    expect(ms.canonicalSwingGraph).toBeFalsy();
+    expect(ms.status).toBe("INSUFFICIENT_DATA");
+  });
+
+  it("graph fingerprint uses adapted consumed series after identical duplicate dedupe", () => {
+    const base = series(40);
+    const prior = base[10]!;
+    const identicalDup = candle(prior.openTimeSec, {
+      high: prior.high,
+      low: prior.low,
+      open: prior.open,
+      close: prior.close,
+      candleState: "CLOSED",
+    });
+    const withDup = [...base.slice(0, 10), identicalDup, ...base.slice(10)];
     const adapted = mifCandlesToStructureCandles({
       candles: withDup,
       providerSymbol: "XAUUSD",
       timeframe: "H1",
     });
+    expect(adapted.ok).toBe(true);
     expect(adapted.issues.some((i) => i.code === "DUPLICATE_OPEN_TIME")).toBe(true);
     const ms = assessMifMarketStructure({
       candles: withDup,
@@ -207,7 +239,6 @@ describe("P02-F001 exact observation revision identity", () => {
     const consumedId = ms.canonicalSwingGraph!.consumedSeriesContentIdentity;
     expect(typeof consumedId).toBe("string");
     expect(consumedId!.length).toBeGreaterThan(16);
-    // Content identity must match adapted closed OHLC, not the skipped duplicate high=500 path.
     const adaptedClosed = adapted.structureCandles.slice(0, adapted.closedCount).map((c) => ({
       openTimeSec: c.time,
       open: c.open,
