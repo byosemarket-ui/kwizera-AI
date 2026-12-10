@@ -67,6 +67,9 @@ export interface MifAiReasoningContext {
     regimeDirection: string | null;
     regimeStructure: string | null;
     tipCandleState: string | null;
+    regimeVolatility?: string | null;
+    regimeBreakoutState?: string | null;
+    regimeLimitations?: readonly string[] | null;
   }[];
   availableEvidenceIds: readonly string[];
   evidenceSummaries: readonly {

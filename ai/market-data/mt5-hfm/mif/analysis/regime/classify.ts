@@ -1,6 +1,11 @@
 /**
- * Phase 5C Step 2 — deterministic regime classifiers (direction / structure / volatility).
+ * Phase 5 Step 5.2 — deterministic regime classifiers (direction / structure / volatility).
+ * C28 accumulated same-kind pairs (not uninterrupted streaks).
+ * C29 descriptive envelope; containment not used for analytical ranging qualification.
+ * C30 causal prior ATR freeze.
+ * C31 ATR-ratio volatility (not percentiles); tip included in baseline.
  */
+import { createHash } from "node:crypto";
 import type { StructureCandle, StructureSwing } from "../../../../../forex-structure/types.js";
 import { atrAt } from "../../../../../forex-ai/automated-trading/auto-engine/strategy/evaluate.js";
 import { confirmedOnly, isClosedCandle } from "../patterns/geometry.js";
@@ -20,13 +25,39 @@ function closedOnly(candles: readonly StructureCandle[]): StructureCandle[] {
   return candles.filter((c) => isClosedCandle(c));
 }
 
+function swingsInLookbackWindow(
+  swings: readonly StructureSwing[],
+  lookbackStartTime: number,
+): StructureSwing[] {
+  // Include one prior same-kind anchor before the window when needed for the first in-window comparison.
+  const confirmed = confirmedOnly(swings);
+  const inWindow = confirmed.filter((s) => s.time >= lookbackStartTime);
+  if (inWindow.length === 0) return [];
+  const highs = confirmed.filter((s) => s.kind === "HIGH");
+  const lows = confirmed.filter((s) => s.kind === "LOW");
+  const firstIn = inWindow[0]!;
+  const priorHigh = [...highs].reverse().find((s) => s.time < firstIn.time);
+  const priorLow = [...lows].reverse().find((s) => s.time < firstIn.time);
+  const extras: StructureSwing[] = [];
+  if (priorHigh && !inWindow.some((s) => s.time === priorHigh.time && s.kind === "HIGH")) {
+    extras.push(priorHigh);
+  }
+  if (priorLow && !inWindow.some((s) => s.time === priorLow.time && s.kind === "LOW")) {
+    extras.push(priorLow);
+  }
+  return [...extras, ...inWindow].sort((a, b) => a.time - b.time || a.index - b.index);
+}
+
 export function classifyTrend(input: {
   swings: readonly StructureSwing[];
   candles: readonly StructureCandle[];
   atr: number;
   policy: MifMarketRegimePolicy;
 }): MifTrendEvidence {
-  const swings = confirmedOnly(input.swings);
+  const closed = closedOnly(input.candles);
+  const look = closed.slice(-input.policy.lookbackBars);
+  const lookbackStart = look.length > 0 ? look[0]!.time : Number.POSITIVE_INFINITY;
+  const swings = swingsInLookbackWindow(input.swings, lookbackStart);
   const highs = swings.filter((s) => s.kind === "HIGH");
   const lows = swings.filter((s) => s.kind === "LOW");
 
@@ -43,8 +74,6 @@ export function classifyTrend(input: {
     else if (lows[i]!.price < lows[i - 1]!.price) lowerLows++;
   }
 
-  const closed = closedOnly(input.candles);
-  const look = closed.slice(-input.policy.lookbackBars);
   let displacement: number | null = null;
   let displacementAtr: number | null = null;
   if (look.length >= 2) {
@@ -52,25 +81,32 @@ export function classifyTrend(input: {
     displacementAtr = input.atr > 0 ? displacement / input.atr : null;
   }
 
-  let directionHint: MifRegimeDirection = "NEUTRAL";
   const upPairs = Math.min(higherHighs, higherLows);
   const downPairs = Math.min(lowerHighs, lowerLows);
-  if (
+  const upOk =
     upPairs >= input.policy.minTrendSwingPairs
     && displacementAtr != null
-    && displacementAtr >= input.policy.minTrendDisplacementAtr
-  ) {
-    directionHint = "UP";
-  } else if (
+    && displacementAtr >= input.policy.minTrendDisplacementAtr;
+  const downOk =
     downPairs >= input.policy.minTrendSwingPairs
     && displacementAtr != null
-    && displacementAtr <= -input.policy.minTrendDisplacementAtr
-  ) {
-    directionHint = "DOWN";
+    && displacementAtr <= -input.policy.minTrendDisplacementAtr;
+
+  let directionHint: MifRegimeDirection = "NEUTRAL";
+  // Evaluate both-side conflict before directional certainty (P05-F002/C28).
+  if (upOk && downOk) {
+    directionHint = "UNKNOWN";
   } else if (
-    (upPairs >= input.policy.minTrendSwingPairs && downPairs >= input.policy.minTrendSwingPairs)
-    || (upPairs > 0 && downPairs > 0 && Math.abs(upPairs - downPairs) <= 1)
+    upPairs >= input.policy.minTrendSwingPairs
+    && downPairs >= input.policy.minTrendSwingPairs
+    && Math.abs(upPairs - downPairs) <= 1
   ) {
+    directionHint = "UNKNOWN";
+  } else if (upOk) {
+    directionHint = "UP";
+  } else if (downOk) {
+    directionHint = "DOWN";
+  } else if (upPairs > 0 && downPairs > 0 && Math.abs(upPairs - downPairs) <= 1) {
     directionHint = "UNKNOWN";
   }
 
@@ -107,6 +143,8 @@ export function classifyRange(input: {
   const low = Math.min(...closed.map((c) => c.low));
   const width = high - low;
   const widthAtr = input.atr > 0 ? width / input.atr : null;
+  // Descriptive envelope containment (tautological for closes in same window).
+  // Retained for readback only — NOT used for analytical ranging qualification (P05-F001 Approach A).
   const midBand = (high + low) / 2;
   const half = width / 2;
   let inside = 0;
@@ -126,7 +164,9 @@ export function classifyRange(input: {
 
 export function classifyBreakout(input: {
   candles: readonly StructureCandle[];
+  /** Tip ATR (diagnostics only); occurrence threshold uses prior-end ATR. */
   atr: number;
+  atrPeriod: number;
   policy: MifMarketRegimePolicy;
   range: MifRangeEvidence;
 }): MifBreakoutEvidence {
@@ -137,6 +177,9 @@ export function classifyBreakout(input: {
     breakCandleOpenTimeSec: null,
     displacementAtr: null,
     followThroughBars: 0,
+    atrAnchor: null,
+    buffer: null,
+    occurrenceIdentity: null,
   };
   if (input.range.high == null || input.range.low == null) return empty;
 
@@ -145,23 +188,29 @@ export function classifyBreakout(input: {
     return empty;
   }
 
-  // Prior range from lookback excluding the most recent breakoutConfirmBars+fail window tip.
   const tipCount = input.policy.breakoutConfirmBars + input.policy.breakoutFailBars;
-  const body = closed.slice(0, Math.max(0, closed.length - tipCount));
+  const bodyEnd = Math.max(0, closed.length - tipCount);
+  const body = closed.slice(0, bodyEnd);
   const prior = body.slice(-input.policy.lookbackBars);
   if (prior.length < 5) return empty;
 
   const priorHigh = Math.max(...prior.map((c) => c.high));
   const priorLow = Math.min(...prior.map((c) => c.low));
-  // Prior window must look range-like — skip breakout labeling on already-trending legs.
+  const priorEndIndex = bodyEnd - 1;
+  if (priorEndIndex < input.atrPeriod) return empty;
+
+  const highs = closed.map((c) => c.high);
+  const lows = closed.map((c) => c.low);
+  const closes = closed.map((c) => c.close);
+  const atrAnchor = atrAt(highs, lows, closes, input.atrPeriod, priorEndIndex);
+  if (atrAnchor == null || !(atrAnchor > 0)) return empty;
+
   const priorDisp = prior[prior.length - 1]!.close - prior[0]!.close;
-  if (
-    input.atr > 0
-    && Math.abs(priorDisp) / input.atr > input.policy.minTrendDisplacementAtr
-  ) {
+  if (Math.abs(priorDisp) / atrAnchor > input.policy.minTrendDisplacementAtr) {
     return empty;
   }
-  const buf = input.policy.breakoutBufferAtr * input.atr;
+
+  const buf = input.policy.breakoutBufferAtr * atrAnchor;
   const priorEndTime = prior[prior.length - 1]!.time;
   const afterStart = closed.findIndex((c) => c.time > priorEndTime);
   const after = afterStart >= 0 ? closed.slice(afterStart) : [];
@@ -206,40 +255,44 @@ export function classifyBreakout(input: {
   }
 
   const disp =
-    input.atr > 0
+    atrAnchor > 0
       ? (direction === "UP"
-        ? (breakCandle.close - boundary) / input.atr
-        : (boundary - breakCandle.close) / input.atr)
+        ? (breakCandle.close - boundary) / atrAnchor
+        : (boundary - breakCandle.close) / atrAnchor)
       : null;
 
-  if (failed) {
-    return {
-      state: "FAILED",
-      direction,
-      boundary,
-      breakCandleOpenTimeSec: breakCandle.time,
-      displacementAtr: disp,
-      followThroughBars: follow,
-    };
-  }
-  if (follow >= input.policy.breakoutConfirmBars) {
-    return {
-      state: "CONFIRMED",
-      direction,
-      boundary,
-      breakCandleOpenTimeSec: breakCandle.time,
-      displacementAtr: disp,
-      followThroughBars: follow,
-    };
-  }
-  return {
-    state: "POTENTIAL",
+  const occurrenceIdentity = createHash("sha256")
+    .update(
+      JSON.stringify({
+        boundary,
+        direction,
+        breakCandleOpenTimeSec: breakCandle.time,
+        atrAnchor,
+        buffer: buf,
+        priorEndTime,
+      }),
+      "utf8",
+    )
+    .digest("hex");
+
+  const base = {
     direction,
     boundary,
     breakCandleOpenTimeSec: breakCandle.time,
     displacementAtr: disp,
     followThroughBars: follow,
+    atrAnchor,
+    buffer: buf,
+    occurrenceIdentity,
   };
+
+  if (failed) {
+    return { ...base, state: "FAILED" };
+  }
+  if (follow >= input.policy.breakoutConfirmBars) {
+    return { ...base, state: "CONFIRMED" };
+  }
+  return { ...base, state: "POTENTIAL" };
 }
 
 export function classifyVolatility(input: {
@@ -266,8 +319,15 @@ export function classifyVolatility(input: {
   const atrRatio =
     atrBaseline != null && atrBaseline > 0 ? input.atr / atrBaseline : null;
 
+  // Minimum baseline depth: atrPeriod warm-up implies at least 1 tip sample;
+  // independentlyApplicable requires atrPeriod samples in baseline lookback (explicit sufficiency).
+  const minSamples = Math.min(input.atrPeriod, input.policy.atrBaselineLookback);
+  const independentlyApplicable =
+    atrRatio != null
+    && baselineSamples.length >= Math.max(1, Math.min(3, minSamples));
+
   let classification: MifRegimeVolatility = "UNKNOWN";
-  if (atrRatio != null) {
+  if (atrRatio != null && independentlyApplicable) {
     if (atrRatio <= input.policy.volLowMax) classification = "LOW";
     else if (atrRatio <= input.policy.volNormalMax) classification = "NORMAL";
     else if (atrRatio <= input.policy.volHighMax) classification = "HIGH";
@@ -279,6 +339,8 @@ export function classifyVolatility(input: {
     atrBaseline,
     atrRatio,
     classification,
+    baselineSampleCount: baselineSamples.length,
+    independentlyApplicable,
   };
 }
 
@@ -301,7 +363,22 @@ export function resolveStructure(input: {
     && trend.displacementAtr != null
     && Math.abs(trend.displacementAtr) >= policy.minTrendDisplacementAtr;
 
-  // Confirmed breakout wins only when the market is not already a sustained trend.
+  // Analytical ranging: width + displacement only (no tautological containment).
+  // Directional UP/DOWN excluded so ranging does not compete with confirmed trend.
+  // UNKNOWN hint is insufficient trend evidence — may range if width/disp ok (not auto-favor).
+  const rangeGeometryOk =
+    range.widthAtr != null
+    && range.widthAtr >= policy.minRangeWidthAtr
+    && range.widthAtr <= policy.maxRangeWidthAtr
+    && range.displacementAtr != null
+    && Math.abs(range.displacementAtr) <= policy.maxRangeDisplacementAtr;
+
+  const ranging =
+    rangeGeometryOk
+    && trend.directionHint !== "UP"
+    && trend.directionHint !== "DOWN";
+
+  // Confirmed breakout wins only when not already a sustained trend.
   if (breakout.state === "CONFIRMED" && !trending) {
     return {
       structure: "BREAKOUT",
@@ -310,17 +387,8 @@ export function resolveStructure(input: {
     };
   }
 
-  const ranging =
-    range.widthAtr != null
-    && range.widthAtr >= policy.minRangeWidthAtr
-    && range.widthAtr <= policy.maxRangeWidthAtr
-    && range.displacementAtr != null
-    && Math.abs(range.displacementAtr) <= policy.maxRangeDisplacementAtr
-    && (range.containmentRatio ?? 0) >= 0.6
-    && trend.directionHint !== "UP"
-    && trend.directionHint !== "DOWN";
-
-  if (trending && ranging) {
+  if (trending && rangeGeometryOk && (trend.directionHint === "UP" || trend.directionHint === "DOWN")) {
+    // Reachable conflict: strong trend with range-like width/displacement geometry.
     conflicting = true;
     return { structure: "UNSTABLE", direction: "UNKNOWN", conflicting };
   }
@@ -357,23 +425,39 @@ export function resolveStructure(input: {
     return { structure: "UNSTABLE", direction: "UNKNOWN", conflicting: true };
   }
 
-  // Soft evidence → transition rather than inventing a firm label.
   return { structure: "TRANSITION", direction: trend.directionHint, conflicting: false };
 }
 
+/**
+ * Optional compatibility hold. Stateless production should publish candidateStructure.
+ * Held BREAKOUT without current breakout evidence is not treated as confirmed current breakout.
+ */
 export function applyHysteresis(input: {
   candidate: MifRegimeStructure;
   previous: MifRegimeStructure | null | undefined;
   persistBars: number;
   sameCandidateStreak: number;
-}): { structure: MifRegimeStructure; hysteresisHeld: boolean } {
-  if (!input.previous || input.previous === input.candidate) {
-    return { structure: input.candidate, hysteresisHeld: false };
+  currentBreakoutState?: MifBreakoutEvidence["state"];
+}): { structure: MifRegimeStructure; hysteresisHeld: boolean; candidateStructure: MifRegimeStructure } {
+  const candidate = input.candidate;
+  if (!input.previous || input.previous === candidate) {
+    return { structure: candidate, hysteresisHeld: false, candidateStructure: candidate };
   }
   if (input.sameCandidateStreak >= input.persistBars) {
-    return { structure: input.candidate, hysteresisHeld: false };
+    return { structure: candidate, hysteresisHeld: false, candidateStructure: candidate };
   }
-  return { structure: input.previous, hysteresisHeld: true };
+  // Do not publish held BREAKOUT as current when breakout evidence is absent.
+  if (
+    input.previous === "BREAKOUT"
+    && (input.currentBreakoutState == null || input.currentBreakoutState === "NONE")
+  ) {
+    return { structure: candidate, hysteresisHeld: false, candidateStructure: candidate };
+  }
+  return {
+    structure: input.previous,
+    hysteresisHeld: true,
+    candidateStructure: candidate,
+  };
 }
 
 export function compositeLabel(input: {

@@ -4379,7 +4379,14 @@ export async function handleMt5HfmMifApi(
           candles, providerSymbol: symbol, timeframe: tf, quality, assessmentTimestamp,
         });
         const regime = assessMifMarketRegime({
-          candles, providerSymbol: symbol, timeframe: tf, quality, assessmentTimestamp,
+          candles,
+          providerSymbol: symbol,
+          timeframe: tf,
+          quality,
+          marketStructure,
+          requireCanonicalGraph: true,
+          requireAsOfApplicability: true,
+          assessmentTimestamp,
         });
         const fibonacci = assessMifFibonacci({
           candles, providerSymbol: symbol, timeframe: tf, quality, assessmentTimestamp,

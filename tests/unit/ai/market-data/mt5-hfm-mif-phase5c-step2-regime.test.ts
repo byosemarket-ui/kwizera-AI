@@ -173,6 +173,8 @@ describe("Phase 5C Step2 — market regime", () => {
       assessmentTimestamp: "2024-01-01T00:00:00.000Z",
     });
     expect(rUp.contractId).toBe(MIF_MARKET_REGIME_CONTRACT_ID);
+    expect(rUp.contractVersion).toBe("1.1.0");
+    expect(rUp.engineVersion).toBe("1.1.0");
     expect(rUp.doesNotApproveAiReasoning).toBe(true);
     expect(rUp.placesOrders).toBe(false);
     expect(rUp.structure).toBe("TRENDING");

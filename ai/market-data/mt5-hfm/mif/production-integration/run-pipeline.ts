@@ -12,6 +12,7 @@ import { assessMifFibonacci } from "../analysis/fibonacci/assess-fibonacci.js";
 import { assessMifHarmonicPatterns } from "../analysis/harmonics/assess-harmonic-patterns.js";
 import { assessMifLiquidityReference } from "../analysis/liquidity-reference/assess-liquidity-reference.js";
 import { assessMifMarketStructure } from "../analysis/market-structure/assess-market-structure.js";
+import { resolveComparableClose } from "../analysis/market-structure/evidence-availability.js";
 import { assessMifMomentum } from "../analysis/momentum/assess-momentum.js";
 import { assessMifPriceDisplacement } from "../analysis/price-displacement/assess-price-displacement.js";
 import { assessMifBuyerSellerPressure } from "../analysis/buyer-seller-pressure/assess-buyer-seller-pressure.js";
@@ -292,6 +293,9 @@ function assessOneTf(input: {
     providerSymbol: input.symbol,
     timeframe: input.timeframe,
     quality,
+    marketStructure,
+    requireCanonicalGraph: true,
+    requireAsOfApplicability: true,
     assessmentTimestamp: input.assessmentTimestamp,
   });
   const fibonacci = assessMifFibonacci({
@@ -662,17 +666,37 @@ export function runMifHfmOpportunityPipelineFromSeries(
         continue;
       }
 
-      // Optional stale gate against assessment wall clock
+      // Optional stale gate: comparable closure authority (not fabricated closeTimeSec).
       const tip = adapted.candles[adapted.candles.length - 1]!;
       if (
         typeof input.maxCandleAgeSec === "number"
         && Number.isFinite(input.maxCandleAgeSec)
-        && tip.closeTimeSec != null
       ) {
         const assessSec = Math.floor(Date.parse(assessmentTimestamp) / 1000);
-        if (Number.isFinite(assessSec) && assessSec - tip.closeTimeSec > input.maxCandleAgeSec) {
+        const avail =
+          typeof (tip as { availableAtUtcSec?: number | null }).availableAtUtcSec === "number"
+          && Number.isFinite((tip as { availableAtUtcSec?: number | null }).availableAtUtcSec)
+            ? (tip as { availableAtUtcSec: number }).availableAtUtcSec
+            : null;
+        const comparable = resolveComparableClose(tip, tf);
+        const tipCloseAuthority =
+          avail
+          ?? (comparable.comparableCloseUtcSec != null
+            && Number.isFinite(comparable.comparableCloseUtcSec)
+            ? comparable.comparableCloseUtcSec
+            : null);
+        if (!Number.isFinite(assessSec)) {
+          failureCodes.push("UNKNOWN_FRESHNESS");
+          errors.push(`${tf}: assessmentTimestamp invalid for stale gate`);
+        } else if (tipCloseAuthority == null) {
+          // Tip closure authority unknown — withhold (do not silent-pass on null closeTimeSec).
+          failureCodes.push("UNKNOWN_FRESHNESS");
+          errors.push(
+            `${tf}: tip freshness unknown (closeTimeSec=${tip.closeTimeSec ?? "null"}; comparableCloseUtc unavailable)`,
+          );
+        } else if (assessSec - tipCloseAuthority > input.maxCandleAgeSec) {
           failureCodes.push("STALE_CANDLES");
-          errors.push(`${tf}: stale tip closeTimeSec=${tip.closeTimeSec}`);
+          errors.push(`${tf}: stale tip comparableCloseUtcSec=${tipCloseAuthority}`);
         }
       }
 
@@ -733,6 +757,14 @@ export function runMifHfmOpportunityPipelineFromSeries(
         regimeStatus: bundle.regime.status,
         regimeDirection: bundle.regime.direction,
         regimeStructure: bundle.regime.structure,
+        regimeVolatility: bundle.regime.volatility,
+        regimeBreakoutState: bundle.regime.breakoutEvidence?.state ?? null,
+        regimeLimitations: [
+          ...(bundle.regime.diagnostics?.coverageLimitations ?? []),
+          ...((bundle.regime.findings ?? [])
+            .filter((f) => f.severity === "warning" || f.severity === "blocking" || f.severity === "degraded")
+            .map((f) => f.code)),
+        ],
         fibonacciStatus: bundle.fibonacci.status,
         chartPatternsStatus: bundle.chartPatterns.status,
         harmonicStatus: bundle.harmonic.status,
@@ -879,7 +911,10 @@ export function runMifHfmOpportunityPipelineFromSeries(
     });
   }
 
-  if (failureCodes.includes("STALE_CANDLES") && !resolvedTimeframes.length) {
+  if (
+    (failureCodes.includes("STALE_CANDLES") || failureCodes.includes("UNKNOWN_FRESHNESS"))
+    && !resolvedTimeframes.length
+  ) {
     return baseResult({
       requestId,
       providerSymbol: symbol,
@@ -1122,7 +1157,11 @@ export function runMifHfmOpportunityPipelineFromSeries(
   let analysisStatus: MifProductionIntegrationResult["analysisStatus"] = "OK";
   if (dataQualityStatus === "BLOCKED" || evidenceQualityRaw?.analysisImpact === "FAIL_ANALYSIS") {
     analysisStatus = "FAILED_UPSTREAM_DATA";
-  } else if (failureCodes.includes("STALE_CANDLES") || failureCodes.includes("INVALID_OHLC")) {
+  } else if (
+    failureCodes.includes("STALE_CANDLES")
+    || failureCodes.includes("UNKNOWN_FRESHNESS")
+    || failureCodes.includes("INVALID_OHLC")
+  ) {
     analysisStatus = "PARTIAL_DEGRADED";
   } else if (
     evidenceQualityRaw?.analysisImpact === "PARTIAL_DEGRADED"

@@ -68,7 +68,10 @@ export interface MifMarketRegimePolicy {
   breakoutConfirmBars: number;
   /** Failed breakout window. */
   breakoutFailBars: number;
-  /** Volatility vs baseline ATR percentile thresholds (fraction of baseline). */
+  /**
+   * Volatility vs baseline ATR **ratio** thresholds (currentATR / baselineATR).
+   * Not statistical percentiles.
+   */
   volLowMax: number;
   volNormalMax: number;
   volHighMax: number;
@@ -111,6 +114,12 @@ export interface MifBreakoutEvidence {
   breakCandleOpenTimeSec: number | null;
   displacementAtr: number | null;
   followThroughBars: number;
+  /** Causal ATR frozen at prior-window end (not tip after follow-through). */
+  atrAnchor: number | null;
+  /** breakoutBufferAtr × atrAnchor used for the occurrence. */
+  buffer: number | null;
+  /** Stable occurrence identity when a break is recognized. */
+  occurrenceIdentity: string | null;
 }
 
 export interface MifVolatilityEvidence {
@@ -118,6 +127,19 @@ export interface MifVolatilityEvidence {
   atrBaseline: number | null;
   atrRatio: number | null;
   classification: MifRegimeVolatility;
+  /** Number of positive ATR samples in the rolling baseline (includes tip). */
+  baselineSampleCount: number;
+  /** True when numerical volatility evidence is independently applicable. */
+  independentlyApplicable: boolean;
+}
+
+export type MifRegimeStructureMode = "GRAPH" | "STANDALONE" | "NONE";
+
+export interface MifRegimeDimensionAvailability {
+  trend: "AVAILABLE" | "WITHHELD" | "UNKNOWN";
+  range: "AVAILABLE" | "WITHHELD" | "UNKNOWN";
+  breakout: "AVAILABLE" | "WITHHELD" | "UNKNOWN";
+  volatility: "AVAILABLE" | "WITHHELD" | "UNKNOWN";
 }
 
 export interface MifRegimeTransitionInfo {
@@ -125,6 +147,8 @@ export interface MifRegimeTransitionInfo {
   previousDirection: MifRegimeDirection | null;
   changed: boolean;
   hysteresisHeld: boolean;
+  /** Candidate structure before optional hold (stateless production uses candidate). */
+  candidateStructure: MifRegimeStructure | null;
   reason: string;
 }
 
@@ -149,6 +173,11 @@ export interface MifMarketRegimeDiagnostics {
   atrMethodId: string;
   atrValue: number | null;
   atrPeriod: number;
+  structureMode: MifRegimeStructureMode;
+  graphIdentity: string | null;
+  consumedSeriesIdentity: string | null;
+  consumerAsOfSec: number | null;
+  coverageLimitations: readonly string[];
 }
 
 export interface MifMarketRegimeAssessment extends MifSafetyFlags {
@@ -157,6 +186,8 @@ export interface MifMarketRegimeAssessment extends MifSafetyFlags {
   scope: "step2-market-regime";
   assessmentId: string;
   inputIdentity: string;
+  /** Exact consumed closed-series lineage identity (revisions/availability). */
+  consumedSeriesIdentity: string;
   providerId: MifProviderId;
   providerSymbol: string;
   timeframe: string;
@@ -166,11 +197,14 @@ export interface MifMarketRegimeAssessment extends MifSafetyFlags {
   engineId: string;
   engineVersion: string;
   assessmentTimestamp: string;
+  consumerAsOfSec: number | null;
   status: MifMarketRegimeAssessmentStatus;
   direction: MifRegimeDirection;
   structure: MifRegimeStructure;
   volatility: MifRegimeVolatility;
   compositeLabel: MifRegimeCompositeLabel;
+  structureMode: MifRegimeStructureMode;
+  dimensionAvailability: MifRegimeDimensionAvailability;
   trendEvidence: MifTrendEvidence;
   rangeEvidence: MifRangeEvidence;
   breakoutEvidence: MifBreakoutEvidence;

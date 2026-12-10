@@ -180,9 +180,39 @@ export function mifCandlesToStructureCandles(input: {
     }
 
     if (seenTimes.has(c.openTimeSec)) {
+      const prior = structureCandles.find((s) => s.time === c.openTimeSec);
+      const sameOhlc =
+        prior != null
+        && prior.open === c.open
+        && prior.high === c.high
+        && prior.low === c.low
+        && prior.close === c.close
+        && prior.isClosed === closed;
+      if (!sameOhlc && closed) {
+        // P05-F011 — conflicting CLOSED revisions fail closed (input order is not authority).
+        issues.push({
+          code: "CONFLICTING_CLOSED_REVISION",
+          message: `conflicting CLOSED revision at openTimeSec ${c.openTimeSec}`,
+          index: i,
+          openTimeSec: c.openTimeSec,
+        });
+        return {
+          structureCandles: [],
+          closedCount: 0,
+          ok: false,
+          blocking: true,
+          issues,
+          providerId: MIF_PROVIDER_ID,
+          providerSymbol,
+          timeframe,
+          skippedInputIndexes: [...skippedInputIndexes, i],
+        };
+      }
       issues.push({
         code: "DUPLICATE_OPEN_TIME",
-        message: `duplicate openTimeSec ${c.openTimeSec}`,
+        message: sameOhlc
+          ? `duplicate identical openTimeSec ${c.openTimeSec} deduped`
+          : `duplicate openTimeSec ${c.openTimeSec}`,
         index: i,
         openTimeSec: c.openTimeSec,
       });

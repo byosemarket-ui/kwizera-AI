@@ -320,6 +320,8 @@ export interface BuildHfmUnifiedAiAnalysisInputArgs {
   typedSrEvidence?: Record<string, unknown> | null;
   /** Phase 4 — typed Liquidity Intelligence evidence (numerical A3). */
   typedLiquidityEvidence?: Record<string, unknown> | null;
+  /** Phase 5 — typed Market Regime evidence (numerical A4). */
+  typedRegimeEvidence?: Record<string, unknown> | null;
   maxEvidence?: number;
   maxCandidates?: number;
 }
@@ -712,6 +714,7 @@ export function buildHfmUnifiedAiAnalysisInput(
       typedStructuralEvidence: args.typedStructuralEvidence ?? null,
       typedSrEvidence: args.typedSrEvidence ?? null,
       typedLiquidityEvidence: args.typedLiquidityEvidence ?? null,
+      typedRegimeEvidence: args.typedRegimeEvidence ?? null,
     },
     scenarioPackage: scenarioPkg
       ? {

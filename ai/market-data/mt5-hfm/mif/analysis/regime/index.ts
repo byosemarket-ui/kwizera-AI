@@ -9,3 +9,4 @@ export * from "./classify.js";
 export * from "./stable-identity.js";
 export * from "./diagnostics.js";
 export * from "./assess-market-regime.js";
+export * from "./typed-regime-evidence.js";

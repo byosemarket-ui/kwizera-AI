@@ -1,6 +1,7 @@
 /**
- * Phase 5C Step 2 — versioned market-regime policy.
+ * Phase 5 Step 5.2 — versioned market-regime policy (1.1.0 fail-closed validation).
  * Thresholds are instrument/timeframe-relative via ATR ratios — not fixed absolute prices.
+ * Volatility thresholds are ATR ratios vs baseline — not statistical percentiles.
  */
 import { MIF_PROVIDER_ID } from "../../canonical/types.js";
 import {
@@ -34,6 +35,10 @@ export const MIF_POLICY_HFM_MARKET_REGIME: MifMarketRegimePolicy = {
   allowedQualityStatuses: ["VALID", "WARNING"],
 };
 
+function isFiniteNumber(v: unknown): v is number {
+  return typeof v === "number" && Number.isFinite(v);
+}
+
 export function validateMifMarketRegimePolicy(
   policy: MifMarketRegimePolicy | null | undefined,
 ): MifMarketRegimePolicyValidation {
@@ -45,6 +50,7 @@ export function validateMifMarketRegimePolicy(
   if (policy.atrMethodId !== MIF_MARKET_REGIME_ATR_METHOD_ID) {
     errors.push(`atrMethodId must be ${MIF_MARKET_REGIME_ATR_METHOD_ID}`);
   }
+
   const ints = [
     "atrPeriod",
     "lookbackBars",
@@ -57,15 +63,75 @@ export function validateMifMarketRegimePolicy(
   ] as const;
   for (const k of ints) {
     const v = policy[k];
-    if (!(typeof v === "number") || !Number.isInteger(v) || v < 1) {
-      errors.push(`${k} must be integer >= 1`);
+    if (!isFiniteNumber(v) || !Number.isInteger(v) || v < 1) {
+      errors.push(`${k} must be finite integer >= 1`);
     }
   }
-  if (policy.atrPeriod < 2) errors.push("atrPeriod must be >= 2");
-  if (!(policy.volLowMax < policy.volNormalMax && policy.volNormalMax < policy.volHighMax)) {
-    errors.push("volatility thresholds must be strictly increasing");
+  if (isFiniteNumber(policy.atrPeriod) && policy.atrPeriod < 2) {
+    errors.push("atrPeriod must be >= 2");
   }
+
+  const nonNeg = [
+    "minTrendDisplacementAtr",
+    "maxRangeDisplacementAtr",
+    "minRangeWidthAtr",
+    "maxRangeWidthAtr",
+    "breakoutBufferAtr",
+    "volLowMax",
+    "volNormalMax",
+    "volHighMax",
+  ] as const;
+  for (const k of nonNeg) {
+    const v = policy[k];
+    if (!isFiniteNumber(v) || v < 0) {
+      errors.push(`${k} must be finite number >= 0`);
+    }
+  }
+
+  if (
+    isFiniteNumber(policy.volLowMax)
+    && isFiniteNumber(policy.volNormalMax)
+    && isFiniteNumber(policy.volHighMax)
+  ) {
+    if (!(policy.volLowMax < policy.volNormalMax && policy.volNormalMax < policy.volHighMax)) {
+      errors.push("volatility thresholds must be strictly increasing finite ratios");
+    }
+  }
+
+  if (
+    isFiniteNumber(policy.minRangeWidthAtr)
+    && isFiniteNumber(policy.maxRangeWidthAtr)
+    && !(policy.minRangeWidthAtr <= policy.maxRangeWidthAtr)
+  ) {
+    errors.push("minRangeWidthAtr must be <= maxRangeWidthAtr");
+  }
+
+  // Prior window after tip exclusion must be able to reach lookbackBars when history is long enough.
+  // tipCount = confirm + fail; need lookback + tipCount bars for a full prior window.
+  if (
+    isFiniteNumber(policy.lookbackBars)
+    && isFiniteNumber(policy.breakoutConfirmBars)
+    && isFiniteNumber(policy.breakoutFailBars)
+    && isFiniteNumber(policy.atrPeriod)
+  ) {
+    const tipCount = policy.breakoutConfirmBars + policy.breakoutFailBars;
+    if (tipCount < 1) errors.push("breakoutConfirmBars+breakoutFailBars must be >= 1");
+    // Confirm bars must be achievable within fail window when failure is evaluated on same post bars.
+    if (policy.breakoutConfirmBars > policy.breakoutFailBars) {
+      errors.push("breakoutConfirmBars must be <= breakoutFailBars for current confirmation/failure window contract");
+    }
+    // Algorithm requires priorEndIndex >= atrPeriod and prior window length >= lookbackBars.
+    if (policy.lookbackBars + tipCount <= policy.atrPeriod) {
+      errors.push("lookbackBars+breakoutConfirmBars+breakoutFailBars must exceed atrPeriod for causal prior ATR");
+    }
+  }
+
   if (!policy.allowedQualityStatuses?.length) errors.push("allowedQualityStatuses empty");
+  const allowed = new Set(["VALID", "WARNING", "DEGRADED", "BLOCKED", "INSUFFICIENT_DATA", "MISSING"]);
+  for (const s of policy.allowedQualityStatuses ?? []) {
+    if (!allowed.has(String(s))) errors.push(`unsupported allowedQualityStatus ${s}`);
+  }
+
   return { ok: errors.length === 0, errors };
 }
 

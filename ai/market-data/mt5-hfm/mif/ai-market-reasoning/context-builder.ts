@@ -249,6 +249,10 @@ export function buildMifAiReasoningContext(
       regimeDirection: s.regimeDirection,
       regimeStructure: s.regimeStructure,
       tipCandleState: s.tipCandleState,
+      // Dimensional regime fields when present on snapshot (explicit absence otherwise).
+      regimeVolatility: (s as { regimeVolatility?: string | null }).regimeVolatility ?? null,
+      regimeBreakoutState: (s as { regimeBreakoutState?: string | null }).regimeBreakoutState ?? null,
+      regimeLimitations: (s as { regimeLimitations?: readonly string[] | null }).regimeLimitations ?? null,
     })),
     availableEvidenceIds,
     evidenceSummaries,
