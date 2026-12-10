@@ -1,6 +1,7 @@
 /**
  * Phase 5D.5 — HFM_MT5 → canonical → MIF → OD production integration tests.
  * Fixture-based; does not claim live market candidates.
+ * Step 5.2: CLOSED requires authoritative UTC metadata; stale gate uses comparable close.
  */
 import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
@@ -18,7 +19,12 @@ import {
 
 const T0 = 1_700_000_000;
 
-function barsForTf(tf: string, n = 80): HfmHistoricalBar[] {
+function barsForTf(
+  tf: string,
+  n = 80,
+  opts: { withUtcAuthority?: boolean } = {},
+): HfmHistoricalBar[] {
+  const withUtc = opts.withUtcAuthority !== false;
   const step =
     tf === "H4" ? 14400
       : tf === "H1" ? 3600
@@ -33,8 +39,9 @@ function barsForTf(tf: string, n = 80): HfmHistoricalBar[] {
     const open = close - 0.15;
     const high = Math.max(open, close) + 0.4;
     const low = Math.min(open, close) - 0.4;
-    out.push({
-      time: T0 + i * step,
+    const openTime = T0 + i * step;
+    const bar: HfmHistoricalBar = {
+      time: openTime,
       open,
       high,
       low,
@@ -44,15 +51,29 @@ function barsForTf(tf: string, n = 80): HfmHistoricalBar[] {
       spread: 2,
       validationStatus: "ok",
       provenance: "native",
-    });
+      brokerOpenTime: openTime,
+      openTimeUtc: withUtc ? openTime : null,
+      brokerUtcOffsetSec: withUtc ? 0 : null,
+      timestampNormalizationStatus: withUtc ? "NORMALIZED" : "UNAVAILABLE",
+      timestampNormalizationReason: withUtc ? "fixture_utc" : "fixture_no_utc",
+      timestampSource: withUtc ? "mt5_copyrates" : "unknown",
+      offsetObservedAtGmtSec: null,
+      offsetObservedAtBrokerSec: null,
+      offsetTrust: withUtc ? "TRUSTED_HISTORICAL" : "NONE",
+      timestampObservedAt: null,
+    };
+    out.push(bar);
   }
   return out;
 }
 
-function multiTfSeries(tfs: string[] = ["H4", "H1", "M30", "M15", "M5"]) {
+function multiTfSeries(
+  tfs: string[] = ["H4", "H1", "M30", "M15", "M5"],
+  opts: { withUtcAuthority?: boolean } = {},
+) {
   return tfs.map((timeframe) => ({
     timeframe,
-    bars: barsForTf(timeframe),
+    bars: barsForTf(timeframe, 80, opts),
     freshness: "LIVE",
     source: "HFM_MT5",
     newestTimestampSec: T0 + 79 * 3600,
@@ -60,18 +81,35 @@ function multiTfSeries(tfs: string[] = ["H4", "H1", "M30", "M15", "M5"]) {
 }
 
 describe("Phase 5D.5 — adapter / mapping", () => {
-  it("maps HFM bars to canonical CLOSED candles with HFM_MT5 identity", () => {
-    const bars = barsForTf("H1", 5);
+  it("maps HFM bars WITHOUT UTC authority to UNKNOWN (non-fabricated formation)", () => {
+    const bars = barsForTf("H1", 5, { withUtcAuthority: false });
     const { candles, failures } = adaptHfmHistoricalBars(bars, {
       symbol: "XAUUSD",
       timeframe: "H1",
+      nowUtcSec: T0 + 100 * 3600,
+    });
+    expect(failures).toHaveLength(0);
+    expect(candles).toHaveLength(5);
+    expect(candles.every((c) => c.candleState === "UNKNOWN")).toBe(true);
+    expect(candles.every((c) => c.closeTimeSec === null)).toBe(true);
+    expect(candles.every((c) => c.providerSymbol === "XAUUSD")).toBe(true);
+    expect(candles.every((c) => c.timeframe === "H1")).toBe(true);
+    expect(candles.every((c) => c.sourceDialect === "hfm.historical-bar")).toBe(true);
+  });
+
+  it("maps HFM bars WITH authoritative UTC metadata to CLOSED", () => {
+    const bars = barsForTf("H1", 5, { withUtcAuthority: true });
+    const { candles, failures } = adaptHfmHistoricalBars(bars, {
+      symbol: "XAUUSD",
+      timeframe: "H1",
+      nowUtcSec: T0 + 100 * 3600,
     });
     expect(failures).toHaveLength(0);
     expect(candles).toHaveLength(5);
     expect(candles.every((c) => c.candleState === "CLOSED")).toBe(true);
+    // closeTimeSec remains non-fabricated (null); consumers use comparable close.
+    expect(candles.every((c) => c.closeTimeSec === null)).toBe(true);
     expect(candles.every((c) => c.providerSymbol === "XAUUSD")).toBe(true);
-    expect(candles.every((c) => c.timeframe === "H1")).toBe(true);
-    expect(candles.every((c) => c.sourceDialect === "hfm.historical-bar")).toBe(true);
   });
 
   it("rejects invalid OHLC at adapter boundary", () => {
@@ -87,6 +125,16 @@ describe("Phase 5D.5 — adapter / mapping", () => {
         spread: null,
         validationStatus: "ok",
         provenance: "native",
+        brokerOpenTime: T0,
+        openTimeUtc: T0,
+        brokerUtcOffsetSec: 0,
+        timestampNormalizationStatus: "NORMALIZED",
+        timestampNormalizationReason: "fixture",
+        timestampSource: "mt5_copyrates",
+        offsetObservedAtGmtSec: null,
+        offsetObservedAtBrokerSec: null,
+        offsetTrust: "TRUSTED_HISTORICAL",
+        timestampObservedAt: null,
       },
     ];
     const { candles, failures } = adaptHfmHistoricalBars(bad, {
@@ -94,7 +142,6 @@ describe("Phase 5D.5 — adapter / mapping", () => {
       timeframe: "H1",
     });
     expect(candles.length + failures.length).toBe(1);
-    // Either rejected by adapter or marked invalid — never silently corrected.
     if (failures.length) {
       expect(failures[0]!.code).toMatch(/OHLC|INVALID/i);
     } else {
@@ -159,6 +206,7 @@ describe("Phase 5D.5 — pipeline validation / failures", () => {
     const adapted = adaptHfmHistoricalBars(barsForTf("H1", 20), {
       symbol: "EURUSD",
       timeframe: "H1",
+      nowUtcSec: T0 + 100 * 3600,
     });
     const r = runMifHfmOpportunityPipelineFromSeries({
       providerSymbol: "XAUUSD",
@@ -169,15 +217,27 @@ describe("Phase 5D.5 — pipeline validation / failures", () => {
     expect(r.analysisStatus).toBe("FAILED_UPSTREAM_DATA");
   });
 
-  it("applies stale candle gate when configured", () => {
+  it("applies STALE_CANDLES when comparable tip close is known-stale", () => {
     const r = runMifHfmOpportunityPipelineFromSeries({
       providerSymbol: "XAUUSD",
       timeframes: ["H1"],
-      series: multiTfSeries(["H1"]),
+      series: multiTfSeries(["H1"], { withUtcAuthority: true }),
       assessmentTimestamp: "2099-01-01T00:00:00.000Z",
       maxCandleAgeSec: 3600,
     });
     expect(r.failureCodes).toContain("STALE_CANDLES");
+  });
+
+  it("applies UNKNOWN_FRESHNESS when tip closure authority is unknown", () => {
+    const r = runMifHfmOpportunityPipelineFromSeries({
+      providerSymbol: "XAUUSD",
+      timeframes: ["H1"],
+      series: multiTfSeries(["H1"], { withUtcAuthority: false }),
+      assessmentTimestamp: "2099-01-01T00:00:00.000Z",
+      maxCandleAgeSec: 3600,
+    });
+    expect(r.failureCodes).toContain("UNKNOWN_FRESHNESS");
+    expect(r.failureCodes).not.toContain("STALE_CANDLES");
   });
 });
 
@@ -216,7 +276,6 @@ describe("Phase 5D.5 — end-to-end fixture pipeline", () => {
     expect(r.detection!.strategyCoverage).toHaveLength(10);
     expect(r.detection!.doesNotRankOpportunities).toBe(true);
 
-    // Empty candidates are valid; do not claim live market opportunity.
     expect(typeof r.candidateCount).toBe("number");
     expect(r.candidateCount).toBe(r.detection!.candidates.length);
 
@@ -240,7 +299,6 @@ describe("Phase 5D.5 — end-to-end fixture pipeline", () => {
       ]).toContain(e.status);
     }
 
-    // Evidence refs projected for catalog IDs
     expect(r._debugContext!.evidence.length).toBeGreaterThan(10);
     expect(r._debugContext!.evidence.some((e) => e.evidenceId === "tc.quality")).toBe(true);
     expect(r._debugContext!.providerId).toBe("HFM_MT5");
@@ -253,7 +311,6 @@ describe("Phase 5D.5 — end-to-end fixture pipeline", () => {
       assessmentTimestamp: "2024-01-15T12:00:00.000Z",
     });
     expect(r.detection).not.toBeNull();
-    // All 10 outcomes present even when some INELIGIBLE / NO_CANDIDATE
     expect(r.detection!.outcomes).toHaveLength(10);
     expect(r.detection!.outcomes.every((o) => o.placesOrders === false)).toBe(true);
   });
@@ -262,6 +319,7 @@ describe("Phase 5D.5 — end-to-end fixture pipeline", () => {
     const r = runMifHfmOpportunityPipelineFromSeries({
       providerSymbol: "XAUUSD",
       series: multiTfSeries(["H1", "H4", "M15"]),
+      assessmentTimestamp: "2024-01-15T12:00:00.000Z",
     });
     const json = JSON.stringify(r);
     expect(json).not.toMatch(/password/i);

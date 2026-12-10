@@ -101,6 +101,18 @@ jobs:
           tests/unit/ai/market-data/mt5-hfm-mif-step10-ms002-canonical-swing-graph.test.ts
           tests/unit/ai/market-data/mt5-hfm-mif-step10-p1-ms003-quality-gates.test.ts
 
+      - name: Run Phase 5 HFM Market Regime regressions
+        run: >
+          npx vitest run
+          tests/unit/ai/market-data/mt5-hfm-mif-phase5c-step2-regime.test.ts
+          tests/unit/ai/market-data/mt5-hfm-phase5-step52-authority.test.ts
+          tests/unit/ai/market-data/mt5-hfm-phase5-step52-policy.test.ts
+          tests/unit/ai/market-data/mt5-hfm-phase5-step52-breakout.test.ts
+          tests/unit/ai/market-data/mt5-hfm-phase5-step52-volatility.test.ts
+          tests/unit/ai/market-data/mt5-hfm-phase5-step52-integration.test.ts
+          tests/unit/ai/market-data/mt5-hfm-phase5-step52-ai-http.test.ts
+          tests/unit/ai/market-data/mt5-hfm-mif-phase5d5-production-integration.test.ts
+
       - name: Run Phase 1 HFM Python agent quality checks
         run: |
           python3 -m py_compile services/mt5-hfm-agent/mt5_control.py
