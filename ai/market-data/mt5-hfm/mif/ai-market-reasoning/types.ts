@@ -79,6 +79,8 @@ export interface MifAiReasoningContext {
     qualityStatus: string;
     candleState: string | null;
     notes: string;
+    sourceAssessmentId?: string | null;
+    sourceInputIdentity?: string | null;
     canonicalGraphIdentity?: string | null;
     consumedSeriesContentIdentity?: string | null;
     primaryAvailabilityStatus?: string | null;

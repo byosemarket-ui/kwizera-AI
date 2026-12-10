@@ -121,6 +121,21 @@ describe("Phase 5 Step 5.2 — twelve timeframe regime", () => {
       expect(regime.structureMode).toBe("GRAPH");
       expect(typed?.analyticalEligible).toBe(true);
       expect(typed?.policyId).toBeTruthy();
+      // Controlled sine+ramp series: exact dimensional expectations (all 12 TFs).
+      expect(regime.status).toBe("WARNING");
+      expect(regime.structure).toBe("TRANSITION");
+      expect(regime.direction).toBe("NEUTRAL");
+      expect(regime.volatility).toBe("NORMAL");
+      expect(regime.dimensionAvailability).toEqual({
+        trend: "AVAILABLE",
+        range: "AVAILABLE",
+        breakout: "AVAILABLE",
+        volatility: "AVAILABLE",
+      });
+      expect(regime.breakoutEvidence?.state ?? "NONE").toBe("NONE");
+      expect(regime.consumedSeriesIdentity).toBeTruthy();
+      expect(regime.inputIdentity).toBeTruthy();
+      expect(typed?.volatilityEvidence?.independentlyApplicable).toBe(true);
     });
   }
 });
