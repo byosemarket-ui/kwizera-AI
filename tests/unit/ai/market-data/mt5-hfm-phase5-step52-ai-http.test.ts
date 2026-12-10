@@ -14,7 +14,11 @@ import {
   runMifHfmOpportunityPipelineFromSeries,
   type MifCanonicalCandle,
 } from "../../../../ai/market-data/mt5-hfm/mif/index";
-import { buildMifAiReasoningContext } from "../../../../ai/market-data/mt5-hfm/mif/ai-market-reasoning/context-builder.js";
+import {
+  buildMifAiReasoningContext,
+  isContextBlocked,
+  isContextInsufficient,
+} from "../../../../ai/market-data/mt5-hfm/mif/ai-market-reasoning/context-builder.js";
 import { runMifAiMarketReasoning } from "../../../../ai/market-data/mt5-hfm/mif/ai-market-reasoning/engine.js";
 import { validateAndGroundMifAiReasoningOutput } from "../../../../ai/market-data/mt5-hfm/mif/ai-market-reasoning/validate-output.js";
 import type { MifAiReasoningContext } from "../../../../ai/market-data/mt5-hfm/mif/ai-market-reasoning/types.js";
@@ -27,6 +31,7 @@ import {
   openAiChatJson,
   openAiChatMultimodalJson,
 } from "../../../../ai/forex-ai/snapshot-openai/openai-client.js";
+import { resetOpenAiInferenceGateForTests } from "../../../../ai/forex-ai/snapshot-openai/concurrency.js";
 
 const T0 = 1_700_000_000;
 const STEP = 3600;
@@ -35,6 +40,7 @@ const DUMMY_KEY = "sk-test-dummy-not-paid";
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+  resetOpenAiInferenceGateForTests();
 });
 
 function auth(t: number) {
@@ -285,9 +291,13 @@ describe("Phase 5 Step 5.2 — AI / HTTP wiring", () => {
     const eligibleResult = {
       ...pipeline,
       providerId: "HFM_MT5",
+      analysisStatus: "COMPLETED",
       dataQualityStatus: "VALID",
       approvedForAiReasoning: true,
       phase2Quality: { status: "VALID", approvedForAiReasoning: true },
+      requestId: "step52-mif-regime-http",
+      processingTimestamp: asOf,
+      marketDataTimestamp: asOf,
       timeframeSnapshots: [{
         timeframe: "H1",
         barCount: candles.length,
@@ -316,23 +326,57 @@ describe("Phase 5 Step 5.2 — AI / HTTP wiring", () => {
         warnings: [],
         errors: [],
       }],
+      // Controlled evidence only — do not inherit pipeline critical-quality refs
+      // that would set mandatoryContextIncomplete / BLOCKED_BY_DATA_QUALITY.
       evidenceRefs: [
-        ...(pipeline.evidenceRefs ?? []),
         {
           evidenceId: "regime.primary",
           family: "MARKET_REGIME",
           presence: "PRESENT",
-          qualityStatus: regime.status,
+          sourceEngine: "mif-market-regime",
+          sourceContractId: null,
+          sourceContractVersion: null,
+          sourcePolicyVersion: null,
+          sourceAssessmentId: regime.assessmentId,
+          sourceInputIdentity: regime.inputIdentity,
+          timeframe: "H1",
+          timeframeRole: "PRIMARY",
+          assessmentTimestamp: asOf,
+          qualityStatus: "VALID",
           candleState: "CLOSED",
           notes: `assessmentId=${regime.assessmentId};structure=${regime.structure};direction=${regime.direction};volatility=${regime.volatility}`,
         },
       ],
+      detection: {
+        candidates: [{
+          candidateId: "cand.regime.fixture",
+          strategyId: "TREND_CONTINUATION",
+          direction: regime.direction === "DOWN" ? "SELL" : "BUY",
+          status: "DETECTED",
+          thesis: `Regime ${regime.structure} ${regime.direction}`,
+          supportingEvidenceIds: ["regime.primary"],
+          conflictingEvidenceIds: [],
+          invalidationConditions: [],
+          requiredConfirmations: [],
+          knownLimitations: [],
+          notes: [`assessmentId=${regime.assessmentId}`, `structure=${regime.structure}`],
+        }],
+      },
+      candidateCount: 1,
+      warnings: [],
+      errors: [],
+      failureCodes: [],
+      dataQualityDiagnostics: undefined,
       placesOrders: false,
       mutatesBroker: false,
       acceptsForExecution: false,
       doesNotApproveAiReasoning: true,
     };
     const ctx = buildMifAiReasoningContext({ result: eligibleResult as never });
+    expect(ctx.dataQualityStatus).toBe("VALID");
+    expect(String(ctx.analysisStatus).startsWith("FAILED")).toBe(false);
+    expect(isContextBlocked(ctx)).toBe(false);
+    expect(isContextInsufficient(ctx)).toBe(false);
     const snapCtx = ctx.timeframeSnapshots.find((s) => s.timeframe === "H1") ?? ctx.timeframeSnapshots[0];
     expect(snapCtx).toBeTruthy();
     const direction = String(snapCtx!.regimeDirection ?? "");
@@ -435,9 +479,16 @@ describe("Phase 5 Step 5.2 — AI / HTTP wiring", () => {
       result: eligibleResult as never,
       chatJson: chatJson as never,
     });
-    expect(chatJson).toHaveBeenCalledTimes(1);
-    expect(http).toBe(1);
-    expect(run.status).toBe("SUCCESS");
+    expect({
+      status: run.status,
+      validationErrors: run.validationErrors,
+      chatCalls: chatJson.mock.calls.length,
+      http,
+    }).toEqual(expect.objectContaining({
+      status: "SUCCESS",
+      chatCalls: 1,
+      http: 1,
+    }));
     expect(run.placesOrders).toBe(false);
 
     http = 0;
