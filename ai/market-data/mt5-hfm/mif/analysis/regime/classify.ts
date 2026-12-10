@@ -226,11 +226,15 @@ function evaluateBreakoutAttempt(input: {
   let follow = 0;
   let failed = false;
   let confirmationUsableTime: number | null = null;
+  let historicallyConfirmed = false;
   for (const c of post.slice(0, input.policy.breakoutFailBars)) {
     if (direction === "UP") {
       if (c.close > boundary + buf) {
         follow++;
-        if (follow >= input.policy.breakoutConfirmBars) confirmationUsableTime = c.time;
+        if (follow >= input.policy.breakoutConfirmBars) {
+          historicallyConfirmed = true;
+          if (confirmationUsableTime == null) confirmationUsableTime = c.time;
+        }
       }
       if (c.close < boundary - buf) {
         failed = true;
@@ -239,7 +243,10 @@ function evaluateBreakoutAttempt(input: {
     } else {
       if (c.close < boundary - buf) {
         follow++;
-        if (follow >= input.policy.breakoutConfirmBars) confirmationUsableTime = c.time;
+        if (follow >= input.policy.breakoutConfirmBars) {
+          historicallyConfirmed = true;
+          if (confirmationUsableTime == null) confirmationUsableTime = c.time;
+        }
       }
       if (c.close > boundary + buf) {
         failed = true;
@@ -258,7 +265,8 @@ function evaluateBreakoutAttempt(input: {
     follow,
     failed,
     confirmationUsableTime,
-    historicallyConfirmed: !failed && follow >= input.policy.breakoutConfirmBars,
+    // Retain historical confirmation when a later failure changes current state.
+    historicallyConfirmed,
   };
 }
 
@@ -289,45 +297,43 @@ export function classifyBreakout(input: {
   if (input.range.high == null || input.range.low == null) return empty;
 
   const closed = closedOnly(input.candles);
-  const minBars = input.policy.lookbackBars + input.policy.breakoutConfirmBars;
-  if (closed.length < minBars) {
-    return { ...empty, insufficientPrior: closed.length < input.policy.lookbackBars };
-  }
-
-  const tipCount = input.policy.breakoutConfirmBars + input.policy.breakoutFailBars;
-  const bodyEnd = Math.max(0, closed.length - tipCount);
-  const body = closed.slice(0, bodyEnd);
-  const prior = body.slice(-input.policy.lookbackBars);
-  if (prior.length < input.policy.lookbackBars) {
+  const lookback = input.policy.lookbackBars;
+  if (closed.length < lookback + 1) {
     return { ...empty, insufficientPrior: true };
   }
 
-  const priorHigh = Math.max(...prior.map((c) => c.high));
-  const priorLow = Math.min(...prior.map((c) => c.low));
-  const priorEndTime = prior[prior.length - 1]!.time;
-  const afterStart = closed.findIndex((c) => c.time > priorEndTime);
-  const after = afterStart >= 0 ? closed.slice(afterStart) : [];
-
+  // Bounded causal scan: prior for a break is exactly the lookbackBars ending
+  // immediately before that break candle — not a tip-relative body window.
+  // Fixed-start tip growth therefore keeps earlier occurrence identity stable.
   const attempts: BreakoutAttempt[] = [];
-  let scanAfter = after;
-  let scanPrior = prior;
-  let scanPriorHigh = priorHigh;
-  let scanPriorLow = priorLow;
-  for (let guard = 0; guard < 8 && scanAfter.length > 0; guard++) {
+  for (let i = lookback; i < closed.length; i++) {
+    const priorEndIdx = i - 1;
+    if (priorEndIdx < input.atrPeriod) continue;
+    const prior = closed.slice(i - lookback, i);
+    if (prior.length < lookback) continue;
+    const priorHigh = Math.max(...prior.map((c) => c.high));
+    const priorLow = Math.min(...prior.map((c) => c.low));
+    const after = closed.slice(i);
     const attempt = evaluateBreakoutAttempt({
       closed,
-      prior: scanPrior,
-      priorHigh: scanPriorHigh,
-      priorLow: scanPriorLow,
+      prior,
+      priorHigh,
+      priorLow,
       atrPeriod: input.atrPeriod,
       policy: input.policy,
-      after: scanAfter,
+      after,
     });
-    if (!attempt) break;
+    if (!attempt) continue;
+    // Accept only when this index is the break (skip non-break bars).
+    if (attempt.breakCandle.time !== closed[i]!.time) continue;
     attempts.push(attempt);
-    if (attempt.historicallyConfirmed || !attempt.failed) break;
-    const failIdx = scanAfter.findIndex((c) => c.time === attempt.breakCandle.time);
-    scanAfter = failIdx >= 0 ? scanAfter.slice(failIdx + 1) : [];
+    // Keep scanning after FAILED so a later valid attempt can become current.
+    if (!attempt.failed) {
+      // Non-failed POTENTIAL/CONFIRMED is the current applicable attempt.
+      // Still continue only if we want the latest; latest non-failed wins.
+      // Drop earlier failed-only trail by retaining this as terminal current.
+      break;
+    }
   }
 
   if (!attempts.length) return empty;
