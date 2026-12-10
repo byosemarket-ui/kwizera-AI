@@ -109,14 +109,34 @@ describe("Phase 5C Step1A — MIF structure adapter", () => {
     expect(result.structureCandles).toHaveLength(1);
   });
 
-  it("reports DUPLICATE_OPEN_TIME and keeps first", () => {
+  it("fail-closes conflicting CLOSED revisions (P05-F011)", () => {
     const a = candle(0);
-    const dup = candle(0, { high: 110, low: 108 });
+    const conflict = candle(0, { high: 110, low: 108 });
     const result = mifCandlesToStructureCandles({
-      candles: [a, dup],
+      candles: [a, conflict],
       providerSymbol: "XAUUSD",
       timeframe: "H1",
     });
+    expect(result.ok).toBe(false);
+    expect(result.blocking).toBe(true);
+    expect(result.structureCandles).toHaveLength(0);
+    expect(result.issues.some((i) => i.code === "CONFLICTING_CLOSED_REVISION")).toBe(true);
+  });
+
+  it("dedupes identical CLOSED duplicates with DUPLICATE_OPEN_TIME provenance", () => {
+    const a = candle(0);
+    const identical = candle(0, {
+      open: a.open,
+      high: a.high,
+      low: a.low,
+      close: a.close,
+    });
+    const result = mifCandlesToStructureCandles({
+      candles: [a, identical],
+      providerSymbol: "XAUUSD",
+      timeframe: "H1",
+    });
+    expect(result.ok).toBe(true);
     expect(result.issues.some((i) => i.code === "DUPLICATE_OPEN_TIME")).toBe(true);
     expect(result.structureCandles).toHaveLength(1);
     expect(result.structureCandles[0]!.high).toBe(a.high);
