@@ -24,7 +24,10 @@ function ev(
     sourceContractVersion: over.sourceContractVersion ?? "1.0.0",
     sourcePolicyVersion: over.sourcePolicyVersion ?? "1.0.0",
     sourceAssessmentId: over.sourceAssessmentId ?? `${over.evidenceId}.src`,
-    sourceInputIdentity: over.sourceInputIdentity ?? `${over.evidenceId}.input`,
+    sourceInputIdentity:
+      over.sourceInputIdentity === undefined
+        ? `${over.evidenceId}.input`
+        : over.sourceInputIdentity,
     timeframe: over.timeframe ?? "M15",
     timeframeRole: over.timeframeRole ?? "OPPORTUNITY_STRATEGY",
     assessmentTimestamp: over.assessmentTimestamp ?? "2024-06-01T12:00:00.000Z",
