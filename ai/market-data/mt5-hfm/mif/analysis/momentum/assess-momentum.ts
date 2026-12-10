@@ -1,5 +1,5 @@
 /**
- * Phase 5D.6 — Momentum Assessment (ROC + Wilder RSI).
+ * Phase 5D.6 / Phase 6 Step 6.2 — Momentum Assessment (ROC + Wilder RSI).
  * Analytical only. strengthScore is NOT a win probability.
  */
 import { createHash } from "node:crypto";
@@ -9,9 +9,16 @@ import { MIF_PROVIDER_ID } from "../../canonical/types.js";
 import { stableSerialize } from "../../quality/stable-identity.js";
 import type { MifStep1DataIntegrityAssessment } from "../../quality/types.js";
 import {
+  admitNumericalObservations,
+  isFinitePositiveIntegerPeriod,
+  parseConsumerAsOfSec,
+  type NumericalAdmissionMode,
+} from "../numerical-admission.js";
+import {
   evaluateMifAnalyticalQualityGate,
   type MifQualityGateSource,
 } from "../quality/assessment-quality-gate.js";
+import { qualityAssessmentSeriesMatches } from "../quality/quality-series-bind.js";
 import {
   MIF_MOMENTUM_CONTRACT_ID,
   MIF_MOMENTUM_CONTRACT_VERSION,
@@ -43,6 +50,9 @@ export interface AssessMifMomentumInput {
   assessmentId?: string;
   rocPeriod?: number;
   rsiPeriod?: number;
+  /** Prefer strict production admission when true. */
+  requireAsOfApplicability?: boolean;
+  admissionMode?: NumericalAdmissionMode;
 }
 
 function idHash(parts: Record<string, unknown>): string {
@@ -56,6 +66,10 @@ export function assessMifMomentum(input: AssessMifMomentumInput): MifMomentumAss
   const rocPeriod = input.rocPeriod ?? MIF_MOMENTUM_ROC_PERIOD;
   const rsiPeriod = input.rsiPeriod ?? MIF_MOMENTUM_RSI_PERIOD;
   const instrument = input.instrument ?? null;
+  const consumerAsOfSec = parseConsumerAsOfSec(assessmentTimestamp);
+  const admissionMode: NumericalAdmissionMode =
+    input.admissionMode
+    ?? (input.requireAsOfApplicability ? "strict" : "compatibility");
 
   const gate = evaluateMifAnalyticalQualityGate({
     quality: input.quality as MifQualityGateSource | null,
@@ -71,6 +85,7 @@ export function assessMifMomentum(input: AssessMifMomentumInput): MifMomentumAss
   const empty = (
     status: MifMomentumStatus,
     reason: string,
+    extras?: Partial<MifMomentumAssessment>,
   ): MifMomentumAssessment => {
     const id = idHash({ providerSymbol, timeframe, status, reason });
     return {
@@ -91,6 +106,8 @@ export function assessMifMomentum(input: AssessMifMomentumInput): MifMomentumAss
       status,
       direction: "UNKNOWN",
       phase: "INSUFFICIENT_EVIDENCE",
+      confirmedEligible: false,
+      priorRoc: null,
       strengthScore: null,
       strengthScoreDefinition:
         "mean of normalized |ROC| and RSI extremity; NOT a win probability",
@@ -100,6 +117,8 @@ export function assessMifMomentum(input: AssessMifMomentumInput): MifMomentumAss
       sourceTipOpenTimeSec: null,
       sourceTipCloseTimeSec: null,
       sourceCandleState: "CLOSED",
+      consumedSeriesContentIdentity: extras?.consumedSeriesContentIdentity ?? null,
+      consumerAsOfSec,
       qualityRef,
       diagnosticsSummary: reason,
       placesOrders: false,
@@ -107,6 +126,7 @@ export function assessMifMomentum(input: AssessMifMomentumInput): MifMomentumAss
       acceptsForExecution: false,
       doesNotApproveAiReasoning: true,
       analyticalMomentumInformationOnly: true,
+      ...extras,
     };
   };
 
@@ -114,12 +134,30 @@ export function assessMifMomentum(input: AssessMifMomentumInput): MifMomentumAss
   if (!gate.present || gate.qualityStatus === "BLOCKED" || gate.qualityStatus === "MISSING") {
     return empty("BLOCKED", `quality ${gate.qualityStatus}`);
   }
+  if (!isFinitePositiveIntegerPeriod(rocPeriod) || !isFinitePositiveIntegerPeriod(rsiPeriod)) {
+    return empty("INSUFFICIENT_DATA", "invalid ROC/RSI period (finite positive integer required)");
+  }
 
-  const closed = (input.candles ?? []).filter((c) => c.candleState === "CLOSED");
+  // Quality must bind to the exact supplied series (reject detached VALID) — P06-F014.
+  if (!qualityAssessmentSeriesMatches(input.quality, input.candles ?? [], providerSymbol, timeframe)) {
+    return empty("INSUFFICIENT_DATA", "quality series mismatch — detached quality rejected");
+  }
+
+  const admission = admitNumericalObservations({
+    candles: input.candles ?? [],
+    timeframe,
+    consumerAsOfSec,
+    mode: admissionMode,
+    providerId: MIF_PROVIDER_ID,
+    providerSymbol,
+  });
+
+  const closed = admission.admitted.filter((c) => c.candleState === "CLOSED");
   if (closed.length < MIF_MOMENTUM_MIN_CLOSED) {
     return empty(
       "INSUFFICIENT_DATA",
-      `need >= ${MIF_MOMENTUM_MIN_CLOSED} closed candles; got ${closed.length}`,
+      `need >= ${MIF_MOMENTUM_MIN_CLOSED} admitted closed candles; got ${closed.length}`,
+      { consumedSeriesContentIdentity: admission.consumedSeriesContentIdentity },
     );
   }
 
@@ -148,7 +186,10 @@ export function assessMifMomentum(input: AssessMifMomentumInput): MifMomentumAss
   ];
 
   if (roc.value == null || rsi.value == null) {
-    return empty("INSUFFICIENT_DATA", "indicator warm-up incomplete");
+    return empty("INSUFFICIENT_DATA", "indicator warm-up incomplete", {
+      indicators,
+      consumedSeriesContentIdentity: admission.consumedSeriesContentIdentity,
+    });
   }
 
   let direction: MifMomentumDirection = "FLAT";
@@ -186,21 +227,34 @@ export function assessMifMomentum(input: AssessMifMomentumInput): MifMomentumAss
   const rsiExt = Math.min(1, Math.abs(rsi.value - 50) / 50);
   const strengthScore = (rocNorm + rsiExt) / 2;
 
-  let status: MifMomentumStatus = "VALID";
-  if (gate.qualityStatus === "WARNING") status = "WARNING";
+  // P06-F013 — enforce allowsConfirmedAnchors for confirmed eligibility.
+  const confirmedEligible = gate.allowsConfirmedAnchors === true;
+  let status: MifMomentumStatus = confirmedEligible ? "VALID" : "DEGRADED";
+  if (gate.qualityStatus === "WARNING" && confirmedEligible) status = "WARNING";
   if (gate.qualityStatus === "DEGRADED") status = "DEGRADED";
-  if (conflictingIndicators) status = status === "VALID" ? "WARNING" : status;
+  if (conflictingIndicators && status === "VALID") status = "WARNING";
 
+  const tip = closed[closed.length - 1]!;
   const id = idHash({
     contractId: MIF_MOMENTUM_CONTRACT_ID,
+    contractVersion: MIF_MOMENTUM_CONTRACT_VERSION,
     providerSymbol,
     timeframe,
     rocPeriod,
     rsiPeriod,
-    tipClose: closes[closes.length - 1],
-    tipTime: closed[closed.length - 1]!.openTimeSec,
+    tipClose: tip.close,
+    tipTime: tip.openTimeSec,
+    tipRevision: (tip as { sourceRevision?: string | null }).sourceRevision ?? null,
+    tipAvail: (tip as { availableAtUtcSec?: number | null }).availableAtUtcSec ?? null,
     roc: roc.value,
+    priorRoc,
     rsi: rsi.value,
+    phase,
+    conflictingIndicators,
+    confirmedEligible,
+    consumedSeriesContentIdentity: admission.consumedSeriesContentIdentity,
+    consumerAsOfSec,
+    qualityId: gate.qualityInputIdentity,
   });
 
   return {
@@ -221,17 +275,21 @@ export function assessMifMomentum(input: AssessMifMomentumInput): MifMomentumAss
     status,
     direction,
     phase,
+    confirmedEligible,
+    priorRoc,
     strengthScore,
     strengthScoreDefinition:
       "0.5*(min(1,|ROC|/5)+min(1,|RSI-50|/50)); analytical only; NOT a win probability",
     notWinProbability: true,
     indicators,
     conflictingIndicators,
-    sourceTipOpenTimeSec: closed[closed.length - 1]!.openTimeSec,
-    sourceTipCloseTimeSec: closed[closed.length - 1]!.closeTimeSec ?? null,
+    sourceTipOpenTimeSec: tip.openTimeSec,
+    sourceTipCloseTimeSec: tip.closeTimeSec ?? null,
     sourceCandleState: "CLOSED",
+    consumedSeriesContentIdentity: admission.consumedSeriesContentIdentity,
+    consumerAsOfSec,
     qualityRef,
-    diagnosticsSummary: `direction=${direction}; phase=${phase}; roc=${roc.value.toFixed(3)}; rsi=${rsi.value.toFixed(2)}`,
+    diagnosticsSummary: `direction=${direction}; phase=${phase}; roc=${roc.value.toFixed(3)}; priorRoc=${priorRoc?.toFixed(3) ?? "null"}; rsi=${rsi.value.toFixed(2)}; confirmedEligible=${confirmedEligible}`,
     placesOrders: false,
     mutatesBroker: false,
     acceptsForExecution: false,

@@ -47,10 +47,21 @@ export function validateMifPriceDisplacementPolicy(
   if (policy.atrMethodId !== MIF_PRICE_DISPLACEMENT_ATR_METHOD_ID) {
     errors.push(`atrMethodId must be ${MIF_PRICE_DISPLACEMENT_ATR_METHOD_ID}`);
   }
-  if (!(policy.atrPeriod >= 2) || !Number.isInteger(policy.atrPeriod)) {
-    errors.push("atrPeriod must be integer >= 2");
+  if (
+    !(typeof policy.atrPeriod === "number")
+    || !Number.isFinite(policy.atrPeriod)
+    || !Number.isInteger(policy.atrPeriod)
+    || !(policy.atrPeriod >= 2)
+  ) {
+    errors.push("atrPeriod must be finite integer >= 2");
   }
-  if (!(policy.minClosedCandles >= policy.atrPeriod + 1)) {
+  if (
+    !(typeof policy.minClosedCandles === "number")
+    || !Number.isFinite(policy.minClosedCandles)
+    || !Number.isInteger(policy.minClosedCandles)
+  ) {
+    errors.push("minClosedCandles must be finite integer");
+  } else if (!(policy.minClosedCandles >= policy.atrPeriod + 1)) {
     errors.push("minClosedCandles must be >= atrPeriod + 1");
   }
   for (const k of [

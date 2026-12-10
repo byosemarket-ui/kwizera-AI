@@ -1,5 +1,5 @@
 /**
- * Phase 5D.7 — assessMifPriceDisplacement.
+ * Phase 5D.7 / Phase 6 Step 6.2 — assessMifPriceDisplacement.
  * Dedicated engine over HFM_MT5 canonical candles + optional structure boundary.
  * CLOSED tip → confirmed kinds; FORMING tip → provisional FORMING only.
  * Does not claim institutional order flow. No look-ahead.
@@ -11,9 +11,15 @@ import { MIF_PROVIDER_ID } from "../../canonical/types.js";
 import { stableSerialize } from "../../quality/stable-identity.js";
 import type { MifStep1DataIntegrityAssessment } from "../../quality/types.js";
 import {
+  admitNumericalObservations,
+  parseConsumerAsOfSec,
+  type NumericalAdmissionMode,
+} from "../numerical-admission.js";
+import {
   evaluateMifAnalyticalQualityGate,
   type MifQualityGateSource,
 } from "../quality/assessment-quality-gate.js";
+import { qualityAssessmentSeriesMatches } from "../quality/quality-series-bind.js";
 import type { MifMarketStructureAssessment } from "../market-structure/types.js";
 import {
   MIF_PRICE_DISPLACEMENT_CONTRACT_ID,
@@ -45,6 +51,8 @@ export interface AssessMifPriceDisplacementInput {
   policy?: Partial<MifPriceDisplacementPolicy> | null;
   assessmentTimestamp?: string;
   assessmentId?: string;
+  requireAsOfApplicability?: boolean;
+  admissionMode?: NumericalAdmissionMode;
 }
 
 function idHash(parts: Record<string, unknown>): string {
@@ -53,21 +61,53 @@ function idHash(parts: Record<string, unknown>): string {
 
 function resolveBoundary(
   ms: MifMarketStructureAssessment | null | undefined,
+  providerSymbol: string,
+  timeframe: string,
 ): StructuralBoundaryInput | null {
   if (!ms?.primaryRef) return null;
   const pref = ms.primaryRef;
   if (!(typeof pref.price === "number") || !Number.isFinite(pref.price)) return null;
-  // SWING_HIGH / SELL_SIDE → resistance (break above). SWING_LOW / BUY_SIDE → support.
+  // Prefer refType; refSide used only when consistent. Contradictory pairs → UNKNOWN.
   let side: StructuralBoundaryInput["side"] = "UNKNOWN";
-  if (pref.refType === "SWING_HIGH" || pref.refSide === "SELL_SIDE") {
-    side = "RESISTANCE";
-  } else if (pref.refType === "SWING_LOW" || pref.refSide === "BUY_SIDE") {
-    side = "SUPPORT";
+  const fromType =
+    pref.refType === "SWING_HIGH"
+      ? "RESISTANCE"
+      : pref.refType === "SWING_LOW"
+        ? "SUPPORT"
+        : null;
+  const fromSide =
+    pref.refSide === "SELL_SIDE"
+      ? "RESISTANCE"
+      : pref.refSide === "BUY_SIDE"
+        ? "SUPPORT"
+        : null;
+  if (fromType && fromSide && fromType !== fromSide) {
+    side = "UNKNOWN";
+  } else {
+    side = (fromType ?? fromSide ?? "UNKNOWN") as StructuralBoundaryInput["side"];
   }
+
+  // Usable time: prefer swing evidenceUsableTime when published on matching swing.
+  let usableTimeSec: number | null = null;
+  const swings = ms.swings ?? [];
+  for (const s of swings) {
+    if (s.swingId === pref.refId && typeof s.evidenceUsableTime === "number") {
+      usableTimeSec = s.evidenceUsableTime;
+      break;
+    }
+  }
+
   return {
     price: pref.price,
     side,
     refId: pref.refId ?? null,
+    formedOpenTimeSec: pref.openTimeSec ?? null,
+    usableTimeSec,
+    structureAssessmentId: ms.assessmentId ?? null,
+    graphIdentity: ms.canonicalSwingGraph?.graphIdentity ?? null,
+    providerSymbol: ms.providerSymbol ?? providerSymbol,
+    timeframe: ms.timeframe ?? timeframe,
+    structureStatus: ms.status ?? null,
   };
 }
 
@@ -82,6 +122,10 @@ export function assessMifPriceDisplacement(
   const assessmentTimestamp = input.assessmentTimestamp ?? new Date().toISOString();
   const policy = resolvePriceDisplacementPolicy(input.policy);
   const instrument = input.instrument ?? null;
+  const consumerAsOfSec = parseConsumerAsOfSec(assessmentTimestamp);
+  const admissionMode: NumericalAdmissionMode =
+    input.admissionMode
+    ?? (input.requireAsOfApplicability ? "strict" : "compatibility");
 
   const gate = evaluateMifAnalyticalQualityGate({
     quality: input.quality as MifQualityGateSource | null,
@@ -107,6 +151,7 @@ export function assessMifPriceDisplacement(
     status: MifPriceDisplacementStatus,
     kind: MifPriceDisplacementKind,
     reason: string,
+    extras?: Partial<MifPriceDisplacementAssessment>,
   ): MifPriceDisplacementAssessment => {
     const id = idHash({ providerSymbol, timeframe, status, kind, reason });
     return {
@@ -127,9 +172,12 @@ export function assessMifPriceDisplacement(
       status,
       displacementKind: kind,
       confirmed: false,
+      confirmedEligible: false,
       provisional: kind === "FORMING",
       structuralDisplacement: false,
       metrics: null,
+      consumedSeriesContentIdentity: extras?.consumedSeriesContentIdentity ?? null,
+      consumerAsOfSec,
       qualityRef,
       calculationParameters: calcParams,
       diagnosticsSummary: reason,
@@ -139,6 +187,7 @@ export function assessMifPriceDisplacement(
       doesNotApproveAiReasoning: true,
       analyticalDisplacementInformationOnly: true,
       doesNotClaimInstitutionalOrderFlow: true,
+      ...extras,
     };
   };
 
@@ -149,9 +198,30 @@ export function assessMifPriceDisplacement(
     return empty("BLOCKED", "BLOCKED_BY_QUALITY", `quality ${gate.qualityStatus}`);
   }
 
-  const all = input.candles ?? [];
+  if (!qualityAssessmentSeriesMatches(input.quality, input.candles ?? [], providerSymbol, timeframe)) {
+    return empty(
+      "INSUFFICIENT_DATA",
+      "INVALID",
+      "quality series mismatch — detached quality rejected",
+    );
+  }
+
+  const admission = admitNumericalObservations({
+    candles: input.candles ?? [],
+    timeframe,
+    consumerAsOfSec,
+    mode: admissionMode,
+    providerId: MIF_PROVIDER_ID,
+    providerSymbol,
+  });
+  const all = admission.admitted;
   if (!all.length) {
-    return empty("INSUFFICIENT_DATA", "INSUFFICIENT_DATA", "no candles");
+    return empty(
+      "INSUFFICIENT_DATA",
+      "INSUFFICIENT_DATA",
+      "no admitted candles",
+      { consumedSeriesContentIdentity: admission.consumedSeriesContentIdentity },
+    );
   }
 
   const tip = all[all.length - 1]!;
@@ -159,16 +229,21 @@ export function assessMifPriceDisplacement(
   const tipIsClosed = tip.candleState === "CLOSED";
 
   if (!tipIsForming && !tipIsClosed) {
-    return empty("INSUFFICIENT_DATA", "INVALID", `unsupported tip candleState=${tip.candleState}`);
+    return empty(
+      "INSUFFICIENT_DATA",
+      "INVALID",
+      `unsupported tip candleState=${tip.candleState}`,
+      { consumedSeriesContentIdentity: admission.consumedSeriesContentIdentity },
+    );
   }
 
-  // Confirmed path uses CLOSED candles only. FORMING tip uses closed history + forming tip.
   const closed = all.filter((c) => c.candleState === "CLOSED");
   if (closed.length < policy.minClosedCandles && !tipIsForming) {
     return empty(
       "INSUFFICIENT_DATA",
       "INSUFFICIENT_DATA",
-      `need >= ${policy.minClosedCandles} closed candles; got ${closed.length}`,
+      `need >= ${policy.minClosedCandles} admitted closed candles; got ${closed.length}`,
+      { consumedSeriesContentIdentity: admission.consumedSeriesContentIdentity },
     );
   }
   if (tipIsForming && closed.length < policy.atrPeriod) {
@@ -176,12 +251,14 @@ export function assessMifPriceDisplacement(
       "INSUFFICIENT_DATA",
       "INSUFFICIENT_DATA",
       `forming tip needs >= ${policy.atrPeriod} prior closed candles for ATR; got ${closed.length}`,
+      { consumedSeriesContentIdentity: admission.consumedSeriesContentIdentity },
     );
   }
 
+  // Confirmed tip must belong to admitted CLOSED series — never raw final input alone.
   const series = tipIsForming ? [...closed, tip] : closed;
   const tipIndex = series.length - 1;
-  const boundary = resolveBoundary(input.marketStructure);
+  const boundary = resolveBoundary(input.marketStructure, providerSymbol, timeframe);
 
   const metrics = computeDisplacementMetrics({
     candles: series,
@@ -193,6 +270,10 @@ export function assessMifPriceDisplacement(
     minCloseLocation: policy.minCloseLocation,
     structuralBreakBufferAtr: policy.structuralBreakBufferAtr,
     structuralBoundary: boundary,
+    tipOpenTimeSec: tip.openTimeSec,
+    consumerAsOfSec,
+    expectedProviderSymbol: providerSymbol,
+    expectedTimeframe: timeframe,
   });
 
   if (!metrics || metrics.atr == null) {
@@ -200,8 +281,11 @@ export function assessMifPriceDisplacement(
       "INSUFFICIENT_DATA",
       "INSUFFICIENT_DATA",
       "ATR warm-up incomplete or metrics unavailable",
+      { consumedSeriesContentIdentity: admission.consumedSeriesContentIdentity },
     );
   }
+
+  const confirmedEligible = gate.allowsConfirmedAnchors === true;
 
   // FORMING tip: never confirmed — provisional observation only.
   if (tipIsForming) {
@@ -209,9 +293,14 @@ export function assessMifPriceDisplacement(
       providerSymbol,
       timeframe,
       tip: tip.openTimeSec,
+      tipRevision: (tip as { sourceRevision?: string | null }).sourceRevision ?? null,
       atr: metrics.atr,
+      priorAtr: metrics.priorAtr ?? null,
       bodyAtr: metrics.bodyAtr,
       kind: "FORMING",
+      refId: boundary?.refId ?? null,
+      consumedSeriesContentIdentity: admission.consumedSeriesContentIdentity,
+      policyVersion: policy.policyVersion,
     });
     return {
       contractId: MIF_PRICE_DISPLACEMENT_CONTRACT_ID,
@@ -231,9 +320,12 @@ export function assessMifPriceDisplacement(
       status: "PROVISIONAL",
       displacementKind: "FORMING",
       confirmed: false,
+      confirmedEligible: false,
       provisional: true,
       structuralDisplacement: false,
       metrics,
+      consumedSeriesContentIdentity: admission.consumedSeriesContentIdentity,
+      consumerAsOfSec,
       qualityRef,
       calculationParameters: calcParams,
       diagnosticsSummary:
@@ -254,12 +346,18 @@ export function assessMifPriceDisplacement(
     kind = "BEARISH_DISPLACEMENT";
   }
 
-  // Structural displacement requires BOTH strong candle AND structural break.
+  // Structural displacement requires strong candle AND coherent new structural break.
   const structuralDisplacement =
     metrics.strongCandle && metrics.structuralBreak === true;
 
-  const status: MifPriceDisplacementStatus =
-    gate.qualityStatus === "WARNING"
+  // Confirmed directional displacement requires allow-list eligibility (P06-F013).
+  const directionalConfirmed =
+    confirmedEligible
+    && (kind === "BULLISH_DISPLACEMENT" || kind === "BEARISH_DISPLACEMENT");
+
+  const status: MifPriceDisplacementStatus = !confirmedEligible
+    ? "DEGRADED"
+    : gate.qualityStatus === "WARNING"
       ? "WARNING"
       : gate.qualityStatus === "DEGRADED"
         ? "DEGRADED"
@@ -269,13 +367,25 @@ export function assessMifPriceDisplacement(
     providerSymbol,
     timeframe,
     tip: tip.openTimeSec,
+    tipRevision: (tip as { sourceRevision?: string | null }).sourceRevision ?? null,
+    tipAvail: (tip as { availableAtUtcSec?: number | null }).availableAtUtcSec ?? null,
     atr: metrics.atr,
+    priorAtr: metrics.priorAtr ?? null,
     bodyAtr: metrics.bodyAtr,
     trAtr: metrics.trueRangeAtr,
     loc: metrics.closeLocation,
     kind,
     structuralDisplacement,
-    boundary: boundary?.price ?? null,
+    boundaryPrice: boundary?.price ?? null,
+    refId: boundary?.refId ?? null,
+    structureAssessmentId: boundary?.structureAssessmentId ?? null,
+    graphIdentity: boundary?.graphIdentity ?? null,
+    policyId: policy.policyId,
+    policyVersion: policy.policyVersion,
+    consumedSeriesContentIdentity: admission.consumedSeriesContentIdentity,
+    consumerAsOfSec,
+    confirmedEligible,
+    qualityId: gate.qualityInputIdentity,
   });
 
   return {
@@ -295,10 +405,13 @@ export function assessMifPriceDisplacement(
     assessmentTimestamp,
     status,
     displacementKind: kind,
-    confirmed: kind === "BULLISH_DISPLACEMENT" || kind === "BEARISH_DISPLACEMENT",
+    confirmed: directionalConfirmed,
+    confirmedEligible,
     provisional: false,
     structuralDisplacement,
     metrics,
+    consumedSeriesContentIdentity: admission.consumedSeriesContentIdentity,
+    consumerAsOfSec,
     qualityRef,
     calculationParameters: calcParams,
     diagnosticsSummary: [
@@ -308,8 +421,11 @@ export function assessMifPriceDisplacement(
       `structuralDisplacement=${structuralDisplacement}`,
       `bodyAtr=${metrics.bodyAtr?.toFixed(3) ?? "null"}`,
       `trAtr=${metrics.trueRangeAtr?.toFixed(3) ?? "null"}`,
+      `priorAtr=${metrics.priorAtr?.toFixed(3) ?? "null"}`,
       `closeLoc=${metrics.closeLocation?.toFixed(3) ?? "null"}`,
       `direction=${metrics.direction}`,
+      `confirmedEligible=${confirmedEligible}`,
+      `refId=${boundary?.refId ?? "null"}`,
       `openTimeSec=${metrics.openTimeSec}`,
     ].join("; "),
     placesOrders: false,

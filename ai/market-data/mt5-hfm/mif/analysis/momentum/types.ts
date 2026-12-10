@@ -49,6 +49,13 @@ export interface MifMomentumAssessment extends MifSafetyFlags {
   status: MifMomentumStatus;
   direction: MifMomentumDirection;
   phase: MifMomentumPhase;
+  /**
+   * True when quality allow-list + series bind permit confirmed analytical eligibility.
+   * Descriptive DEGRADED calculations may still populate direction/phase with confirmedEligible=false.
+   */
+  confirmedEligible: boolean;
+  /** Prior ROC when available (acceleration dependency). */
+  priorRoc?: number | null;
   /** Composite analytical strength in [0,1] — NOT a win probability. */
   strengthScore: number | null;
   strengthScoreDefinition: string;
@@ -61,6 +68,8 @@ export interface MifMomentumAssessment extends MifSafetyFlags {
   sourceTipCloseTimeSec: number | null;
   /** Momentum always evaluates CLOSED candles only. */
   sourceCandleState: "CLOSED";
+  consumedSeriesContentIdentity?: string | null;
+  consumerAsOfSec?: number | null;
   qualityRef: {
     sourceKind: string | null;
     status: string;

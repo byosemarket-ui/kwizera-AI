@@ -780,6 +780,15 @@ export const MIF_STRATEGY_MOMENTUM_EXPANSION: MifStrategyDefinition = {
       family: "PRICE_DISPLACEMENT",
       mode: "REQUIRED",
       availabilityOverride: "AVAILABLE",
+      notes: "Dedicated mif-price-displacement 1.1.0 — regime displacementAtr is not a substitute.",
+    }),
+    evidenceReq({
+      evidenceId: "me.momentum",
+      family: "MOMENTUM",
+      mode: "REQUIRED",
+      availabilityOverride: "AVAILABLE",
+      missingAffects: "INELIGIBLE",
+      notes: "Dedicated mif-momentum 1.1.0 ROC+RSI — required for strict Momentum Expansion.",
     }),
     evidenceReq({
       evidenceId: "me.vol",
@@ -799,14 +808,6 @@ export const MIF_STRATEGY_MOMENTUM_EXPANSION: MifStrategyDefinition = {
     }),
   ],
   optionalEvidence: [
-    evidenceReq({
-      evidenceId: "me.momentum",
-      family: "MOMENTUM",
-      mode: "OPTIONAL",
-      availabilityOverride: "AVAILABLE",
-      missingAffects: "WARNING",
-      notes: "Phase 5D.6 ROC+RSI momentum assessment — not a win probability.",
-    }),
     evidenceReq({
       evidenceId: "me.structure",
       family: "MARKET_STRUCTURE",
@@ -852,7 +853,9 @@ export const MIF_STRATEGY_MOMENTUM_EXPANSION: MifStrategyDefinition = {
     },
   ],
   knownLimitations: [
-    "MOMENTUM family is PLANNED; use displacement+volatility+regime until then.",
+    "Strict Momentum Expansion requires dedicated A5 (mif-momentum) EXPANDING and dedicated A6 (mif-price-displacement) confirmed directional displacement with coherent direction.",
+    "Generic candle-only or regime displacementAtr proxy evidence is not strict Momentum Expansion.",
+    "Does not treat expansion magnitude as trade success probability. Analytical candidate only.",
   ],
 };
 

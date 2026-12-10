@@ -60,10 +60,21 @@ export interface MifPriceDisplacementMetrics {
   low: number;
   close: number;
   body: number;
+  /** Signed body (close - open). Additive 1.1.0. */
+  signedBody?: number;
   trueRange: number;
+  /** Current tip-inclusive ATR (includes TR[tip]). */
   atr: number | null;
+  /** Causal prior ATR excluding TR[tip]; null when unavailable. */
+  priorAtr?: number | null;
   bodyAtr: number | null;
   trueRangeAtr: number | null;
+  /** Body / prior ATR when prior ATR available. */
+  bodyPriorAtr?: number | null;
+  /** TR / prior ATR when prior ATR available. */
+  trueRangePriorAtr?: number | null;
+  /** Explicit prior-baseline method id. */
+  atrBaselineMethod?: string | null;
   /** Close location in [0,1]; null if range is zero. */
   closeLocation: number | null;
   direction: MifDisplacementDirection;
@@ -98,6 +109,11 @@ export interface MifPriceDisplacementAssessment extends MifSafetyFlags {
   displacementKind: MifPriceDisplacementKind;
   /** True only for CLOSED tip with confirmed BULLISH/BEARISH displacement. */
   confirmed: boolean;
+  /**
+   * True when quality allow-list + series bind permit confirmed analytical eligibility.
+   * Descriptive DEGRADED calculations may still populate metrics with confirmed=false.
+   */
+  confirmedEligible: boolean;
   /** True when tip is FORMING — observations are provisional. */
   provisional: boolean;
   /**
@@ -106,6 +122,8 @@ export interface MifPriceDisplacementAssessment extends MifSafetyFlags {
    */
   structuralDisplacement: boolean;
   metrics: MifPriceDisplacementMetrics | null;
+  consumedSeriesContentIdentity?: string | null;
+  consumerAsOfSec?: number | null;
   qualityRef: {
     sourceKind: string | null;
     status: string;

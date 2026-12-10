@@ -86,8 +86,16 @@ describe("Phase 5D Step10 — integration & safety", () => {
         ev({
           evidenceId: "me.displacement",
           family: "PRICE_DISPLACEMENT",
+          sourceEngine: "mif-price-displacement",
           notes:
-            "direction=UP;phase=EXPANDING;atrExpand=true;magnitude=STRONG;closeState=CLOSED",
+            "direction=UP;phase=DISPLACEMENT_CONFIRMED;atrExpand=TRUE;expand=TRUE;magnitude=1.5;closeState=CLOSED;confirmed=TRUE;dedicatedA6=TRUE;dedicatedNonStructural=TRUE;candleOnly=FALSE;engine=mif-price-displacement",
+        }),
+        ev({
+          evidenceId: "me.momentum",
+          family: "MOMENTUM",
+          sourceEngine: "mif-momentum",
+          notes:
+            "direction=UP;phase=EXPANDING;confirmedEligible=TRUE;dedicatedA5=TRUE;conflictingIndicators=FALSE;rocMethod=percent_change;fabricated=FALSE",
         }),
         ev({ evidenceId: "me.vol", family: "VOLATILITY", notes: "volState=HIGH" }),
         ev({
@@ -129,6 +137,15 @@ describe("Phase 5D Step10 — integration & safety", () => {
             qualityStatus: "VALID",
             closedCandleSatisfied: true,
             sourceAssessmentId: "me.displacement.src",
+            sourceContractId: "kwizera.mif.test.v1",
+          },
+          {
+            evidenceId: "me.momentum",
+            family: "MOMENTUM",
+            presence: "PRESENT",
+            qualityStatus: "VALID",
+            closedCandleSatisfied: true,
+            sourceAssessmentId: "me.momentum.src",
             sourceContractId: "kwizera.mif.test.v1",
           },
           {

@@ -68,3 +68,13 @@ Authorized Master Plan code changes follow this sequence. This standard governs 
 9. Reconcile the owner-visible workspace to the certified main SHA. Do not `git reset --hard` / `git clean` over unrelated operator files. If the original Desktop clone remains dirty or behind, report preserved divergence explicitly.
 
 Common Changes-visibility cause: the agent commits inside a linked Codex worktree while the owner inspects an older Desktop clone on `main`. Both share one Git object store via worktrees, but each has its own working tree and checked-out commit.
+
+### Permanent prohibition of graphical GitHub Connector (agent workflow)
+
+For this project's coding-agent workflow, the graphical **Connect GitHub** / IDE SCM connector path (`ConnectScm`, `connectScmRequestQuery`, interactive OAuth/device-code connector waits) is **prohibited**.
+
+- Do not invoke, request, retry, or wait for the graphical GitHub connector.
+- Primary remote route: official absolute-path GitHub CLI (`C:/Users/Mrk/bin/gh.exe` on the owner Windows host) with existing noninteractive authentication, or authorized Git Terminal commands (`git push` / `git ls-remote`) using existing credentials.
+- If local `gh` authentication is unavailable, use an already authorized VPS CLI/`gh api` path or report remote promotion BLOCKED — never fall back to the graphical connector.
+- Heavy tests, builds, and resource-intensive verification run through isolated VPS workspaces (`ssh kwizera-vps`) or approved GitHub Actions CI — not via the connector and not as concurrent heavy Windows workloads.
+- This restriction applies to every Master Plan step unless the owner explicitly changes it. It does not authorize bypassing repository protection, required approvals, CI, immutable deployment, or trading safeguards.
