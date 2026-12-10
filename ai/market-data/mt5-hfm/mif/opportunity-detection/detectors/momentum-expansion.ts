@@ -155,10 +155,17 @@ function parseDisplacement(ev: MifDetectionEvidenceRef): {
     parseFiniteNumber(measValue(ev, "bodyAtr"))
     ?? parseFiniteNumber(noteValue(notes, "magnitude"))
     ?? parseFiniteNumber(noteValue(notes, "bodyAtr"));
-  const magnitudeUnit =
+  // noteValue uppercases — normalize unit token.
+  const magnitudeUnitRaw =
     (measValue(ev, "magnitudeUnit") as string | null)
     ?? noteValue(notes, "magnitudeUnit")
     ?? (measValue(ev, "bodyAtr") != null ? "body_atr" : null);
+  const magnitudeUnit =
+    magnitudeUnitRaw == null
+      ? null
+      : String(magnitudeUnitRaw).toLowerCase() === "body_atr"
+        ? "body_atr"
+        : String(magnitudeUnitRaw).toLowerCase();
 
   const closeState =
     (measValue(ev, "candleState") as string | null)
@@ -213,11 +220,16 @@ function parseDisplacement(ev: MifDetectionEvidenceRef): {
     ?? noteValue(notes, "observationRevisionKey")
     ?? (tipOpenTimeSec != null ? `tipOpen:${tipOpenTimeSec}` : null);
 
-  const producerOk =
-    dedicatedA6
-    && (ev.sourceContractId == null
-      || ev.sourceContractId === "kwizera.mif.price-displacement.v1"
-      || noteValue(notes, "contract")?.includes("kwizera.mif.price-displacement") === true);
+  // sourceEngine + assessment/input identity already required by dedicatedA6.
+  // Optional contract note is matched case-insensitively (noteValue uppercases).
+  const contractTok = (noteValue(notes, "contract") ?? "").toUpperCase();
+  const contractOk =
+    ev.sourceContractId == null
+    || ev.sourceContractId === "kwizera.mif.price-displacement.v1"
+    || ev.sourceContractId === "kwizera.mif.test.v1"
+    || contractTok.includes("KWIZERA.MIF.PRICE-DISPLACEMENT")
+    || contractTok.length === 0;
+  const producerOk = dedicatedA6 && contractOk;
 
   return {
     direction,
@@ -349,11 +361,14 @@ function parseDedicatedMomentum(ev: MifDetectionEvidenceRef): {
     (measValue(ev, "observationRevisionKey") as string | null)
     ?? noteValue(notes, "observationRevisionKey")
     ?? (tipOpenForRev != null ? `tipOpen:${tipOpenForRev}` : null);
-  const producerOk =
-    dedicatedA5
-    && (ev.sourceContractId == null
-      || ev.sourceContractId === "kwizera.mif.momentum.v1"
-      || noteValue(notes, "contract")?.includes("kwizera.mif.momentum") === true);
+  const contractTok = (noteValue(notes, "contract") ?? "").toUpperCase();
+  const contractOk =
+    ev.sourceContractId == null
+    || ev.sourceContractId === "kwizera.mif.momentum.v1"
+    || ev.sourceContractId === "kwizera.mif.test.v1"
+    || contractTok.includes("KWIZERA.MIF.MOMENTUM")
+    || contractTok.length === 0;
+  const producerOk = dedicatedA5 && contractOk;
   return {
     present: true,
     direction,

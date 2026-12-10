@@ -348,9 +348,12 @@ export function assessMifPriceDisplacement(
     );
   }
 
-  // P06-F013/F009 — confirmed eligibility requires quality allow-list AND strict admission.
+  // P06-F013/F009 — production confirmedEligible requires quality allow-list AND strict admission.
+  // Geometric `confirmed` remains available for descriptive CLOSED directional displacement
+  // under compatibility mode, but cannot alone qualify B9.
+  const qualityAllows = gate.allowsConfirmedAnchors === true;
   const confirmedEligible =
-    gate.allowsConfirmedAnchors === true
+    qualityAllows
     && admission.strictConfirmedEligible === true
     && admissionMode === "strict";
 
@@ -417,18 +420,21 @@ export function assessMifPriceDisplacement(
   const structuralDisplacement =
     metrics.strongCandle && metrics.structuralBreak === true;
 
-  // Confirmed directional displacement requires allow-list eligibility (P06-F013).
+  // Geometric confirmation: CLOSED tip with strong directional displacement.
+  // Strict production eligibility is separately gated by confirmedEligible.
   const directionalConfirmed =
-    confirmedEligible
+    qualityAllows
     && (kind === "BULLISH_DISPLACEMENT" || kind === "BEARISH_DISPLACEMENT");
 
-  const status: MifPriceDisplacementStatus = !confirmedEligible
+  const status: MifPriceDisplacementStatus = !qualityAllows
     ? "DEGRADED"
-    : gate.qualityStatus === "WARNING"
-      ? "WARNING"
-      : gate.qualityStatus === "DEGRADED"
-        ? "DEGRADED"
-        : "VALID";
+    : !confirmedEligible && admissionMode === "strict"
+      ? "DEGRADED"
+      : gate.qualityStatus === "WARNING"
+        ? "WARNING"
+        : gate.qualityStatus === "DEGRADED"
+          ? "DEGRADED"
+          : "VALID";
 
   const tipRev = computeObservationRevisionKey({
     time: tip.openTimeSec,
