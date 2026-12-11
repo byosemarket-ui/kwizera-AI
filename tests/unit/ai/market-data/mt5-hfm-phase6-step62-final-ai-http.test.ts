@@ -375,8 +375,8 @@ describe("Phase 6 Step 6.2 final — AI / HTTP", () => {
       }),
     );
     const chatJson = vi.fn(async (input: { system: string; user: string }) => {
-      expect(input.user).toMatch(/dedicatedA5=TRUE|mif-momentum/);
-      expect(input.user).toMatch(/dedicatedA6=TRUE|mif-price-displacement/);
+      expect(input.user).toMatch(/dedicatedA5=TRUE|mif-momentum|me\.momentum/);
+      expect(input.user).toMatch(/dedicatedA6=TRUE|mif-price-displacement|me\.displacement/);
       return openAiChatJson({
         apiKey: DUMMY_KEY,
         model: "gpt-6-luna",

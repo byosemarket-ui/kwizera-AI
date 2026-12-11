@@ -303,6 +303,7 @@ export function admitNumericalObservations(input: {
       if (avail == null) {
         excludedCount++;
         reasons.push("MISSING_REVISION_AVAILABILITY");
+        // Missing authority on the intended tip withholds current eligibility.
         if (isIntendedCurrentCandidate) intendedCurrentWithheld = true;
         continue;
       }
@@ -330,15 +331,15 @@ export function admitNumericalObservations(input: {
         continue;
       }
       if (avail > consumerAsOfSec) {
+        // As-of exclusion: revision not yet available at cutoff (historical replay OK).
         excludedCount++;
         reasons.push("FUTURE_AVAILABILITY");
-        if (isIntendedCurrentCandidate) intendedCurrentWithheld = true;
         continue;
       }
       if (closeSec > consumerAsOfSec) {
+        // As-of exclusion: close not yet known at cutoff (historical replay OK).
         excludedCount++;
         reasons.push("FUTURE_CLOSE");
-        if (isIntendedCurrentCandidate) intendedCurrentWithheld = true;
         continue;
       }
       if (forming) seenForming = true;
