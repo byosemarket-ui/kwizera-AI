@@ -138,11 +138,10 @@ describe("P6-S62 bounded acceptance — current observation admission", () => {
 
   it("legitimate historical cutoff before N keeps older series eligible", () => {
     const series = rising(40);
-    const prior = series[series.length - 2]!;
-    const tip = series[series.length - 1]!;
-    // Cutoff strictly before tip open → tip is FUTURE_OPEN, not current-withheld.
-    const asOf = tip.openTimeUtc! - 1;
-    expect(tip.openTimeUtc!).toBeGreaterThan(asOf);
+    // Contiguous H1: close[N] == open[N+1]. Cutoff at close[30] admits through bar 31;
+    // later source bars 32..39 are FUTURE_OPEN and must not mark CURRENT_OBSERVATION_WITHHELD.
+    const asOf = series[30]!.closeTimeSec!;
+    expect(series[32]!.openTimeUtc!).toBeGreaterThan(asOf);
     const r = admitNumericalObservations({
       candles: series,
       timeframe: "H1",
@@ -153,7 +152,8 @@ describe("P6-S62 bounded acceptance — current observation admission", () => {
     expect(r.withholdingReasons).toContain("FUTURE_OPEN");
     expect(r.withholdingReasons).not.toContain("CURRENT_OBSERVATION_WITHHELD");
     expect(r.strictConfirmedEligible).toBe(true);
-    expect(r.admitted.at(-1)!.openTimeSec).toBe(prior.openTimeSec);
+    expect(r.admitted.at(-1)!.openTimeSec).toBe(series[31]!.openTimeSec);
+    expect(r.admitted.length).toBeLessThan(series.length);
   });
 
   it("same timestamp/OHLC with different availability lineage conflicts", () => {
