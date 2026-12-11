@@ -122,13 +122,13 @@ export function resolveBuyerSellerPressurePolicy(
     throw new Error("absorptionMinTickRatio must be a finite positive number");
   }
 
-  // ATR SMA_OF_TR at tip needs atrPeriod+1 closes; each of last persistenceBars
-  // ATR samples needs the same warm-up relative to that index →
-  // earliest window index needs atrPeriod prior bars → depth ≈ atrPeriod + persistenceBars.
-  const minForAtrPersistence = merged.atrPeriod + merged.persistenceBars;
-  if (merged.minClosedCandles < minForAtrPersistence) {
+  // Tip ATR SMA_OF_TR needs atrPeriod+1 closes. Persistence-window ATR at older
+  // indices may be null until deeper history exists — that is dimension
+  // availability, not a hard policy rejection of the historical default (16).
+  const minForTipAtr = merged.atrPeriod + 1;
+  if (merged.minClosedCandles < minForTipAtr) {
     throw new Error(
-      `minClosedCandles=${merged.minClosedCandles} insufficient for atrPeriod=${merged.atrPeriod} + persistenceBars=${merged.persistenceBars} (need >= ${minForAtrPersistence})`,
+      `minClosedCandles=${merged.minClosedCandles} insufficient for tip atrPeriod=${merged.atrPeriod} (need >= ${minForTipAtr})`,
     );
   }
 
