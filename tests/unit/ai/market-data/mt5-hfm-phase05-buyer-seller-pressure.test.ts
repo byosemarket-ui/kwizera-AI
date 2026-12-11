@@ -309,10 +309,33 @@ describe("Phase 05 — price-pressure + mtf (fixture)", () => {
   });
 
   it("does not average conflicting timeframes", () => {
-    // Genuine TF-specific series (not post-hoc label rewrite of H1-only assessments).
+    // Genuine TF-specific intervals (H1=3600s, M15=900s) — not post-hoc label rewrite.
     const buySeries = seriesBuyers().map((c) => ({ ...c, timeframe: "H1" as const }));
-    const sellSeries = seriesSellers().map((c) => ({ ...c, timeframe: "M15" as const }));
-    const ts = new Date((buySeries.at(-1)!.closeTimeSec + 60) * 1000).toISOString();
+    const m15Step = 900;
+    const sellSeries: MifCanonicalCandle[] = [];
+    for (let i = 0; i < 39; i++) {
+      const openTimeSec = T0 + i * m15Step;
+      const base = 2000 - i * 0.05;
+      sellSeries.push({
+        ...candle(i, base + 0.4, base - 0.4, base - 0.05, "CLOSED", base, 80),
+        timeframe: "M15",
+        openTimeSec,
+        openTimeUtc: openTimeSec,
+        closeTimeSec: openTimeSec + m15Step,
+        availableAtUtcSec: openTimeSec + m15Step,
+      });
+    }
+    const tipOpen = 2000 - 38 * 0.05;
+    const tipOpenTime = T0 + 39 * m15Step;
+    sellSeries.push({
+      ...candle(39, tipOpen + 0.2, tipOpen - 8, tipOpen - 7.6, "CLOSED", tipOpen, 90),
+      timeframe: "M15",
+      openTimeSec: tipOpenTime,
+      openTimeUtc: tipOpenTime,
+      closeTimeSec: tipOpenTime + m15Step,
+      availableAtUtcSec: tipOpenTime + m15Step,
+    });
+    const ts = new Date((Math.max(buySeries.at(-1)!.closeTimeSec, sellSeries.at(-1)!.closeTimeSec) + 60) * 1000).toISOString();
     const buy = assessMifBuyerSellerPressure({
       candles: buySeries,
       providerSymbol: "XAUUSD",
