@@ -287,6 +287,8 @@ function assessOneTf(input: {
     timeframe: input.timeframe,
     quality,
     assessmentTimestamp: input.assessmentTimestamp,
+    requireAsOfApplicability: true,
+    admissionMode: "strict",
   });
   const candlestickPatterns = assessMifCandlestickPatterns({
     candles: [...input.candles],

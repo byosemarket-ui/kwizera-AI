@@ -792,11 +792,54 @@ function mapPressureDominantToDirection(
   return "NEUTRAL";
 }
 
-/** Phase 05 — adapt buyer/seller pressure assessment into UMEP (proxy scores; not probability). */
+/** Phase 05 / 7.2 — adapt buyer/seller pressure assessment into UMEP (proxy scores; not probability). */
 export function adaptBuyerSellerPressureToEvidence(
   assessment: MifBuyerSellerPressureAssessment,
   opts?: { analysisId?: string | null; runId?: string | null; snapshotId?: string | null },
 ): MifUnifiedMarketEvidence {
+  const tip = assessment.tipMetrics ?? assessment.lastConfirmedClosedMetrics;
+  const hasObservation = tip != null && Number.isFinite(tip.openTimeSec);
+  const blockedOrMissing =
+    assessment.status === "BLOCKED"
+    || assessment.status === "INSUFFICIENT_DATA"
+    || !hasObservation;
+  const candleStatus = blockedOrMissing
+    ? null
+    : assessment.provisional || assessment.tipPublicationRole === "CURRENT_FORMING_DESCRIPTIVE"
+      ? "FORMING"
+      : tip?.candleState === "CLOSED"
+        ? "CLOSED"
+        : null;
+  const eventTimeIso = hasObservation
+    ? new Date(tip!.openTimeSec * 1000).toISOString()
+    : null;
+  const observedAtIso = hasObservation
+    ? new Date(
+      (
+        (assessment as { tipAvailableAtUtcSec?: number | null }).tipAvailableAtUtcSec
+        ?? tip!.openTimeSec
+      ) * 1000,
+    ).toISOString()
+    : assessment.assessmentTimestamp;
+  const directionEligible =
+    assessment.confirmedEligible === true
+    && !assessment.provisional
+    && assessment.status !== "DEGRADED"
+    && assessment.status !== "BLOCKED";
+  const direction = directionEligible
+    ? mapPressureDominantToDirection(assessment.dominantSide)
+    : "NEUTRAL";
+  const warnings = [
+    ...(assessment.provisional ? ["provisional_tip"] : []),
+    ...(assessment.confirmedEligible ? [] : ["confirmed_eligibility_withheld"]),
+    ...(blockedOrMissing ? ["no_applicable_observation"] : []),
+  ];
+  // Generic score: imbalance projected to 0–100 centered at 50 when confirmed; else null.
+  // Never use one-sided buying score as directional confidence for bearish evidence.
+  const genericScore =
+    directionEligible && assessment.pressureImbalance != null
+      ? Math.round((assessment.pressureImbalance + 1) * 50 * 10) / 10
+      : null;
   return buildUnifiedEvidence({
     sourceEngine: assessment.engineId,
     engineVersion: assessment.engineVersion,
@@ -804,14 +847,28 @@ export function adaptBuyerSellerPressureToEvidence(
     providerSymbol: assessment.providerSymbol,
     timeframe: assessment.timeframe,
     instrument: assessment.instrument,
-    direction: mapPressureDominantToDirection(assessment.dominantSide),
-    eventTime: assessment.assessmentTimestamp,
-    observedAt: assessment.assessmentTimestamp,
-    candleStatus: assessment.provisional ? "FORMING" : "CLOSED",
-    warnings: assessment.provisional ? ["provisional_tip"] : [],
+    direction,
+    eventTime: eventTimeIso,
+    observedAt: observedAtIso,
+    candleStatus,
+    warnings,
     limitations: assessment.limitations,
     measurements: [
       { id: "status", name: "status", value: assessment.status, unit: null, note: null },
+      {
+        id: "confirmedEligible",
+        name: "confirmedEligible",
+        value: assessment.confirmedEligible === true,
+        unit: null,
+        note: null,
+      },
+      {
+        id: "tipPublicationRole",
+        name: "tipPublicationRole",
+        value: assessment.tipPublicationRole,
+        unit: null,
+        note: null,
+      },
       {
         id: "dataClassification",
         name: "dataClassification",
@@ -873,19 +930,33 @@ export function adaptBuyerSellerPressureToEvidence(
         name: "pricePressureRelationship",
         value: assessment.pricePressureRelationship,
         unit: null,
+        note: assessment.recentPriceChangeProvenance?.source ?? null,
+      },
+      {
+        id: "consumerAsOfSec",
+        name: "consumerAsOfSec",
+        value: assessment.consumerAsOfSec,
+        unit: "unix_sec",
+        note: null,
+      },
+      {
+        id: "sourceObservationRevisionKey",
+        name: "sourceObservationRevisionKey",
+        value: assessment.sourceObservationRevisionKey,
+        unit: null,
         note: null,
       },
     ],
     score: {
       confidenceType: "ENGINE_SPECIFIC",
-      value: assessment.buyingPressureScore,
-      scale: "0-100_buying_pressure_proxy_not_probability",
+      value: genericScore,
+      scale: "0-100_imbalance_mapped_not_probability",
       isWinProbability: false,
       isCalibratedPrediction: false,
       calibrationStatus: null,
       reliabilityStatus: null,
       definition:
-        "Candle-structure buying pressure proxy 0–100 — not win probability, not aggressor volume",
+        "Mapped from pressure imbalance when confirmedEligible; not win probability; not aggressor volume; buyingPressureScore alone is not directional confidence",
     },
     analysisId: opts?.analysisId ?? null,
     runId: opts?.runId ?? null,
@@ -901,6 +972,8 @@ export function adaptBuyerSellerPressureToEvidence(
       inputIdentity: assessment.inputIdentity,
       dominantSide: assessment.dominantSide,
       modelVersion: assessment.modelVersion,
+      confirmedEligible: assessment.confirmedEligible === true,
+      consumedSeriesContentIdentity: assessment.consumedSeriesContentIdentity,
     },
   });
 }

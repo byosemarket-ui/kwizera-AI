@@ -34,6 +34,11 @@ import {
   buildTypedPriceDisplacementEvidence,
   type MifTypedPriceDisplacementEvidence,
 } from "../../mif/analysis/price-displacement/typed-price-displacement-evidence.js";
+import { assessMifBuyerSellerPressure } from "../../mif/analysis/buyer-seller-pressure/assess-buyer-seller-pressure.js";
+import {
+  buildTypedBuyerSellerPressureEvidence,
+  type MifTypedBuyerSellerPressureEvidence,
+} from "../../mif/analysis/buyer-seller-pressure/typed-buyer-seller-pressure-evidence.js";
 import { buildMifSeriesFromChartsSnapshot } from "../../mif/orchestration/series-from-snapshot.js";
 
 const STRUCTURE_TF_PREFERENCE = ["H1", "H4", "M30", "M15", "M5"] as const;
@@ -49,6 +54,7 @@ export function buildTypedStructuralEvidenceFromChartsSnapshot(input: {
   typedRegime: MifTypedRegimeEvidence | null;
   typedMomentum: MifTypedMomentumEvidence | null;
   typedPriceDisplacement: MifTypedPriceDisplacementEvidence | null;
+  typedBuyerSellerPressure: MifTypedBuyerSellerPressureEvidence | null;
   timeframe: string | null;
   limitations: string[];
 } {
@@ -65,6 +71,7 @@ export function buildTypedStructuralEvidenceFromChartsSnapshot(input: {
       typedRegime: null,
       typedMomentum: null,
       typedPriceDisplacement: null,
+      typedBuyerSellerPressure: null,
       timeframe: null,
       limitations: ["STRUCTURAL_SERIES_ABSENT"],
     };
@@ -88,6 +95,7 @@ export function buildTypedStructuralEvidenceFromChartsSnapshot(input: {
       typedRegime: null,
       typedMomentum: null,
       typedPriceDisplacement: null,
+      typedBuyerSellerPressure: null,
       timeframe: null,
       limitations: [...limitations, "STRUCTURAL_SERIES_INSUFFICIENT"],
     };
@@ -103,6 +111,7 @@ export function buildTypedStructuralEvidenceFromChartsSnapshot(input: {
       typedRegime: null,
       typedMomentum: null,
       typedPriceDisplacement: null,
+      typedBuyerSellerPressure: null,
       timeframe: preferred,
       limitations: [...limitations, "STRUCTURAL_SERIES_INSUFFICIENT"],
     };
@@ -257,6 +266,31 @@ export function buildTypedStructuralEvidenceFromChartsSnapshot(input: {
     typedPriceDisplacement = null;
   }
 
+  let typedBuyerSellerPressure: MifTypedBuyerSellerPressureEvidence | null = null;
+  try {
+    const bsp = assessMifBuyerSellerPressure({
+      candles: [...candles],
+      providerSymbol: String(input.snapshot.symbol || "").toUpperCase(),
+      timeframe: preferred,
+      quality,
+      assessmentTimestamp,
+      requireAsOfApplicability: true,
+      admissionMode: "strict",
+    });
+    typedBuyerSellerPressure = buildTypedBuyerSellerPressureEvidence(bsp, {
+      observationRevisionKey: bsp.sourceObservationRevisionKey ?? null,
+    });
+    if (!typedBuyerSellerPressure.confirmedEligible) {
+      limitations.push("BUYER_SELLER_PRESSURE_CONFIRMED_ELIGIBILITY_WITHHELD");
+    }
+    if (bsp.withholdingReasons?.length) {
+      limitations.push(...bsp.withholdingReasons.map((r) => `BUYER_SELLER_PRESSURE_${r}`));
+    }
+  } catch {
+    limitations.push("BUYER_SELLER_PRESSURE_TYPED_EVIDENCE_BUILD_FAILED");
+    typedBuyerSellerPressure = null;
+  }
+
   if (!typedLiquidity) {
     limitations.push("TYPED_LIQUIDITY_ABSENT");
   }
@@ -269,6 +303,9 @@ export function buildTypedStructuralEvidenceFromChartsSnapshot(input: {
   if (!typedPriceDisplacement) {
     limitations.push("TYPED_PRICE_DISPLACEMENT_ABSENT");
   }
+  if (!typedBuyerSellerPressure) {
+    limitations.push("TYPED_BUYER_SELLER_PRESSURE_ABSENT");
+  }
 
   return {
     typed: {
@@ -280,6 +317,7 @@ export function buildTypedStructuralEvidenceFromChartsSnapshot(input: {
     typedRegime,
     typedMomentum,
     typedPriceDisplacement,
+    typedBuyerSellerPressure,
     timeframe: preferred,
     limitations: [...new Set(limitations)],
   };

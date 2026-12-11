@@ -12,6 +12,18 @@ import {
 } from "./contracts.js";
 import type { MifBuyerSellerPressurePolicy } from "./types.js";
 
+function isPositiveInteger(n: unknown): n is number {
+  return typeof n === "number" && Number.isInteger(n) && n > 0 && Number.isFinite(n);
+}
+
+function isFiniteNumber(n: unknown): n is number {
+  return typeof n === "number" && Number.isFinite(n);
+}
+
+/**
+ * Resolve policy with numerical validation (Phase 7 Step 7.2).
+ * Throws on unsupported overrides so callers can fail closed.
+ */
 export function resolveBuyerSellerPressurePolicy(
   overrides?: Partial<MifBuyerSellerPressurePolicy> | null,
 ): MifBuyerSellerPressurePolicy {
@@ -34,16 +46,106 @@ export function resolveBuyerSellerPressurePolicy(
       sustainedAgreeMin:
         "≥3 of last 5 tip-agreeing bars → SUSTAINED; else TEMPORARY_SPIKE.",
       absorptionMaxBodyAtr:
-        "body/ATR < 0.35 with elevated tick activity → POSSIBLE_ABSORPTION proxy only.",
+        "body/ATR < 0.35 with elevated tip-inclusive tick activity → POSSIBLE_ABSORPTION proxy only.",
     },
   };
-  if (!overrides) return base;
+  const merged: MifBuyerSellerPressurePolicy = !overrides
+    ? base
+    : {
+      ...base,
+      ...overrides,
+      thresholdRationale: {
+        ...base.thresholdRationale,
+        ...(overrides.thresholdRationale ?? {}),
+      },
+    };
+
+  if (
+    overrides?.policyId != null
+    && overrides.policyId !== MIF_BUYER_SELLER_PRESSURE_POLICY_ID
+  ) {
+    throw new Error(`unsupported buyer-seller-pressure policyId: ${overrides.policyId}`);
+  }
+  if (
+    overrides?.policyVersion != null
+    && overrides.policyVersion !== MIF_BUYER_SELLER_PRESSURE_POLICY_VERSION
+    && overrides.policyVersion !== "1.0.0"
+  ) {
+    // Allow reading legacy 1.0.0 callers; reject unknown future/garbage versions.
+    throw new Error(
+      `unsupported buyer-seller-pressure policyVersion: ${overrides.policyVersion}`,
+    );
+  }
+
+  if (!isPositiveInteger(merged.atrPeriod)) {
+    throw new Error("atrPeriod must be a finite positive integer");
+  }
+  if (!isPositiveInteger(merged.minClosedCandles)) {
+    throw new Error("minClosedCandles must be a finite positive integer");
+  }
+  if (!isPositiveInteger(merged.persistenceBars)) {
+    throw new Error("persistenceBars must be a finite positive integer");
+  }
+  if (!isPositiveInteger(merged.sustainedAgreeMin)) {
+    throw new Error("sustainedAgreeMin must be a finite positive integer");
+  }
+  if (merged.sustainedAgreeMin > merged.persistenceBars) {
+    throw new Error("sustainedAgreeMin cannot exceed persistenceBars");
+  }
+  if (
+    !isFiniteNumber(merged.imbalanceDominanceMin)
+    || merged.imbalanceDominanceMin < 0
+    || merged.imbalanceDominanceMin > 1
+  ) {
+    throw new Error("imbalanceDominanceMin must be finite in [0,1]");
+  }
+  if (
+    !isFiniteNumber(merged.imbalanceStrongMin)
+    || merged.imbalanceStrongMin < 0
+    || merged.imbalanceStrongMin > 1
+  ) {
+    throw new Error("imbalanceStrongMin must be finite in [0,1]");
+  }
+  if (merged.imbalanceStrongMin < merged.imbalanceDominanceMin) {
+    throw new Error("imbalanceStrongMin must be >= imbalanceDominanceMin");
+  }
+  if (
+    !isFiniteNumber(merged.absorptionMaxBodyAtr)
+    || merged.absorptionMaxBodyAtr <= 0
+  ) {
+    throw new Error("absorptionMaxBodyAtr must be a finite positive number");
+  }
+  if (
+    !isFiniteNumber(merged.absorptionMinTickRatio)
+    || merged.absorptionMinTickRatio <= 0
+  ) {
+    throw new Error("absorptionMinTickRatio must be a finite positive number");
+  }
+
+  // Tip ATR SMA_OF_TR needs atrPeriod+1 closes. Persistence-window ATR at older
+  // indices may be null until deeper history exists — that is dimension
+  // availability, not a hard policy rejection of the historical default (16).
+  const minForTipAtr = merged.atrPeriod + 1;
+  if (merged.minClosedCandles < minForTipAtr) {
+    throw new Error(
+      `minClosedCandles=${merged.minClosedCandles} insufficient for tip atrPeriod=${merged.atrPeriod} (need >= ${minForTipAtr})`,
+    );
+  }
+
   return {
-    ...base,
-    ...overrides,
-    thresholdRationale: {
-      ...base.thresholdRationale,
-      ...(overrides.thresholdRationale ?? {}),
-    },
+    ...merged,
+    policyId: MIF_BUYER_SELLER_PRESSURE_POLICY_ID,
+    policyVersion: MIF_BUYER_SELLER_PRESSURE_POLICY_VERSION,
   };
+}
+
+/** Safe resolve for assessors: returns { ok, policy } or { ok:false, error }. */
+export function tryResolveBuyerSellerPressurePolicy(
+  overrides?: Partial<MifBuyerSellerPressurePolicy> | null,
+): { ok: true; policy: MifBuyerSellerPressurePolicy } | { ok: false; error: string } {
+  try {
+    return { ok: true, policy: resolveBuyerSellerPressurePolicy(overrides) };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
 }

@@ -1685,6 +1685,11 @@ export function buildProductionEvidenceRefs(
             candleState = bsp.provisional ? "FORMING" : tip;
             notes = [
               `dominantSide=${bsp.dominantSide}`,
+              `confirmedEligible=${bsp.confirmedEligible === true}`,
+              `tipPublicationRole=${bsp.tipPublicationRole}`,
+              `admissionMode=${bsp.admissionMode}`,
+              `consumedSeries=${bsp.consumedSeriesContentIdentity ?? "null"}`,
+              `withholding=${(bsp.withholdingReasons ?? []).join(",") || "none"}`,
               `dataClassification=${bsp.dataClassification}`,
               `notAggressorVolume=TRUE`,
               `notWinProbability=TRUE`,
@@ -1694,7 +1699,13 @@ export function buildProductionEvidenceRefs(
             presence = "ABSENT";
             qualityStatus = mapAssessmentStatus(bsp.status);
             sourceAssessmentId = bsp.assessmentId;
-            notes = `BUYER_SELLER_PRESSURE status=${bsp.status} side=${bsp.dominantSide}`;
+            sourceInputIdentity = bsp.inputIdentity;
+            notes = [
+              `BUYER_SELLER_PRESSURE status=${bsp.status}`,
+              `side=${bsp.dominantSide}`,
+              `confirmedEligible=${bsp.confirmedEligible === true}`,
+              `withholding=${(bsp.withholdingReasons ?? []).join(",") || "none"}`,
+            ].join("; ");
           } else {
             presence = "ABSENT";
             qualityStatus = "MISSING";
@@ -1826,6 +1837,8 @@ export function buildProductionEvidenceRefs(
       candleState: bsp.provisional ? (tip ?? "FORMING") : closedOrTip,
       notes: [
         `dominantSide=${bsp.dominantSide}`,
+        `confirmedEligible=${bsp.confirmedEligible === true}`,
+        `tipPublicationRole=${bsp.tipPublicationRole}`,
         `dataClassification=${bsp.dataClassification}`,
         `notAggressorVolume=TRUE`,
         `notWinProbability=TRUE`,
