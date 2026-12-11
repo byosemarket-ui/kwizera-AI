@@ -20,6 +20,7 @@ import type { MifAiReasoningContext } from "../../../../ai/market-data/mt5-hfm/m
 import { buildTypedStructuralEvidenceFromChartsSnapshot } from "../../../../ai/market-data/mt5-hfm/analysis/reasoning/structural-evidence-from-snapshot.js";
 import {
   buildMockValidReasoningPayload,
+  validateHfmReasoningModelResponse,
 } from "../../../../ai/market-data/mt5-hfm/analysis/reasoning/validate-response.js";
 import * as reasoningContextGate from "../../../../ai/market-data/mt5-hfm/analysis/reasoning/context-gate.js";
 import {
@@ -392,6 +393,23 @@ describe("Phase 6 Step 6.2 final — AI / HTTP", () => {
     expect(run.status).toBe("SUCCESS");
     expect(chatJson).toHaveBeenCalledTimes(1);
     expect(http).toBe(1);
+
+    // Invalid model payload must not ground as production-acceptable output.
+    const invalid = validateAndGroundMifAiReasoningOutput(
+      JSON.stringify({ status: "SUCCESS", placesOrders: true }),
+      ctx as MifAiReasoningContext,
+    );
+    expect(invalid.ok).toBe(false);
+
+    http = 0;
+    chatJson.mockClear();
+    const denied = await runMifAiMarketReasoning({
+      result: { ...eligibleResult, dataQualityStatus: "BLOCKED" } as never,
+      chatJson: chatJson as never,
+    });
+    expect(chatJson).toHaveBeenCalledTimes(0);
+    expect(http).toBe(0);
+    expect(denied.status).toMatch(/BLOCKED/);
   });
 
   it("Charts path with TINY_PNG + runHfmAiReasoning uses mocked multimodal client", async () => {
@@ -591,6 +609,34 @@ describe("Phase 6 Step 6.2 final — AI / HTTP", () => {
     }
     expect(["COMPLETED", "COMPLETED_WITH_GAPS"]).toContain(record.status);
     expect(engineHttp).toBe(1);
+
+    const invalidCharts = validateHfmReasoningModelResponse({
+      raw: { schemaVersion: "wrong", placesOrders: true },
+      expected: {
+        symbol: "XAUUSD",
+        contextId: snapshotId,
+        snapshotId,
+        snapshotHash,
+        model: "gpt-6-luna",
+      },
+      instrument: null,
+      grounding: null,
+    });
+    expect(invalidCharts.ok).toBe(false);
+
+    // Denied Charts admission → zero multimodal HTTP.
+    __resetReasoningJobStateForTests();
+    engineHttp = 0;
+    vi.spyOn(reasoningContextGate, "loadAndValidateHfmReasoningContext").mockResolvedValue({
+      ok: false,
+      code: "AI_NOT_APPROVED",
+      message: "dataQuality BLOCKED / approvedForAiReasoning=false",
+    } as never);
+    const deniedCharts = await runHfmAiReasoning({ contextId: "snap-p62-deny" });
+    expect(deniedCharts.status).toBe("REJECTED");
+    expect(deniedCharts.errorCode).toBe("AI_NOT_APPROVED");
+    expect(engineHttp).toBe(0);
+
     await fs.rm(tmp, { recursive: true, force: true });
   });
 });
