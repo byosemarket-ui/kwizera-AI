@@ -1878,7 +1878,7 @@ export function buildProductionEvidenceRefs(
   if (bsp) {
     const usable =
       (bsp.status === "VALID" || bsp.status === "WARNING" || bsp.status === "PROVISIONAL")
-      && bsp.dominantSide !== "INSUFFICIENT_EVIDENCE";
+      && bsp.measurablePressure === true;
     pushSupplemental({
       evidenceId: "ume.buyer_seller_pressure",
       family: "BUYER_SELLER_PRESSURE",
@@ -1894,9 +1894,44 @@ export function buildProductionEvidenceRefs(
       timeframeRole: "INTERMEDIATE_STRUCTURE",
       assessmentTimestamp: ts,
       candleState: bsp.provisional ? (tip ?? "FORMING") : closedOrTip,
+      measurements: [
+        meas("confirmedEligible", bsp.confirmedEligible === true, null, null),
+        meas("measurablePressure", bsp.measurablePressure === true, null, null),
+        meas("tipPublicationRole", bsp.tipPublicationRole, null, null),
+        meas("dominantSide", bsp.dominantSide, null, null),
+        meas("buyingPressureScore", bsp.buyingPressureScore, "score_0_100", null),
+        meas("sellingPressureScore", bsp.sellingPressureScore, "score_0_100", null),
+        meas("pressureImbalance", bsp.pressureImbalance, "ratio_-1_1", null),
+        meas("observationRevisionKey", bsp.sourceObservationRevisionKey, null, null),
+        meas(
+          "lastConfirmedClosedRevisionKey",
+          bsp.lastConfirmedClosedRevisionKey,
+          null,
+          null,
+        ),
+        meas("consumerAsOfSec", bsp.consumerAsOfSec, "unix_sec", null),
+        meas("tipAvailableAtUtcSec", bsp.tipAvailableAtUtcSec, "unix_sec", null),
+        meas(
+          "consumedSeriesContentIdentity",
+          bsp.consumedSeriesContentIdentity,
+          null,
+          null,
+        ),
+        meas("admissionLineageIdentity", bsp.admissionLineageIdentity, null, null),
+        meas("engineVersion", bsp.engineVersion, null, null),
+        meas("contractVersion", bsp.contractVersion, null, null),
+        meas(
+          "typedContractId",
+          "kwizera.mif.typed-buyer-seller-pressure-evidence.v1",
+          null,
+          null,
+        ),
+        meas("typedContractVersion", "1.1.1", null, null),
+      ],
       notes: [
         `dominantSide=${bsp.dominantSide}`,
         `confirmedEligible=${bsp.confirmedEligible === true}`,
+        `measurablePressure=${bsp.measurablePressure === true}`,
         `tipPublicationRole=${bsp.tipPublicationRole}`,
         `dataClassification=${bsp.dataClassification}`,
         `notAggressorVolume=TRUE`,

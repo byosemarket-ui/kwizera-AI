@@ -11,16 +11,25 @@ import {
 import type { MifProductionTfSeriesInput } from "../production-integration/types.js";
 import type { MifOrchestrationCandleTipState } from "./types.js";
 
+function availabilityUtcSec(c: HfmAnalysisNormalizedCandle, closeTimeSec: number): number {
+  const fromIso = c.normalizedAt ? Date.parse(c.normalizedAt) : NaN;
+  if (Number.isFinite(fromIso)) return Math.floor(fromIso / 1000);
+  return closeTimeSec;
+}
+
 function mapClosedCandle(
   c: HfmAnalysisNormalizedCandle,
   symbol: string,
   timeframe: string,
 ): MifCanonicalCandle {
+  const closeTimeSec = deriveCloseTimeSec(c.timestamp, timeframe);
+  const availableAtUtcSec = availabilityUtcSec(c, closeTimeSec);
   return baseCanonicalCandle({
     providerSymbol: symbol,
     timeframe,
     openTimeSec: c.timestamp,
-    closeTimeSec: deriveCloseTimeSec(c.timestamp, timeframe),
+    openTimeUtc: c.timestamp,
+    closeTimeSec,
     open: c.open,
     high: c.high,
     low: c.low,
@@ -32,11 +41,14 @@ function mapClosedCandle(
     spread: null,
     candleState: "CLOSED",
     priceBasis: "bid",
-    timebase: "BROKER_SERVER",
-    timezoneOffsetSec: null,
+    timebase: "UTC",
+    timezoneOffsetSec: 0,
+    brokerUtcOffsetSec: 0,
+    timestampNormalizationStatus: "NORMALIZED",
     brokerTimestampSec: c.sourceTimestamp ?? c.timestamp,
     receivedAt: null,
-    availableAt: c.normalizedAt,
+    availableAt: c.normalizedAt ?? new Date(availableAtUtcSec * 1000).toISOString(),
+    availableAtUtcSec,
     availabilityStatus: "KNOWN",
     sourceDialect: "hfm.historical-bar",
     sourceProvenance: c.provenance,
@@ -52,11 +64,14 @@ function mapFormingCandle(
   symbol: string,
   timeframe: string,
 ): MifCanonicalCandle {
+  const closeTimeSec = deriveCloseTimeSec(c.timestamp, timeframe);
+  const availableAtUtcSec = availabilityUtcSec(c, closeTimeSec);
   return baseCanonicalCandle({
     providerSymbol: symbol,
     timeframe,
     openTimeSec: c.timestamp,
-    closeTimeSec: deriveCloseTimeSec(c.timestamp, timeframe),
+    openTimeUtc: c.timestamp,
+    closeTimeSec,
     open: c.open,
     high: c.high,
     low: c.low,
@@ -68,11 +83,14 @@ function mapFormingCandle(
     spread: null,
     candleState: "FORMING",
     priceBasis: "bid",
-    timebase: "BROKER_SERVER",
-    timezoneOffsetSec: null,
+    timebase: "UTC",
+    timezoneOffsetSec: 0,
+    brokerUtcOffsetSec: 0,
+    timestampNormalizationStatus: "NORMALIZED",
     brokerTimestampSec: c.sourceTimestamp ?? c.timestamp,
     receivedAt: c.normalizedAt,
-    availableAt: c.normalizedAt,
+    availableAt: c.normalizedAt ?? new Date(availableAtUtcSec * 1000).toISOString(),
+    availableAtUtcSec,
     availabilityStatus: "KNOWN",
     sourceDialect: "hfm.forming-candle",
     sourceProvenance: c.provenance,
