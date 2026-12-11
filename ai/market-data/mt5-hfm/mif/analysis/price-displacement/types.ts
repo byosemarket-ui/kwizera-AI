@@ -122,8 +122,12 @@ export interface MifPriceDisplacementAssessment extends MifSafetyFlags {
    */
   structuralDisplacement: boolean;
   metrics: MifPriceDisplacementMetrics | null;
+  /** Exact tip observation revision key (never tipOpen alias alone). */
+  sourceObservationRevisionKey?: string | null;
   consumedSeriesContentIdentity?: string | null;
+  admissionLineageIdentity?: string | null;
   consumerAsOfSec?: number | null;
+  withholdingReasons?: readonly string[];
   qualityRef: {
     sourceKind: string | null;
     status: string;

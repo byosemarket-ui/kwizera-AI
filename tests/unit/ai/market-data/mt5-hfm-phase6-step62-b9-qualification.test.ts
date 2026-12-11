@@ -102,10 +102,11 @@ function bullA6(extra = "") {
     family: "PRICE_DISPLACEMENT",
     sourceEngine: "mif-price-displacement",
     sourceContractId: "kwizera.mif.price-displacement.v1",
+    sourceContractVersion: "1.1.0",
     sourceAssessmentId: "pd:bull",
     sourceInputIdentity: "pd-input-bull",
     notes:
-      `kind=BULLISH_DISPLACEMENT;direction=UP;phase=DISPLACEMENT_CONFIRMED;expand=TRUE;atrExpand=TRUE;magnitude=1.5;magnitudeUnit=body_atr;closeState=CLOSED;confirmed=TRUE;confirmedEligible=TRUE;dedicatedA6=TRUE;dedicatedNonStructural=TRUE;candleOnly=FALSE;engine=mif-price-displacement;openTimeSec=${TIP};observationRevisionKey=tipOpen:${TIP};contract=kwizera.mif.price-displacement.v1@1.1.0;${extra}`,
+      `kind=BULLISH_DISPLACEMENT;direction=UP;phase=DISPLACEMENT_CONFIRMED;expand=TRUE;atrExpand=TRUE;magnitude=1.5;magnitudeUnit=body_atr;closeState=CLOSED;confirmed=TRUE;confirmedEligible=TRUE;dedicatedA6=TRUE;dedicatedNonStructural=TRUE;candleOnly=FALSE;engine=mif-price-displacement;openTimeSec=${TIP};observationRevisionKey=exact-rev-${TIP};contract=kwizera.mif.price-displacement.v1@1.1.0;${extra}`,
     measurements: [
       { id: "bodyAtr", name: "bodyAtr", value: 1.5, unit: "atr_ratio", note: null },
       { id: "magnitudeUnit", name: "magnitudeUnit", value: "body_atr", unit: null, note: null },
@@ -117,7 +118,7 @@ function bullA6(extra = "") {
       {
         id: "observationRevisionKey",
         name: "observationRevisionKey",
-        value: `tipOpen:${TIP}`,
+        value: `exact-rev-${TIP}`,
         unit: null,
         note: null,
       },
@@ -131,10 +132,11 @@ function bearA6() {
     family: "PRICE_DISPLACEMENT",
     sourceEngine: "mif-price-displacement",
     sourceContractId: "kwizera.mif.price-displacement.v1",
+    sourceContractVersion: "1.1.0",
     sourceAssessmentId: "pd:bear",
     sourceInputIdentity: "pd-input-bear",
     notes:
-      `kind=BEARISH_DISPLACEMENT;direction=DOWN;phase=DISPLACEMENT_CONFIRMED;expand=TRUE;magnitude=1.6;magnitudeUnit=body_atr;closeState=CLOSED;confirmed=TRUE;confirmedEligible=TRUE;dedicatedA6=TRUE;dedicatedNonStructural=TRUE;candleOnly=FALSE;engine=mif-price-displacement;openTimeSec=${TIP};observationRevisionKey=tipOpen:${TIP};contract=kwizera.mif.price-displacement.v1@1.1.0`,
+      `kind=BEARISH_DISPLACEMENT;direction=DOWN;phase=DISPLACEMENT_CONFIRMED;expand=TRUE;magnitude=1.6;magnitudeUnit=body_atr;closeState=CLOSED;confirmed=TRUE;confirmedEligible=TRUE;dedicatedA6=TRUE;dedicatedNonStructural=TRUE;candleOnly=FALSE;engine=mif-price-displacement;openTimeSec=${TIP};observationRevisionKey=exact-rev-${TIP};contract=kwizera.mif.price-displacement.v1@1.1.0`,
     measurements: [
       { id: "bodyAtr", name: "bodyAtr", value: 1.6, unit: "atr_ratio", note: null },
       { id: "magnitudeUnit", name: "magnitudeUnit", value: "body_atr", unit: null, note: null },
@@ -146,7 +148,7 @@ function bearA6() {
       {
         id: "observationRevisionKey",
         name: "observationRevisionKey",
-        value: `tipOpen:${TIP}`,
+        value: `exact-rev-${TIP}`,
         unit: null,
         note: null,
       },
@@ -160,10 +162,11 @@ function bullA5(phase = "EXPANDING") {
     family: "MOMENTUM",
     sourceEngine: "mif-momentum",
     sourceContractId: "kwizera.mif.momentum.v1",
+    sourceContractVersion: "1.1.0",
     sourceAssessmentId: "mo:bull",
     sourceInputIdentity: "mo-input-bull",
     notes:
-      `direction=UP;phase=${phase};confirmedEligible=TRUE;dedicatedA5=TRUE;conflictingIndicators=FALSE;fabricated=FALSE;tipOpenTimeSec=${TIP};observationRevisionKey=tipOpen:${TIP};engine=mif-momentum;contract=kwizera.mif.momentum.v1@1.1.0`,
+      `direction=UP;phase=${phase};confirmedEligible=TRUE;dedicatedA5=TRUE;conflictingIndicators=FALSE;fabricated=FALSE;tipOpenTimeSec=${TIP};observationRevisionKey=exact-rev-${TIP};engine=mif-momentum;contract=kwizera.mif.momentum.v1@1.1.0`,
     measurements: [
       { id: "direction", name: "direction", value: "UP", unit: null, note: null },
       { id: "phase", name: "phase", value: phase, unit: null, note: null },
@@ -172,7 +175,7 @@ function bullA5(phase = "EXPANDING") {
       {
         id: "observationRevisionKey",
         name: "observationRevisionKey",
-        value: `tipOpen:${TIP}`,
+        value: `exact-rev-${TIP}`,
         unit: null,
         note: null,
       },
@@ -186,10 +189,11 @@ function bearA5() {
     family: "MOMENTUM",
     sourceEngine: "mif-momentum",
     sourceContractId: "kwizera.mif.momentum.v1",
+    sourceContractVersion: "1.1.0",
     sourceAssessmentId: "mo:bear",
     sourceInputIdentity: "mo-input-bear",
     notes:
-      `direction=DOWN;phase=EXPANDING;confirmedEligible=TRUE;dedicatedA5=TRUE;conflictingIndicators=FALSE;fabricated=FALSE;tipOpenTimeSec=${TIP};observationRevisionKey=tipOpen:${TIP};engine=mif-momentum;contract=kwizera.mif.momentum.v1@1.1.0`,
+      `direction=DOWN;phase=EXPANDING;confirmedEligible=TRUE;dedicatedA5=TRUE;conflictingIndicators=FALSE;fabricated=FALSE;tipOpenTimeSec=${TIP};observationRevisionKey=exact-rev-${TIP};engine=mif-momentum;contract=kwizera.mif.momentum.v1@1.1.0`,
     measurements: [
       { id: "direction", name: "direction", value: "DOWN", unit: null, note: null },
       { id: "phase", name: "phase", value: "EXPANDING", unit: null, note: null },
@@ -198,7 +202,7 @@ function bearA5() {
       {
         id: "observationRevisionKey",
         name: "observationRevisionKey",
-        value: `tipOpen:${TIP}`,
+        value: `exact-rev-${TIP}`,
         unit: null,
         note: null,
       },
@@ -290,6 +294,7 @@ describe("P6-S62 B9 strict qualification", () => {
           family: "PRICE_DISPLACEMENT",
           sourceEngine: "mif-price-displacement",
           sourceContractId: "kwizera.mif.price-displacement.v1",
+    sourceContractVersion: "1.1.0",
           sourceAssessmentId: "pd:none",
           sourceInputIdentity: "pd-none",
           notes:

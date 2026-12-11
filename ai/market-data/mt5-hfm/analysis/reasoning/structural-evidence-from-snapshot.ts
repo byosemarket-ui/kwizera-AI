@@ -24,6 +24,16 @@ import {
   buildTypedRegimeEvidence,
   type MifTypedRegimeEvidence,
 } from "../../mif/analysis/regime/typed-regime-evidence.js";
+import { assessMifMomentum } from "../../mif/analysis/momentum/assess-momentum.js";
+import {
+  buildTypedMomentumEvidence,
+  type MifTypedMomentumEvidence,
+} from "../../mif/analysis/momentum/typed-momentum-evidence.js";
+import { assessMifPriceDisplacement } from "../../mif/analysis/price-displacement/assess-price-displacement.js";
+import {
+  buildTypedPriceDisplacementEvidence,
+  type MifTypedPriceDisplacementEvidence,
+} from "../../mif/analysis/price-displacement/typed-price-displacement-evidence.js";
 import { buildMifSeriesFromChartsSnapshot } from "../../mif/orchestration/series-from-snapshot.js";
 
 const STRUCTURE_TF_PREFERENCE = ["H1", "H4", "M30", "M15", "M5"] as const;
@@ -37,6 +47,8 @@ export function buildTypedStructuralEvidenceFromChartsSnapshot(input: {
   typedSr: MifTypedSrEvidence | null;
   typedLiquidity: MifTypedLiquidityEvidence | null;
   typedRegime: MifTypedRegimeEvidence | null;
+  typedMomentum: MifTypedMomentumEvidence | null;
+  typedPriceDisplacement: MifTypedPriceDisplacementEvidence | null;
   timeframe: string | null;
   limitations: string[];
 } {
@@ -51,6 +63,8 @@ export function buildTypedStructuralEvidenceFromChartsSnapshot(input: {
       typedSr: null,
       typedLiquidity: null,
       typedRegime: null,
+      typedMomentum: null,
+      typedPriceDisplacement: null,
       timeframe: null,
       limitations: ["STRUCTURAL_SERIES_ABSENT"],
     };
@@ -72,6 +86,8 @@ export function buildTypedStructuralEvidenceFromChartsSnapshot(input: {
       typedSr: null,
       typedLiquidity: null,
       typedRegime: null,
+      typedMomentum: null,
+      typedPriceDisplacement: null,
       timeframe: null,
       limitations: [...limitations, "STRUCTURAL_SERIES_INSUFFICIENT"],
     };
@@ -85,6 +101,8 @@ export function buildTypedStructuralEvidenceFromChartsSnapshot(input: {
       typedSr: null,
       typedLiquidity: null,
       typedRegime: null,
+      typedMomentum: null,
+      typedPriceDisplacement: null,
       timeframe: preferred,
       limitations: [...limitations, "STRUCTURAL_SERIES_INSUFFICIENT"],
     };
@@ -186,11 +204,70 @@ export function buildTypedStructuralEvidenceFromChartsSnapshot(input: {
     typedRegime = null;
   }
 
+  let typedMomentum: MifTypedMomentumEvidence | null = null;
+  try {
+    const mom = assessMifMomentum({
+      candles: [...candles],
+      providerSymbol: String(input.snapshot.symbol || "").toUpperCase(),
+      timeframe: preferred,
+      quality,
+      assessmentTimestamp,
+      requireAsOfApplicability: true,
+      admissionMode: "strict",
+    });
+    typedMomentum = buildTypedMomentumEvidence(mom, {
+      observationRevisionKey: mom.sourceObservationRevisionKey ?? null,
+      coverageClosedCount: null,
+    });
+    if (!typedMomentum.confirmedEligible) {
+      limitations.push("MOMENTUM_CONFIRMED_ELIGIBILITY_WITHHELD");
+    }
+    if (mom.withholdingReasons?.length) {
+      limitations.push(...mom.withholdingReasons.map((r) => `MOMENTUM_${r}`));
+    }
+  } catch {
+    limitations.push("MOMENTUM_TYPED_EVIDENCE_BUILD_FAILED");
+    typedMomentum = null;
+  }
+
+  let typedPriceDisplacement: MifTypedPriceDisplacementEvidence | null = null;
+  try {
+    const pd = assessMifPriceDisplacement({
+      candles: [...candles],
+      providerSymbol: String(input.snapshot.symbol || "").toUpperCase(),
+      timeframe: preferred,
+      quality,
+      marketStructure: ms,
+      assessmentTimestamp,
+      requireAsOfApplicability: true,
+      admissionMode: "strict",
+    });
+    typedPriceDisplacement = buildTypedPriceDisplacementEvidence(pd, {
+      structuralGraphIdentity: ms.canonicalSwingGraph?.graphIdentity ?? null,
+      observationRevisionKey: pd.sourceObservationRevisionKey ?? null,
+    });
+    if (!typedPriceDisplacement.confirmedEligible) {
+      limitations.push("DISPLACEMENT_CONFIRMED_ELIGIBILITY_WITHHELD");
+    }
+    if (pd.withholdingReasons?.length) {
+      limitations.push(...pd.withholdingReasons.map((r) => `DISPLACEMENT_${r}`));
+    }
+  } catch {
+    limitations.push("DISPLACEMENT_TYPED_EVIDENCE_BUILD_FAILED");
+    typedPriceDisplacement = null;
+  }
+
   if (!typedLiquidity) {
     limitations.push("TYPED_LIQUIDITY_ABSENT");
   }
   if (!typedRegime) {
     limitations.push("TYPED_REGIME_ABSENT");
+  }
+  if (!typedMomentum) {
+    limitations.push("TYPED_MOMENTUM_ABSENT");
+  }
+  if (!typedPriceDisplacement) {
+    limitations.push("TYPED_PRICE_DISPLACEMENT_ABSENT");
   }
 
   return {
@@ -201,6 +278,8 @@ export function buildTypedStructuralEvidenceFromChartsSnapshot(input: {
     typedSr,
     typedLiquidity,
     typedRegime,
+    typedMomentum,
+    typedPriceDisplacement,
     timeframe: preferred,
     limitations: [...new Set(limitations)],
   };

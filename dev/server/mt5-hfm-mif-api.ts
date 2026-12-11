@@ -4367,10 +4367,23 @@ export async function handleMt5HfmMifApi(
           requireCanonicalGraph: true, assessmentTimestamp,
         });
         const momentum = assessMifMomentum({
-          candles, providerSymbol: symbol, timeframe: tf, quality, assessmentTimestamp,
+          candles,
+          providerSymbol: symbol,
+          timeframe: tf,
+          quality,
+          assessmentTimestamp,
+          requireAsOfApplicability: true,
+          admissionMode: "strict",
         });
         const priceDisplacement = assessMifPriceDisplacement({
-          candles, providerSymbol: symbol, timeframe: tf, quality, marketStructure, assessmentTimestamp,
+          candles,
+          providerSymbol: symbol,
+          timeframe: tf,
+          quality,
+          marketStructure,
+          assessmentTimestamp,
+          requireAsOfApplicability: true,
+          admissionMode: "strict",
         });
         const buyerSellerPressure = assessMifBuyerSellerPressure({
           candles, providerSymbol: symbol, timeframe: tf, quality, assessmentTimestamp,

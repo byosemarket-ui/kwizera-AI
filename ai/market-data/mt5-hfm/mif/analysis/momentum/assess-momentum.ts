@@ -186,6 +186,12 @@ export function assessMifMomentum(input: AssessMifMomentumInput): MifMomentumAss
     return empty("INSUFFICIENT_DATA", "quality series mismatch — detached quality rejected");
   }
 
+  const requiredClosedDepth = Math.max(
+    MIF_MOMENTUM_MIN_CLOSED,
+    rocPeriod + 2,
+    rsiPeriod + 1,
+    32,
+  );
   const admission = admitNumericalObservations({
     candles: input.candles ?? [],
     timeframe,
@@ -193,9 +199,13 @@ export function assessMifMomentum(input: AssessMifMomentumInput): MifMomentumAss
     mode: admissionMode,
     providerId: MIF_PROVIDER_ID,
     providerSymbol,
+    requiredClosedDepth,
   });
 
-  const closed = admission.admitted.filter((c) => c.candleState === "CLOSED");
+  const series = admission.exactAdmitted.length
+    ? admission.exactAdmitted
+    : admission.admitted;
+  const closed = series.filter((c) => c.candleState === "CLOSED");
   if (closed.length < MIF_MOMENTUM_MIN_CLOSED) {
     const withhold = admission.withholdingReasons.length
       ? `; withhold=${admission.withholdingReasons.join(",")}`
@@ -343,9 +353,12 @@ export function assessMifMomentum(input: AssessMifMomentumInput): MifMomentumAss
     conflictingIndicators,
     sourceTipOpenTimeSec: tip.openTimeSec,
     sourceTipCloseTimeSec: tip.closeTimeSec ?? null,
+    sourceObservationRevisionKey: tipRev,
     sourceCandleState: "CLOSED",
     consumedSeriesContentIdentity: admission.consumedSeriesContentIdentity,
+    admissionLineageIdentity: admission.admissionLineageIdentity,
     consumerAsOfSec,
+    withholdingReasons: admission.withholdingReasons,
     qualityRef,
     diagnosticsSummary: `direction=${direction}; phase=${phase}; roc=${roc.value.toFixed(3)}; priorRoc=${priorRoc?.toFixed(3) ?? "null"}; rsi=${rsi.value.toFixed(2)}; confirmedEligible=${confirmedEligible}`,
     placesOrders: false,

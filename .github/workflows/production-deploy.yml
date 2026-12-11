@@ -130,6 +130,7 @@ jobs:
           tests/unit/ai/market-data/mt5-hfm-phase6-step62-final-structural.test.ts
           tests/unit/ai/market-data/mt5-hfm-phase6-step62-final-pipeline-b9.test.ts
           tests/unit/ai/market-data/mt5-hfm-phase6-step62-final-ai-http.test.ts
+          tests/unit/ai/market-data/mt5-hfm-phase6-step62-bounded-acceptance.test.ts
 
       - name: Run Phase 1 HFM Python agent quality checks
         run: |

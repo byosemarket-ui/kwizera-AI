@@ -20,6 +20,7 @@ import type { MifAiReasoningContext } from "../../../../ai/market-data/mt5-hfm/m
 import { buildTypedStructuralEvidenceFromChartsSnapshot } from "../../../../ai/market-data/mt5-hfm/analysis/reasoning/structural-evidence-from-snapshot.js";
 import {
   buildMockValidReasoningPayload,
+  validateHfmReasoningModelResponse,
 } from "../../../../ai/market-data/mt5-hfm/analysis/reasoning/validate-response.js";
 import * as reasoningContextGate from "../../../../ai/market-data/mt5-hfm/analysis/reasoning/context-gate.js";
 import {
@@ -140,7 +141,90 @@ afterEach(() => {
 });
 
 describe("Phase 6 Step 6.2 final — AI / HTTP", () => {
-  it("MIF genuine pipeline: A5/A6 fields in intercepted JSON when admission succeeds", async () => {
+  it("MIF full-context overflow/denied: exact blocker and zero HTTP requests", async () => {
+    const candles = upSeries(85);
+    const asOf = new Date((candles[candles.length - 1]!.closeTimeSec! + STEP) * 1000).toISOString();
+    const pipeline = runMifHfmOpportunityPipelineFromSeries(
+      {
+        providerSymbol: "XAUUSD",
+        primaryTimeframe: "H1",
+        timeframes: ["H4", "H1", "M15", "M5"],
+        series: ["H4", "H1", "M15", "M5"].map((tf) => ({
+          timeframe: tf,
+          bars: [],
+          candles:
+            tf === "H1"
+              ? candles
+              : Array.from({ length: tf === "H4" ? 60 : 80 }, (_, i) => {
+                  const step = tf === "H4" ? 14400 : tf === "M15" ? 900 : 300;
+                  const t = T0 + i * step;
+                  const c = 100 + i * 0.35;
+                  return baseCanonicalCandle({
+                    providerSymbol: "XAUUSD",
+                    timeframe: tf,
+                    openTimeSec: t,
+                    open: c - 0.15,
+                    high: c + 0.4,
+                    low: c - 0.4,
+                    close: c,
+                    tickVolume: 10,
+                    realVolume: null,
+                    collapsedVolume: null,
+                    volumeType: "tick",
+                    candleState: "CLOSED",
+                    priceBasis: "bid",
+                    timezoneOffsetSec: null,
+                    brokerTimestampSec: t,
+                    receivedAt: null,
+                    availabilityStatus: "KNOWN",
+                    sourceDialect: "hfm.historical-bar",
+                    sourceProvenance: "test",
+                    sourceMode: "HISTORICAL",
+                    sourceDataQuality: "ok",
+                    validation: { status: "ok", errors: [], warnings: [] },
+                    instrument: null,
+                    closeTimeSec: t + step,
+                    availableAtUtcSec: t + step,
+                    availableAt: new Date((t + step) * 1000).toISOString(),
+                    timebase: "UTC",
+                    timestampNormalizationStatus: "NORMALIZED",
+                    openTimeUtc: t,
+                    brokerUtcOffsetSec: 0,
+                  });
+                }),
+          freshness: "HISTORICAL" as const,
+          source: "HFM_MT5" as const,
+          newestTimestampSec: candles[candles.length - 1]!.openTimeSec,
+        })),
+        assessmentTimestamp: asOf,
+      },
+      { skipProbability: true, skipRanking: true },
+    );
+    const fullCtx = buildMifAiReasoningContext({ result: pipeline as never });
+    const overflow =
+      fullCtx.mandatoryContextIncomplete === true
+      || fullCtx.limitations?.some((l) => /MANDATORY_CRITICAL_EVIDENCE_OVERFLOW/i.test(l))
+      || fullCtx.limitations?.some((l) => /MANDATORY_BLOCKER_OVERFLOW/i.test(l));
+    // Full production evidence set is expected to overflow critical budget (Phase 29 CF).
+    expect(overflow).toBe(true);
+    let http = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        http += 1;
+        return new Response("{}", { status: 200 });
+      }),
+    );
+    const blocked = await runMifAiMarketReasoning({
+      result: pipeline as never,
+      chatJson: openAiChatJson as never,
+    });
+    expect(blocked.status).toMatch(/BLOCKED|INSUFFICIENT/);
+    expect(openAiChatJson).not.toHaveBeenCalled();
+    expect(http).toBe(0);
+  });
+
+  it("MIF bounded producer serialization: one intercepted request with A5/A6 identities", async () => {
     const candles = upSeries(85);
     const asOf = new Date((candles[candles.length - 1]!.closeTimeSec! + STEP) * 1000).toISOString();
     const pipeline = runMifHfmOpportunityPipelineFromSeries(
@@ -206,46 +290,16 @@ describe("Phase 6 Step 6.2 final — AI / HTTP", () => {
     const dispRef = pipeline.evidenceRefs?.find((e) => e.evidenceId === "me.displacement");
     expect(momRef?.notes).toMatch(/dedicatedA5=TRUE/);
     expect(dispRef?.notes).toMatch(/dedicatedA6=TRUE/);
+    expect(momRef?.measurements?.some((m) => m.name === "observationRevisionKey" && !String(m.value).startsWith("tipOpen:"))).toBe(true);
+    expect(dispRef?.measurements?.some((m) => m.name === "observationRevisionKey" && !String(m.value).startsWith("tipOpen:"))).toBe(true);
 
-    const fullCtx = buildMifAiReasoningContext({ result: pipeline as never });
-    const overflow =
-      fullCtx.mandatoryContextIncomplete === true
-      || fullCtx.limitations?.some((l) => /MANDATORY_CRITICAL_EVIDENCE_OVERFLOW/i.test(l))
-      || fullCtx.limitations?.some((l) => /MANDATORY_BLOCKER_OVERFLOW/i.test(l));
-
-    const regimeRefs =
-      pipeline.evidenceRefs?.filter((e) => e.family === "MARKET_REGIME") ?? [];
+    // Explicitly bounded serialization: only A5/A6 + required companion refs (not full package).
     const a5a6Refs =
       pipeline.evidenceRefs?.filter((e) =>
         ["me.momentum", "me.displacement", "me.regime", "me.quality", "me.vol"].includes(e.evidenceId),
       ) ?? [];
-    const eligibleResult = overflow
-      ? pipeline
-      : {
-          ...pipeline,
-          evidenceRefs: a5a6Refs.length ? a5a6Refs : regimeRefs,
-        };
+    const eligibleResult = { ...pipeline, evidenceRefs: a5a6Refs };
     const ctx = buildMifAiReasoningContext({ result: eligibleResult as never });
-
-    if (overflow) {
-      let http = 0;
-      vi.stubGlobal(
-        "fetch",
-        vi.fn(async () => {
-          http += 1;
-          return new Response("{}", { status: 200 });
-        }),
-      );
-      const blocked = await runMifAiMarketReasoning({
-        result: pipeline as never,
-        chatJson: openAiChatJson as never,
-      });
-      expect(blocked.status).toMatch(/BLOCKED|INSUFFICIENT/);
-      expect(openAiChatJson).not.toHaveBeenCalled();
-      expect(http).toBe(0);
-      return;
-    }
-
     expect(isContextBlocked(ctx)).toBe(false);
     const snap = pipeline.timeframeSnapshots.find((s) => s.timeframe === "H1");
     const structure = String(snap?.regimeStructure ?? "TRENDING");
@@ -310,8 +364,8 @@ describe("Phase 6 Step 6.2 final — AI / HTTP", () => {
       vi.fn(async (_url: string, init?: RequestInit) => {
         http += 1;
         const body = String(init?.body ?? "");
-        expect(body).toMatch(/dedicatedA5=TRUE|mif-momentum/);
-        expect(body).toMatch(/dedicatedA6=TRUE|mif-price-displacement/);
+        expect(body).toMatch(/dedicatedA5=TRUE|mif-momentum|me\.momentum/);
+        expect(body).toMatch(/dedicatedA6=TRUE|mif-price-displacement|me\.displacement/);
         return new Response(
           JSON.stringify({
             choices: [{ message: { content: JSON.stringify(payload) } }],
@@ -322,8 +376,8 @@ describe("Phase 6 Step 6.2 final — AI / HTTP", () => {
       }),
     );
     const chatJson = vi.fn(async (input: { system: string; user: string }) => {
-      expect(input.user).toMatch(/dedicatedA5=TRUE|mif-momentum/);
-      expect(input.user).toMatch(/dedicatedA6=TRUE|mif-price-displacement/);
+      expect(input.user).toMatch(/dedicatedA5=TRUE|mif-momentum|me\.momentum/);
+      expect(input.user).toMatch(/dedicatedA6=TRUE|mif-price-displacement|me\.displacement/);
       return openAiChatJson({
         apiKey: DUMMY_KEY,
         model: "gpt-6-luna",
@@ -339,6 +393,23 @@ describe("Phase 6 Step 6.2 final — AI / HTTP", () => {
     expect(run.status).toBe("SUCCESS");
     expect(chatJson).toHaveBeenCalledTimes(1);
     expect(http).toBe(1);
+
+    // Invalid model payload must not ground as production-acceptable output.
+    const invalid = validateAndGroundMifAiReasoningOutput(
+      JSON.stringify({ status: "SUCCESS", placesOrders: true }),
+      ctx as MifAiReasoningContext,
+    );
+    expect(invalid.ok).toBe(false);
+
+    http = 0;
+    chatJson.mockClear();
+    const denied = await runMifAiMarketReasoning({
+      result: { ...eligibleResult, dataQualityStatus: "BLOCKED" } as never,
+      chatJson: chatJson as never,
+    });
+    expect(chatJson).toHaveBeenCalledTimes(0);
+    expect(http).toBe(0);
+    expect(denied.status).toMatch(/BLOCKED/);
   });
 
   it("Charts path with TINY_PNG + runHfmAiReasoning uses mocked multimodal client", async () => {
@@ -419,6 +490,12 @@ describe("Phase 6 Step 6.2 final — AI / HTTP", () => {
       pointInTimeMode: "live",
     });
     expect(prepared.typedRegime).toBeTruthy();
+    expect(prepared.typedMomentum).toBeTruthy();
+    expect(prepared.typedPriceDisplacement).toBeTruthy();
+    expect(prepared.typedMomentum?.assessmentId).toBeTruthy();
+    expect(prepared.typedPriceDisplacement?.assessmentId).toBeTruthy();
+    expect(prepared.typedMomentum?.observationRevisionKey ?? "").not.toMatch(/^tipOpen:/);
+    expect(prepared.typedPriceDisplacement?.observationRevisionKey ?? "").not.toMatch(/^tipOpen:/);
 
     const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "hfm-p62-final-"));
     process.env.KWIZERA_STORAGE_ROOT = tmp;
@@ -502,6 +579,10 @@ describe("Phase 6 Step 6.2 final — AI / HTTP", () => {
         const body = String(init?.body ?? "");
         expect(body).toContain("image_url");
         expect(body).toContain(prepared.typedRegime!.assessmentId);
+        expect(body).toContain(prepared.typedMomentum!.assessmentId);
+        expect(body).toContain(prepared.typedPriceDisplacement!.assessmentId);
+        expect(body).toMatch(/typed-momentum-evidence|typedMomentumEvidence|mif-momentum/);
+        expect(body).toMatch(/typed-price-displacement-evidence|typedPriceDisplacementEvidence|mif-price-displacement/);
         const dynamic = buildMockValidReasoningPayload({
           symbol: "XAUUSD",
           contextId: snapshotId,
@@ -528,6 +609,34 @@ describe("Phase 6 Step 6.2 final — AI / HTTP", () => {
     }
     expect(["COMPLETED", "COMPLETED_WITH_GAPS"]).toContain(record.status);
     expect(engineHttp).toBe(1);
+
+    const invalidCharts = validateHfmReasoningModelResponse({
+      raw: { schemaVersion: "wrong", placesOrders: true },
+      expected: {
+        symbol: "XAUUSD",
+        contextId: snapshotId,
+        snapshotId,
+        snapshotHash,
+        model: "gpt-6-luna",
+      },
+      instrument: null,
+      grounding: null,
+    });
+    expect(invalidCharts.ok).toBe(false);
+
+    // Denied Charts admission → zero multimodal HTTP.
+    __resetReasoningJobStateForTests();
+    engineHttp = 0;
+    vi.spyOn(reasoningContextGate, "loadAndValidateHfmReasoningContext").mockResolvedValue({
+      ok: false,
+      code: "AI_NOT_APPROVED",
+      message: "dataQuality BLOCKED / approvedForAiReasoning=false",
+    } as never);
+    const deniedCharts = await runHfmAiReasoning({ contextId: "snap-p62-deny" });
+    expect(deniedCharts.status).toBe("REJECTED");
+    expect(deniedCharts.errorCode).toBe("AI_NOT_APPROVED");
+    expect(engineHttp).toBe(0);
+
     await fs.rm(tmp, { recursive: true, force: true });
   });
 });

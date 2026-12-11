@@ -36,7 +36,9 @@ export type NumericalAdmissionWithholdingReason =
   | "TIMEFRAME_MISMATCH"
   | "GAP_IN_REQUIRED_WINDOW"
   | "UNKNOWN_CONTINUITY"
-  | "EMPTY_ADMITTED_SERIES";
+  | "EMPTY_ADMITTED_SERIES"
+  | "CURRENT_OBSERVATION_WITHHELD"
+  | "CONFLICTING_REVISION_AUTHORITY";
 
 export interface NumericalAdmissionResult {
   admitted: MifCanonicalCandle[];
@@ -147,6 +149,11 @@ export function admitNumericalObservations(input: {
   enforceSeriesIntegrity?: boolean;
   /** When set, require contiguous open times by timeframe step inside the admitted CLOSED window. */
   requireContinuity?: boolean;
+  /**
+   * Trailing CLOSED bars that must be contiguous for the actual numerical dependencies
+   * (ROC/RSI/ATR/minClosed). Defaults to 32; callers should pass the real dependency depth.
+   */
+  requiredClosedDepth?: number;
 }): NumericalAdmissionResult {
   const mode: NumericalAdmissionMode = input.mode ?? "compatibility";
   const consumerAsOfSec = input.consumerAsOfSec;
@@ -158,6 +165,12 @@ export function admitNumericalObservations(input: {
   };
   const enforceSeriesIntegrity = input.enforceSeriesIntegrity !== false;
   const requireContinuity = input.requireContinuity === true || mode === "strict";
+  const requiredClosedDepth =
+    typeof input.requiredClosedDepth === "number"
+    && Number.isFinite(input.requiredClosedDepth)
+    && input.requiredClosedDepth >= 2
+      ? Math.floor(input.requiredClosedDepth)
+      : 32;
   const reasons: NumericalAdmissionWithholdingReason[] = [];
 
   if (consumerAsOfSec == null || !Number.isFinite(consumerAsOfSec)) {
@@ -184,8 +197,12 @@ export function admitNumericalObservations(input: {
   let excludedCount = 0;
   const strict = mode === "strict";
   const seenClosedByOpen = new Map<number, MifCanonicalCandle>();
+  const seenClosedByRevision = new Map<string, MifCanonicalCandle>();
   let lastOpenTime: number | null = null;
   let seenForming = false;
+  /** Latest CLOSED open (broker) among raw rows whose openUtc <= cutoff — intended current tip. */
+  let intendedCurrentOpenSec: number | null = null;
+  let intendedCurrentWithheld = false;
 
   for (let i = 0; i < raw.length; i++) {
     const c = raw[i]!;
@@ -240,8 +257,18 @@ export function admitNumericalObservations(input: {
         && prior.high === c.high
         && prior.low === c.low
         && prior.close === c.close;
+      const priorKey = computeObservationRevisionKey(toObsSlice(prior));
+      const curKey = computeObservationRevisionKey(toObsSlice(c));
+      const revisionConflict =
+        !!priorKey && !!curKey && priorKey !== curKey;
       if (!sameOhlc) {
         reasons.push("CONFLICTING_CLOSED_REVISION");
+        if (strict || enforceSeriesIntegrity) {
+          return emptyResult(mode, consumerAsOfSec, [...new Set(reasons)], meta);
+        }
+      } else if (revisionConflict) {
+        // Same open/OHLC but different availability or timestamp authority lineage.
+        reasons.push("CONFLICTING_REVISION_AUTHORITY");
         if (strict || enforceSeriesIntegrity) {
           return emptyResult(mode, consumerAsOfSec, [...new Set(reasons)], meta);
         }
@@ -255,18 +282,36 @@ export function admitNumericalObservations(input: {
       if (typeof openUtc !== "number" || !Number.isFinite(openUtc)) {
         excludedCount++;
         reasons.push("MISSING_OPEN_TIME_UTC");
+        // Without UTC authority a CLOSED row cannot be the confirmed current tip.
+        if (closed) {
+          intendedCurrentOpenSec = c.openTimeSec;
+          intendedCurrentWithheld = true;
+        }
         continue;
       }
+      // Intended current = latest CLOSED whose openUtc is at/before cutoff (historical cutoff
+      // legitimately excludes later opens without poisoning earlier eligibility).
+      const isIntendedCurrentCandidate =
+        closed && openUtc <= consumerAsOfSec
+        && (intendedCurrentOpenSec == null || c.openTimeSec >= intendedCurrentOpenSec);
+      if (isIntendedCurrentCandidate) {
+        intendedCurrentOpenSec = c.openTimeSec;
+        intendedCurrentWithheld = false;
+      }
+
       const avail = parseRevisionAvailableAtSec(c);
       if (avail == null) {
         excludedCount++;
         reasons.push("MISSING_REVISION_AVAILABILITY");
+        // Missing authority on the intended tip withholds current eligibility.
+        if (isIntendedCurrentCandidate) intendedCurrentWithheld = true;
         continue;
       }
       const comparable = resolveComparableClose(c, input.timeframe);
       if (comparable.reasonCodes.some((r) => r.includes("CONTRADICTORY"))) {
         excludedCount++;
         reasons.push("CONTRADICTORY_NORMALIZATION");
+        if (isIntendedCurrentCandidate) intendedCurrentWithheld = true;
         continue;
       }
       if (
@@ -275,26 +320,35 @@ export function admitNumericalObservations(input: {
       ) {
         excludedCount++;
         reasons.push("NON_AUTHORITATIVE_CLOSE");
+        if (isIntendedCurrentCandidate) intendedCurrentWithheld = true;
         continue;
       }
       const closeSec = comparable.comparableCloseUtcSec ?? comparable.closeSec;
       if (openUtc > consumerAsOfSec) {
+        // Legitimate historical cutoff exclusion — do not mark current tip withheld.
         excludedCount++;
         reasons.push("FUTURE_OPEN");
         continue;
       }
       if (avail > consumerAsOfSec) {
+        // As-of exclusion: revision not yet available at cutoff (historical replay OK).
         excludedCount++;
         reasons.push("FUTURE_AVAILABILITY");
         continue;
       }
       if (closeSec > consumerAsOfSec) {
+        // As-of exclusion: close not yet known at cutoff (historical replay OK).
         excludedCount++;
         reasons.push("FUTURE_CLOSE");
         continue;
       }
       if (forming) seenForming = true;
-      if (closed) seenClosedByOpen.set(c.openTimeSec, c);
+      if (closed) {
+        seenClosedByOpen.set(c.openTimeSec, c);
+        const revKey = computeObservationRevisionKey(toObsSlice(c));
+        if (revKey) seenClosedByRevision.set(revKey, c);
+        if (isIntendedCurrentCandidate) intendedCurrentWithheld = false;
+      }
       lastOpenTime = c.openTimeSec;
       admitted.push(c);
       continue;
@@ -345,7 +399,7 @@ export function admitNumericalObservations(input: {
     return emptyResult(mode, consumerAsOfSec, [...new Set(reasons)], meta);
   }
 
-  // Continuity on the trailing CLOSED numerical window (strict default).
+  // Continuity on the trailing CLOSED numerical dependency window (strict default).
   // Earlier session gaps do not silently poison tip eligibility when the tip window is contiguous.
   // Do not invent D1/W1 broker-session calendars — withhold unknown continuity.
   if (requireContinuity) {
@@ -357,8 +411,7 @@ export function admitNumericalObservations(input: {
       if (step == null) {
         reasons.push("UNKNOWN_CONTINUITY");
       } else if (closed.length >= 2) {
-        // Required trailing window for A5/A6 warm-up (ROC14 + RSI14 + ATR14 + minClosed≈30).
-        const window = Math.min(closed.length, 32);
+        const window = Math.min(closed.length, Math.max(2, requiredClosedDepth));
         const trailing = closed.slice(closed.length - window);
         for (let i = 1; i < trailing.length; i++) {
           const prev = trailing[i - 1]!;
@@ -370,6 +423,17 @@ export function admitNumericalObservations(input: {
           }
         }
       }
+    }
+  }
+
+  // Current-observation applicability: a withheld latest required CLOSED tip must not
+  // leave an older surviving impulse strictly eligible as a fresh current opportunity.
+  if (strict && intendedCurrentWithheld && intendedCurrentOpenSec != null) {
+    const tipAdmitted = admitted.some(
+      (c) => c.candleState === "CLOSED" && c.openTimeSec === intendedCurrentOpenSec,
+    );
+    if (!tipAdmitted) {
+      reasons.push("CURRENT_OBSERVATION_WITHHELD");
     }
   }
 
@@ -390,22 +454,25 @@ export function admitNumericalObservations(input: {
   const continuityBlocked =
     uniqueReasons.includes("GAP_IN_REQUIRED_WINDOW")
     || uniqueReasons.includes("UNKNOWN_CONTINUITY");
+  const currentTipBlocked = uniqueReasons.includes("CURRENT_OBSERVATION_WITHHELD");
+  const authorityConflictBlocked =
+    uniqueReasons.includes("CONFLICTING_CLOSED_REVISION")
+    || uniqueReasons.includes("CONFLICTING_REVISION_AUTHORITY")
+    || uniqueReasons.includes("OUT_OF_ORDER")
+    || uniqueReasons.includes("CLOSED_AFTER_FORMING")
+    || uniqueReasons.includes("SYMBOL_MISMATCH")
+    || uniqueReasons.includes("TIMEFRAME_MISMATCH")
+    || uniqueReasons.includes("PROVIDER_MISMATCH");
   const strictConfirmedEligible =
     mode === "strict"
     && !continuityBlocked
+    && !currentTipBlocked
     && closedOnly.length > 0
-    && !uniqueReasons.some((r) =>
-      r === "CONFLICTING_CLOSED_REVISION"
-      || r === "OUT_OF_ORDER"
-      || r === "CLOSED_AFTER_FORMING"
-      || r === "SYMBOL_MISMATCH"
-      || r === "TIMEFRAME_MISMATCH"
-      || r === "PROVIDER_MISMATCH"
-    );
+    && !authorityConflictBlocked;
 
   return {
-    admitted,
-    exactAdmitted,
+    admitted: exactAdmitted.length ? exactAdmitted : admitted,
+    exactAdmitted: exactAdmitted.length ? exactAdmitted : admitted,
     excludedCount,
     consumerAsOfSec,
     mode,
@@ -422,7 +489,7 @@ export function admitNumericalObservations(input: {
       meta,
     ),
     admissionLineageIdentity: computeAdmissionLineageIdentity(
-      closedOnly.map(toObsSlice),
+      (exactAdmitted.length ? exactAdmitted : closedOnly).filter((c) => c.candleState === "CLOSED").map(toObsSlice),
       { ...meta, asOfSec: consumerAsOfSec },
     ),
     withholdingReasons: uniqueReasons,
