@@ -200,7 +200,11 @@ export function admitNumericalObservations(input: {
   const seenClosedByRevision = new Map<string, MifCanonicalCandle>();
   let lastOpenTime: number | null = null;
   let seenForming = false;
-  /** Latest CLOSED open (broker) among raw rows whose openUtc <= cutoff — intended current tip. */
+  /**
+   * Latest CLOSED open among rows actually closed at/before cutoff
+   * (openUtc <= cutoff AND comparableClose <= cutoff). Future opens/closes relative
+   * to a historical as-of must not become the intended current tip.
+   */
   let intendedCurrentOpenSec: number | null = null;
   let intendedCurrentWithheld = false;
 
@@ -289,10 +293,48 @@ export function admitNumericalObservations(input: {
         }
         continue;
       }
-      // Intended current = latest CLOSED whose openUtc is at/before cutoff (historical cutoff
-      // legitimately excludes later opens without poisoning earlier eligibility).
+      if (openUtc > consumerAsOfSec) {
+        // Legitimate historical cutoff exclusion — do not mark current tip withheld.
+        excludedCount++;
+        reasons.push("FUTURE_OPEN");
+        continue;
+      }
+
+      const comparable = resolveComparableClose(c, input.timeframe);
+      if (comparable.reasonCodes.some((r) => r.includes("CONTRADICTORY"))) {
+        excludedCount++;
+        reasons.push("CONTRADICTORY_NORMALIZATION");
+        if (closed) {
+          intendedCurrentOpenSec = c.openTimeSec;
+          intendedCurrentWithheld = true;
+        }
+        continue;
+      }
+      if (
+        comparable.kind !== "AUTHORITATIVE_CLOSE"
+        || comparable.closeSec == null
+      ) {
+        excludedCount++;
+        reasons.push("NON_AUTHORITATIVE_CLOSE");
+        if (closed) {
+          intendedCurrentOpenSec = c.openTimeSec;
+          intendedCurrentWithheld = true;
+        }
+        continue;
+      }
+      const closeSec = comparable.comparableCloseUtcSec ?? comparable.closeSec;
+      if (closeSec > consumerAsOfSec) {
+        // Not yet closed at historical as-of — exclude without poisoning earlier tip eligibility.
+        excludedCount++;
+        reasons.push("FUTURE_CLOSE");
+        continue;
+      }
+
+      // Intended current = latest CLOSED that was actually closed at/before cutoff.
+      // Late revision on that tip withholds current confirmation; older survivors stay
+      // historical/descriptive and must not become fresh current confirmed eligibility.
       const isIntendedCurrentCandidate =
-        closed && openUtc <= consumerAsOfSec
+        closed
         && (intendedCurrentOpenSec == null || c.openTimeSec >= intendedCurrentOpenSec);
       if (isIntendedCurrentCandidate) {
         intendedCurrentOpenSec = c.openTimeSec;
@@ -303,46 +345,13 @@ export function admitNumericalObservations(input: {
       if (avail == null) {
         excludedCount++;
         reasons.push("MISSING_REVISION_AVAILABILITY");
-        // Missing authority on the intended tip withholds current eligibility.
         if (isIntendedCurrentCandidate) intendedCurrentWithheld = true;
-        continue;
-      }
-      const comparable = resolveComparableClose(c, input.timeframe);
-      if (comparable.reasonCodes.some((r) => r.includes("CONTRADICTORY"))) {
-        excludedCount++;
-        reasons.push("CONTRADICTORY_NORMALIZATION");
-        if (isIntendedCurrentCandidate) intendedCurrentWithheld = true;
-        continue;
-      }
-      if (
-        comparable.kind !== "AUTHORITATIVE_CLOSE"
-        || comparable.closeSec == null
-      ) {
-        excludedCount++;
-        reasons.push("NON_AUTHORITATIVE_CLOSE");
-        if (isIntendedCurrentCandidate) intendedCurrentWithheld = true;
-        continue;
-      }
-      const closeSec = comparable.comparableCloseUtcSec ?? comparable.closeSec;
-      if (openUtc > consumerAsOfSec) {
-        // Legitimate historical cutoff exclusion — do not mark current tip withheld.
-        excludedCount++;
-        reasons.push("FUTURE_OPEN");
         continue;
       }
       if (avail > consumerAsOfSec) {
-        // As-of exclusion: revision not yet available at cutoff.
-        // When this row is the intended current tip, withhold current eligibility so an
-        // older surviving CLOSED bar cannot masquerade as fresh current confirmation.
+        // Closed at cutoff but revision available only after cutoff — withhold current tip.
         excludedCount++;
         reasons.push("FUTURE_AVAILABILITY");
-        if (isIntendedCurrentCandidate) intendedCurrentWithheld = true;
-        continue;
-      }
-      if (closeSec > consumerAsOfSec) {
-        // As-of exclusion: close not yet known at cutoff.
-        excludedCount++;
-        reasons.push("FUTURE_CLOSE");
         if (isIntendedCurrentCandidate) intendedCurrentWithheld = true;
         continue;
       }
