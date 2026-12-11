@@ -139,10 +139,10 @@ describe("P6-S62 bounded acceptance — current observation admission", () => {
   it("legitimate historical cutoff before N keeps older series eligible", () => {
     const series = rising(40);
     const prior = series[series.length - 2]!;
-    // Cutoff after prior close but before tip open → tip is FUTURE_OPEN, not current-withheld.
-    const asOf = prior.closeTimeSec!;
-    const tipOpenUtc = series[series.length - 1]!.openTimeUtc!;
-    expect(tipOpenUtc).toBeGreaterThan(asOf);
+    const tip = series[series.length - 1]!;
+    // Cutoff strictly before tip open → tip is FUTURE_OPEN, not current-withheld.
+    const asOf = tip.openTimeUtc! - 1;
+    expect(tip.openTimeUtc!).toBeGreaterThan(asOf);
     const r = admitNumericalObservations({
       candles: series,
       timeframe: "H1",
@@ -177,24 +177,23 @@ describe("P6-S62 bounded acceptance — current observation admission", () => {
 
   it("gap inside required numerical dependency window beyond trailing-32 default depth", () => {
     const series = rising(40);
-    // Insert a gap early enough that a 32-bar window would miss it if window were too short,
-    // but dependency depth 36 must catch it.
-    const victim = series[series.length - 35]!;
-    series[series.length - 35] = {
-      ...victim,
-      openTimeSec: victim.openTimeSec + STEP, // create duplicate step / skip — shift open forward
-      openTimeUtc: victim.openTimeUtc! + STEP,
-      closeTimeSec: victim.closeTimeSec! + STEP,
-      availableAtUtcSec: victim.availableAtUtcSec! + STEP,
-    } as Candle;
-    // Fix subsequent bars to preserve order but leave a hole relative to step
-    // Easier: remove one bar from middle of trailing 36.
+    // Remove one bar 35 positions from tip so a 32-bar trailing window would miss the hole,
+    // while requiredClosedDepth=36 must observe GAP_IN_REQUIRED_WINDOW.
     const gapped = [
-      ...series.slice(0, series.length - 36),
-      ...series.slice(series.length - 35),
+      ...series.slice(0, series.length - 35),
+      ...series.slice(series.length - 34),
     ];
     const asOf = gapped.at(-1)!.closeTimeSec! + 10;
-    const r = admitNumericalObservations({
+    const shallow = admitNumericalObservations({
+      candles: gapped,
+      timeframe: "H1",
+      consumerAsOfSec: asOf,
+      mode: "strict",
+      providerSymbol: "XAUUSD",
+      requiredClosedDepth: 32,
+    });
+    expect(shallow.withholdingReasons).not.toContain("GAP_IN_REQUIRED_WINDOW");
+    const deep = admitNumericalObservations({
       candles: gapped,
       timeframe: "H1",
       consumerAsOfSec: asOf,
@@ -202,8 +201,8 @@ describe("P6-S62 bounded acceptance — current observation admission", () => {
       providerSymbol: "XAUUSD",
       requiredClosedDepth: 36,
     });
-    expect(r.withholdingReasons).toContain("GAP_IN_REQUIRED_WINDOW");
-    expect(r.strictConfirmedEligible).toBe(false);
+    expect(deep.withholdingReasons).toContain("GAP_IN_REQUIRED_WINDOW");
+    expect(deep.strictConfirmedEligible).toBe(false);
   });
 
   it("identical repeated evaluation yields identical tip revision + eligibility", () => {
