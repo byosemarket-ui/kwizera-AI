@@ -37,7 +37,19 @@ import {
 import { __resetHfmFundamentalsStorageForTests } from "../../../../ai/market-data/mt5-hfm/fundamentals/storage.js";
 import * as openAiConfig from "../../../../ai/forex-ai/snapshot-openai/config-store.js";
 import { resetOpenAiInferenceGateForTests } from "../../../../ai/forex-ai/snapshot-openai/concurrency.js";
-import { openAiChatJson } from "../../../../ai/online/openai-chat.js";
+
+vi.mock("../../../../ai/forex-ai/snapshot-openai/openai-client.js", async (importOriginal) => {
+  const actual = await importOriginal<
+    typeof import("../../../../ai/forex-ai/snapshot-openai/openai-client.js")
+  >();
+  return {
+    ...actual,
+    openAiChatJson: vi.fn(actual.openAiChatJson),
+    openAiChatMultimodalJson: vi.fn(actual.openAiChatMultimodalJson),
+  };
+});
+
+import { openAiChatJson } from "../../../../ai/forex-ai/snapshot-openai/openai-client.js";
 
 const DUMMY_KEY = "sk-test-phase7-step72-not-a-real-key";
 const T0 = 1_700_000_000;
