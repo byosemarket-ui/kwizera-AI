@@ -1675,7 +1675,11 @@ export function buildProductionEvidenceRefs(
             && bsp.engineId
             && bsp.contractId
           ) {
-            presence = bsp.measurablePressure === true ? "PRESENT" : "ABSENT";
+            presence =
+              bsp.measurablePressure !== false
+              && bsp.dominantSide !== "INSUFFICIENT_EVIDENCE"
+                ? "PRESENT"
+                : "ABSENT";
             qualityStatus = mapAssessmentStatus(bsp.status);
             sourceEngine = bsp.engineId;
             sourceContractId = bsp.contractId;
@@ -1878,7 +1882,8 @@ export function buildProductionEvidenceRefs(
   if (bsp) {
     const usable =
       (bsp.status === "VALID" || bsp.status === "WARNING" || bsp.status === "PROVISIONAL")
-      && bsp.measurablePressure === true;
+      && bsp.dominantSide !== "INSUFFICIENT_EVIDENCE"
+      && bsp.measurablePressure !== false;
     pushSupplemental({
       evidenceId: "ume.buyer_seller_pressure",
       family: "BUYER_SELLER_PRESSURE",

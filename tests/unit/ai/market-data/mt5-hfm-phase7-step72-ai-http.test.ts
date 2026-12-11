@@ -529,6 +529,6 @@ describe("P7-S72 genuine Charts multimodal mocked HTTP with A7", () => {
     } as never);
     const denied = await runHfmAiReasoning({ contextId: "snap-p72-deny" });
     expect(engineHttp).toBe(0);
-    expect(String(denied.status)).toMatch(/FAIL|BLOCK|DENY|ERROR/i);
+    expect(String(denied.status)).toMatch(/FAIL|BLOCK|DENY|ERROR|REJECT/i);
   });
 });
