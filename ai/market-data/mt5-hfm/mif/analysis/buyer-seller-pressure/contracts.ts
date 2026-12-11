@@ -5,17 +5,18 @@
  * Does NOT claim true aggressor-side order flow, depth, or institutional absorption.
  * Pressure scores are NOT win probability and MUST NOT feed probability calibration.
  *
- * v1.1.0 — admission, eligibility, provenance, publication semantics.
+ * v1.1.1 — exact revision construction, current/historical authority, measurable
+ * eligibility, FORMING/CLOSED provenance, absorption/MTF/UME consumer authority.
  * Numerical model `phase05-candle-proxy-v1` formulas for valid measurable OHLC unchanged.
  */
 export const MIF_BUYER_SELLER_PRESSURE_CONTRACT_ID =
   "kwizera.mif.buyer-seller-pressure.v1" as const;
-export const MIF_BUYER_SELLER_PRESSURE_CONTRACT_VERSION = "1.1.0" as const;
+export const MIF_BUYER_SELLER_PRESSURE_CONTRACT_VERSION = "1.1.1" as const;
 export const MIF_BUYER_SELLER_PRESSURE_ENGINE_ID = "mif-buyer-seller-pressure" as const;
-export const MIF_BUYER_SELLER_PRESSURE_ENGINE_VERSION = "1.1.0" as const;
+export const MIF_BUYER_SELLER_PRESSURE_ENGINE_VERSION = "1.1.1" as const;
 export const MIF_BUYER_SELLER_PRESSURE_POLICY_ID = "mif-hfm-buyer-seller-pressure" as const;
-export const MIF_BUYER_SELLER_PRESSURE_POLICY_VERSION = "1.1.0" as const;
-/** Valid-input CLV/body formula identity — unchanged in 1.1.0. */
+export const MIF_BUYER_SELLER_PRESSURE_POLICY_VERSION = "1.1.1" as const;
+/** Valid-input CLV/body formula identity — unchanged in 1.1.x. */
 export const MIF_BUYER_SELLER_PRESSURE_MODEL_VERSION = "phase05-candle-proxy-v1" as const;
 
 /** Closed candles required for tip assessment (ATR warm-up + tip). */

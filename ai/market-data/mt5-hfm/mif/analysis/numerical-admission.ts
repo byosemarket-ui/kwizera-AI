@@ -331,15 +331,19 @@ export function admitNumericalObservations(input: {
         continue;
       }
       if (avail > consumerAsOfSec) {
-        // As-of exclusion: revision not yet available at cutoff (historical replay OK).
+        // As-of exclusion: revision not yet available at cutoff.
+        // When this row is the intended current tip, withhold current eligibility so an
+        // older surviving CLOSED bar cannot masquerade as fresh current confirmation.
         excludedCount++;
         reasons.push("FUTURE_AVAILABILITY");
+        if (isIntendedCurrentCandidate) intendedCurrentWithheld = true;
         continue;
       }
       if (closeSec > consumerAsOfSec) {
-        // As-of exclusion: close not yet known at cutoff (historical replay OK).
+        // As-of exclusion: close not yet known at cutoff.
         excludedCount++;
         reasons.push("FUTURE_CLOSE");
+        if (isIntendedCurrentCandidate) intendedCurrentWithheld = true;
         continue;
       }
       if (forming) seenForming = true;

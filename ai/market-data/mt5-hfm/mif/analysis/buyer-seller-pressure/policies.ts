@@ -70,8 +70,9 @@ export function resolveBuyerSellerPressurePolicy(
     overrides?.policyVersion != null
     && overrides.policyVersion !== MIF_BUYER_SELLER_PRESSURE_POLICY_VERSION
     && overrides.policyVersion !== "1.0.0"
+    && overrides.policyVersion !== "1.1.0"
   ) {
-    // Allow reading legacy 1.0.0 callers; reject unknown future/garbage versions.
+    // Allow reading legacy 1.0.0/1.1.0 callers; reject unknown future/garbage versions.
     throw new Error(
       `unsupported buyer-seller-pressure policyVersion: ${overrides.policyVersion}`,
     );
@@ -122,13 +123,14 @@ export function resolveBuyerSellerPressurePolicy(
     throw new Error("absorptionMinTickRatio must be a finite positive number");
   }
 
-  // Tip ATR SMA_OF_TR needs atrPeriod+1 closes. Persistence-window ATR at older
-  // indices may be null until deeper history exists — that is dimension
-  // availability, not a hard policy rejection of the historical default (16).
+  // Tip ATR SMA_OF_TR needs atrPeriod+1 closes. Persistence requires a full
+  // configured window of CLOSED bars for mandatory persistence publication.
   const minForTipAtr = merged.atrPeriod + 1;
-  if (merged.minClosedCandles < minForTipAtr) {
+  const minForPersistence = merged.persistenceBars;
+  const minRequired = Math.max(minForTipAtr, minForPersistence);
+  if (merged.minClosedCandles < minRequired) {
     throw new Error(
-      `minClosedCandles=${merged.minClosedCandles} insufficient for tip atrPeriod=${merged.atrPeriod} (need >= ${minForTipAtr})`,
+      `minClosedCandles=${merged.minClosedCandles} insufficient for tip ATR/persistence (need >= ${minRequired})`,
     );
   }
 

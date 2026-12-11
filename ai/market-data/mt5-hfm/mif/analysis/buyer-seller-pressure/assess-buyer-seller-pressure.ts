@@ -14,6 +14,7 @@ import {
   parseConsumerAsOfSec,
   type NumericalAdmissionMode,
 } from "../numerical-admission.js";
+import { parseRevisionAvailableAtSec } from "../market-structure/evidence-availability.js";
 import { computeObservationRevisionKey } from "../observation-identity.js";
 import {
   evaluateMifAnalyticalQualityGate,
@@ -21,7 +22,6 @@ import {
 } from "../quality/assessment-quality-gate.js";
 import { qualityAssessmentSeriesMatches } from "../quality/quality-series-bind.js";
 import {
-  MIF_BSP_ABSORPTION_MIN_TICK_SAMPLES,
   MIF_BUYER_SELLER_PRESSURE_CONTRACT_ID,
   MIF_BUYER_SELLER_PRESSURE_CONTRACT_VERSION,
   MIF_BUYER_SELLER_PRESSURE_ENGINE_ID,
@@ -90,19 +90,24 @@ function idHash(parts: Record<string, unknown>): string {
   return createHash("sha256").update(stableSerialize(parts)).digest("hex");
 }
 
-function tipRevisionKey(c: MifCanonicalCandle): string {
+/** Canonical repository observation revision — matches A5/A6 `time` field contract. */
+function tipRevisionKey(c: MifCanonicalCandle): string | null {
   return computeObservationRevisionKey({
-    providerId: c.providerId,
-    providerSymbol: c.providerSymbol,
-    timeframe: c.timeframe,
-    openTimeSec: c.openTimeSec,
+    time: c.openTimeSec,
     open: c.open,
     high: c.high,
     low: c.low,
     close: c.close,
-    tickVolume: c.tickVolume ?? null,
-    availableAtUtcSec: c.availableAtUtcSec ?? null,
     candleState: c.candleState,
+    availableAtUtcSec: (c as { availableAtUtcSec?: number | null }).availableAtUtcSec ?? null,
+    availableAt: c.availableAt ?? null,
+    openTimeUtc: (c as { openTimeUtc?: number | null }).openTimeUtc ?? null,
+    brokerUtcOffsetSec: (c as { brokerUtcOffsetSec?: number | null }).brokerUtcOffsetSec ?? null,
+    timestampNormalizationStatus:
+      (c as { timestampNormalizationStatus?: string | null }).timestampNormalizationStatus ?? null,
+    timebase: c.timebase ?? null,
+    providerSymbol: c.providerSymbol ?? null,
+    timeframe: c.timeframe ?? null,
   });
 }
 
@@ -230,6 +235,10 @@ export function assessMifBuyerSellerPressure(
       consumedSeriesContentIdentity: extras?.consumedSeriesContentIdentity ?? null,
       admissionLineageIdentity: extras?.admissionLineageIdentity ?? null,
       sourceObservationRevisionKey: null,
+      lastConfirmedClosedRevisionKey: null,
+      formingObservationRevisionKey: null,
+      tipAvailableAtUtcSec: null,
+      measurablePressure: false,
       withholdingReasons: extras?.withholdingReasons ?? [reason],
       persistenceStats: null,
       absorptionDiagnostics: null,
@@ -313,7 +322,12 @@ export function assessMifBuyerSellerPressure(
     ]);
   }
 
-  const requiredClosedDepth = policy.minClosedCandles;
+  // Mandatory published dimensions: tip ATR warm-up + full persistence window.
+  const requiredClosedDepth = Math.max(
+    policy.minClosedCandles,
+    policy.persistenceBars,
+    policy.atrPeriod + 1,
+  );
   const admission = admitNumericalObservations({
     candles: input.candles ?? [],
     timeframe,
@@ -328,41 +342,55 @@ export function assessMifBuyerSellerPressure(
     ? admission.exactAdmitted
     : admission.admitted;
   const closed = series.filter((c) => c.candleState === "CLOSED");
-  if (closed.length < policy.minClosedCandles) {
+  if (closed.length < requiredClosedDepth) {
     const withhold = admission.withholdingReasons.length
       ? `; withhold=${admission.withholdingReasons.join(",")}`
       : "";
     return empty(
       "INSUFFICIENT_DATA",
-      `need_min_closed=${policy.minClosedCandles}_have=${closed.length}${withhold}`,
+      `need_min_closed=${requiredClosedDepth}_have=${closed.length}${withhold}`,
       ["closedCandles"],
       {
         consumedSeriesContentIdentity: admission.consumedSeriesContentIdentity,
         admissionLineageIdentity: admission.admissionLineageIdentity,
         withholdingReasons: admission.withholdingReasons.length
           ? [...admission.withholdingReasons]
-          : [`need_min_closed=${policy.minClosedCandles}`],
+          : [`need_min_closed=${requiredClosedDepth}`],
       },
     );
   }
 
-  // Last array element may be FORMING descriptive tip; scores for confirmed path use CLOSED series.
-  const rawTip = input.candles[input.candles.length - 1];
-  const tipIsForming = rawTip?.candleState === "FORMING";
+  // Last admitted applicable tip may be FORMING descriptive; confirmed path uses CLOSED series.
+  // Do not promote raw last-input outside cutoff / admission.
+  const rawLast = input.candles[input.candles.length - 1];
+  const admittedForming = [...series].reverse().find((c) => c.candleState === "FORMING") ?? null;
+  const formingCandidate =
+    admittedForming
+    ?? (
+      rawLast?.candleState === "FORMING"
+      && series.some((c) => c.openTimeSec === rawLast.openTimeSec)
+        ? rawLast
+        : null
+    );
+  const tipIsForming = formingCandidate != null;
   const tipIsUnknown =
-    rawTip != null
-    && rawTip.candleState !== "CLOSED"
-    && rawTip.candleState !== "FORMING";
+    !tipIsForming
+    && rawLast != null
+    && rawLast.candleState !== "CLOSED"
+    && rawLast.candleState !== "FORMING"
+    && series.some((c) => c.openTimeSec === rawLast.openTimeSec);
 
   let formingTipMetrics = null as ReturnType<typeof computeBarPressureMetrics>;
-  if (tipIsForming && rawTip) {
+  let formingObservationRevisionKey: string | null = null;
+  if (tipIsForming && formingCandidate) {
     // Descriptive FORMING metrics from the forming bar itself (not prior CLOSED).
-    const formingSeries = [...closed, rawTip];
+    const formingSeries = [...closed, formingCandidate];
     formingTipMetrics = computeBarPressureMetrics({
       candles: formingSeries,
       index: formingSeries.length - 1,
       atrPeriod: policy.atrPeriod,
     });
+    formingObservationRevisionKey = tipRevisionKey(formingCandidate);
   }
 
   const tipIndex = closed.length - 1;
@@ -384,19 +412,20 @@ export function assessMifBuyerSellerPressure(
     );
   }
 
+  const currentObservationWithheld = admission.withholdingReasons.includes(
+    "CURRENT_OBSERVATION_WITHHELD",
+  );
   const tipPublicationRole: HfmPressureTipPublicationRole = tipIsForming
     ? "HISTORICAL_CLOSED_CONTEXT"
-    : tipIsUnknown
+    : tipIsUnknown || currentObservationWithheld
       ? "WITHHELD"
       : "CURRENT_CONFIRMED_CLOSED";
 
-  // Published tipMetrics: FORMING descriptive when available; else last CLOSED.
-  // When FORMING, tipMetrics on assessment = forming metrics if valid, else historical with role.
+  // Published tipMetrics track the score observation. FORMING scores never reuse CLOSED tipMetrics.
   const publishedTipMetrics =
     tipIsForming && formingTipMetrics ? formingTipMetrics : tipMetrics;
-  const scoreSourceMetrics = tipIsForming
-    ? tipMetrics // confirmed/historical CLOSED context for dominance publication
-    : tipMetrics;
+  // Confirmed/historical CLOSED path always uses last CLOSED tip for persistence/absorption.
+  const scoreSourceMetrics = tipMetrics;
 
   const windowStart = Math.max(0, closed.length - policy.persistenceBars);
   const persistenceWindow = [];
@@ -413,16 +442,18 @@ export function assessMifBuyerSellerPressure(
   const sell = scoreSourceMetrics.sellingPressureScore;
   const imb = scoreSourceMetrics.pressureImbalance;
   const zeroRangeOnly = scoreSourceMetrics.geometryClass === "ZERO_RANGE";
+  const measurablePressure = scoreSourceMetrics.measurablePressure === true;
 
-  const tipSide = zeroRangeOnly
+  // Zero-range: legacy 50/50 sentinel may exist on metrics, but is NOT measurable BALANCED.
+  const tipSide = !measurablePressure
     ? "BALANCED"
     : sideFromImbalance(imb, policy.imbalanceDominanceMin);
   let dominantSide: HfmPressureDominantSide = "INSUFFICIENT_EVIDENCE";
   let dominanceStrength: HfmDominanceStrength = "UNAVAILABLE";
 
-  if (zeroRangeOnly) {
-    dominantSide = "BALANCED";
-    dominanceStrength = "NONE";
+  if (!measurablePressure || zeroRangeOnly) {
+    dominantSide = "INSUFFICIENT_EVIDENCE";
+    dominanceStrength = "UNAVAILABLE";
   } else if (tipSide === "BALANCED") {
     dominantSide = "BALANCED";
     dominanceStrength = "NONE";
@@ -437,12 +468,14 @@ export function assessMifBuyerSellerPressure(
   }
 
   const agree = persistenceWindow.filter((b) => {
+    if (!b.measurablePressure) return false;
     const s = sideFromImbalance(b.pressureImbalance, policy.imbalanceDominanceMin);
-    return tipSide !== "BALANCED" && s === tipSide;
+    return measurablePressure && tipSide !== "BALANCED" && s === tipSide;
   }).length;
   const disagree = persistenceWindow.filter((b) => {
+    if (!b.measurablePressure) return false;
     const s = sideFromImbalance(b.pressureImbalance, policy.imbalanceDominanceMin);
-    return tipSide !== "BALANCED" && s !== tipSide && s !== "BALANCED";
+    return measurablePressure && tipSide !== "BALANCED" && s !== tipSide && s !== "BALANCED";
   }).length;
   const balancedOrUnknown = persistenceWindow.length - agree - disagree;
 
@@ -456,9 +489,9 @@ export function assessMifBuyerSellerPressure(
   };
 
   let persistence: HfmPressurePersistence = "INSUFFICIENT_HISTORY";
-  if (persistenceWindow.length < 3) {
+  if (persistenceWindow.length < policy.persistenceBars) {
     persistence = "INSUFFICIENT_HISTORY";
-  } else if (tipSide === "BALANCED") {
+  } else if (!measurablePressure || tipSide === "BALANCED") {
     persistence = "UNAVAILABLE";
   } else if (agree >= policy.sustainedAgreeMin) {
     persistence = "SUSTAINED";
@@ -466,7 +499,7 @@ export function assessMifBuyerSellerPressure(
     persistence = "TEMPORARY_SPIKE";
   }
 
-  if (disagree >= 2 && agree >= 2) {
+  if (measurablePressure && disagree >= 2 && agree >= 2) {
     dominantSide = "MIXED";
     dominanceStrength = "WEAK";
   }
@@ -525,11 +558,8 @@ export function assessMifBuyerSellerPressure(
         : "SELLING_PRESSURE_WEAKENING";
   }
 
-  // Absorption — tip-inclusive baseline; require sufficient samples + ATR.
-  const requiredTickSamples = Math.min(
-    policy.persistenceBars,
-    MIF_BSP_ABSORPTION_MIN_TICK_SAMPLES,
-  );
+  // Absorption — tip-inclusive baseline; require full configured persistence-window coverage.
+  const requiredTickSamples = policy.persistenceBars;
   const validTickSampleCount = countValidTickVolumes(persistenceWindow);
   const meanTick = meanTickVolume(persistenceWindow);
   const tipTick = scoreSourceMetrics.tickVolume;
@@ -538,12 +568,25 @@ export function assessMifBuyerSellerPressure(
   let tickActivityRatio: number | null = null;
   const bodyAtrAvailable =
     scoreSourceMetrics.bodyAtr != null && Number.isFinite(scoreSourceMetrics.bodyAtr);
+  const tickSumFinite =
+    meanTick != null
+    && Number.isFinite(meanTick)
+    && tipTick != null
+    && Number.isFinite(tipTick)
+    && tipTick >= 0;
+  const ratioFinite =
+    tickSumFinite && meanTick! > 0
+      ? Number.isFinite(tipTick! / meanTick!)
+      : false;
   const dependencySufficient =
-    validTickSampleCount >= requiredTickSamples
+    measurablePressure
+    && validTickSampleCount >= requiredTickSamples
+    && persistenceWindow.length >= requiredTickSamples
     && tipTick != null
     && meanTick != null
     && meanTick > 0
-    && bodyAtrAvailable;
+    && bodyAtrAvailable
+    && ratioFinite;
 
   if (!dependencySufficient) {
     absorptionAssessment = "INSUFFICIENT_EVIDENCE";
@@ -578,14 +621,35 @@ export function assessMifBuyerSellerPressure(
   // Price vs pressure with provenance
   let priceProvenance: HfmRecentPriceChangeProvenance | null = null;
   let priceChange: number | null = null;
+  const admittedRevisionKeys = new Set(
+    closed.map((c) => tipRevisionKey(c)).filter((k): k is string => !!k),
+  );
   const ext = input.recentPriceChangeProvenance;
   if (ext && Number.isFinite(ext.value)) {
+    const startKey = ext.startRevisionKey ?? null;
+    const endKey = ext.endRevisionKey ?? null;
+    const ordered =
+      typeof ext.startOpenTimeSec === "number"
+      && typeof ext.endOpenTimeSec === "number"
+      && Number.isFinite(ext.startOpenTimeSec)
+      && Number.isFinite(ext.endOpenTimeSec)
+      && ext.startOpenTimeSec < ext.endOpenTimeSec;
+    const keysPresent =
+      typeof startKey === "string"
+      && startKey.length > 0
+      && typeof endKey === "string"
+      && endKey.length > 0
+      && admittedRevisionKeys.has(startKey)
+      && admittedRevisionKeys.has(endKey);
     const boundOk =
       ext.providerId === MIF_PROVIDER_ID
       && ext.providerSymbol.toUpperCase() === providerSymbol
       && ext.timeframe.toUpperCase() === timeframe
-      && (consumerAsOfSec == null || ext.endOpenTimeSec <= consumerAsOfSec);
-    if (boundOk) {
+      && (consumerAsOfSec == null || ext.endOpenTimeSec <= consumerAsOfSec)
+      && ordered
+      && keysPresent
+      && Number.isFinite(ext.value);
+    if (boundOk && admissionMode === "strict") {
       priceChange = ext.value;
       priceProvenance = {
         source: "EXTERNAL_BOUND",
@@ -594,10 +658,25 @@ export function assessMifBuyerSellerPressure(
         timeframe: ext.timeframe,
         startOpenTimeSec: ext.startOpenTimeSec,
         endOpenTimeSec: ext.endOpenTimeSec,
-        startRevisionKey: ext.startRevisionKey ?? null,
-        endRevisionKey: ext.endRevisionKey ?? null,
+        startRevisionKey: startKey,
+        endRevisionKey: endKey,
         consumerAsOfSec,
         method: ext.method ?? "external_bound_price_change",
+        value: ext.value,
+      };
+    } else if (boundOk && admissionMode === "compatibility") {
+      priceChange = ext.value;
+      priceProvenance = {
+        source: "EXTERNAL_BOUND",
+        providerId: ext.providerId,
+        providerSymbol: ext.providerSymbol,
+        timeframe: ext.timeframe,
+        startOpenTimeSec: ext.startOpenTimeSec,
+        endOpenTimeSec: ext.endOpenTimeSec,
+        startRevisionKey: startKey,
+        endRevisionKey: endKey,
+        consumerAsOfSec,
+        method: ext.method ?? "external_bound_price_change_compatibility",
         value: ext.value,
       };
     } else {
@@ -709,13 +788,17 @@ export function assessMifBuyerSellerPressure(
     evidenceQuality = "LOW";
   }
 
-  // Confirmed eligibility — never launder DEGRADED→VALID.
+  // Confirmed eligibility — never launder DEGRADED→VALID; never promote zero-range/sentinel.
+  const closedTipRevisionKey = tipRevisionKey(closed[closed.length - 1]!);
   const currentClosedApplicable =
     !tipIsForming
     && !tipIsUnknown
+    && !currentObservationWithheld
     && tipPublicationRole === "CURRENT_CONFIRMED_CLOSED"
     && scoreSourceMetrics.candleState === "CLOSED"
-    && scoreSourceMetrics.geometryClass !== "INVALID";
+    && measurablePressure
+    && scoreSourceMetrics.geometryClass === "VALID_MEASURABLE"
+    && closedTipRevisionKey != null;
 
   const confirmedEligible =
     gate.allowsConfirmedAnchors === true
@@ -757,7 +840,20 @@ export function assessMifBuyerSellerPressure(
   missingInputs.push("aggressorSide", "orderBookDepth");
 
   const closedTip = closed[closed.length - 1]!;
-  const sourceObservationRevisionKey = tipRevisionKey(closedTip);
+  const lastConfirmedClosedRevisionKey = closedTipRevisionKey;
+  // Published score observation identity: FORMING tip when descriptive FORMING scores publish.
+  const sourceObservationRevisionKey =
+    tipIsForming && formingTipMetrics
+      ? formingObservationRevisionKey
+      : lastConfirmedClosedRevisionKey;
+  const tipAvailableAtUtcSec =
+    tipIsForming && formingCandidate
+      ? (formingCandidate.availableAtUtcSec
+        ?? parseRevisionAvailableAtSec(formingCandidate)
+        ?? null)
+      : (closedTip.availableAtUtcSec
+        ?? parseRevisionAvailableAtSec(closedTip)
+        ?? null);
   const materialFp = materialSeriesFingerprint(closed);
 
   const id = idHash({
@@ -765,16 +861,24 @@ export function assessMifBuyerSellerPressure(
     contractVersion: MIF_BUYER_SELLER_PRESSURE_CONTRACT_VERSION,
     providerSymbol,
     timeframe,
-    tip: tipMetrics.openTimeSec,
+    tip: tipIsForming && formingTipMetrics
+      ? formingTipMetrics.openTimeSec
+      : tipMetrics.openTimeSec,
     tipRev: sourceObservationRevisionKey,
-    tipAvail: closedTip.availableAtUtcSec ?? null,
-    buy,
-    sell,
-    imb,
+    closedTipRev: lastConfirmedClosedRevisionKey,
+    formingTipRev: formingObservationRevisionKey,
+    tipAvail: tipAvailableAtUtcSec,
+    buy: tipIsForming && formingTipMetrics ? formingTipMetrics.buyingPressureScore : buy,
+    sell: tipIsForming && formingTipMetrics ? formingTipMetrics.sellingPressureScore : sell,
+    imb: tipIsForming && formingTipMetrics ? formingTipMetrics.pressureImbalance : imb,
+    measurablePressure: tipIsForming && formingTipMetrics
+      ? formingTipMetrics.measurablePressure
+      : measurablePressure,
     model: MIF_BUYER_SELLER_PRESSURE_MODEL_VERSION,
     policyId: policy.policyId,
     policyVersion: policy.policyVersion,
     atrPeriod: policy.atrPeriod,
+    minClosedCandles: policy.minClosedCandles,
     persistenceBars: policy.persistenceBars,
     imbalanceDominanceMin: policy.imbalanceDominanceMin,
     imbalanceStrongMin: policy.imbalanceStrongMin,
@@ -787,12 +891,17 @@ export function assessMifBuyerSellerPressure(
     admissionLineageIdentity: admission.admissionLineageIdentity,
     consumerAsOfSec,
     qualityId: gate.qualityInputIdentity,
+    qualityStatus: gate.qualityStatus,
+    allowsConfirmedAnchors: gate.allowsConfirmedAnchors,
     materialFp,
     persistence,
     absorptionAssessment,
+    absorptionSamples: absorptionDiagnostics.validTickSampleCount,
     priceRel: pricePressureRelationship,
     priceProv: priceProvenance?.source ?? null,
     priceVal: priceProvenance?.value ?? null,
+    priceStartRev: priceProvenance?.startRevisionKey ?? null,
+    priceEndRev: priceProvenance?.endRevisionKey ?? null,
     tipPublicationRole,
     formingOpen: formingTipMetrics?.openTimeSec ?? null,
   });
@@ -835,6 +944,12 @@ export function assessMifBuyerSellerPressure(
     consumedSeriesContentIdentity: admission.consumedSeriesContentIdentity,
     admissionLineageIdentity: admission.admissionLineageIdentity,
     sourceObservationRevisionKey,
+    lastConfirmedClosedRevisionKey,
+    formingObservationRevisionKey,
+    tipAvailableAtUtcSec,
+    measurablePressure: tipIsForming && formingTipMetrics
+      ? formingTipMetrics.measurablePressure === true
+      : measurablePressure,
     withholdingReasons,
     persistenceStats,
     absorptionDiagnostics,

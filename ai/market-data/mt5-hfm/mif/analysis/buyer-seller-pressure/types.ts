@@ -209,7 +209,16 @@ export interface MifBuyerSellerPressureAssessment extends MifSafetyFlags {
   consumerAsOfSec: number | null;
   consumedSeriesContentIdentity: string | null;
   admissionLineageIdentity: string | null;
+  /** Revision key for the observation that owns the published tip scores. */
   sourceObservationRevisionKey: string | null;
+  /** Exact repository revision for last confirmed CLOSED metrics. */
+  lastConfirmedClosedRevisionKey: string | null;
+  /** Exact repository revision for FORMING descriptive metrics when present. */
+  formingObservationRevisionKey: string | null;
+  /** Actual revision availability (unix sec); never fabricated from open time. */
+  tipAvailableAtUtcSec: number | null;
+  /** True only for VALID_MEASURABLE geometry — zero-range/invalid are not measurable. */
+  measurablePressure: boolean;
   withholdingReasons: string[];
   persistenceStats: HfmPressurePersistenceStats | null;
   absorptionDiagnostics: HfmPressureAbsorptionDiagnostics | null;
@@ -266,6 +275,8 @@ export interface HfmPressureTimeframeSummary {
   timeframe: string;
   available: boolean;
   stale: boolean;
+  /** False when staleByTimeframe omitted the frame — not confirmed fresh. */
+  freshnessKnown?: boolean;
   dominantSide: HfmPressureDominantSide;
   pressureImbalance: number | null;
   evidenceQuality: HfmPressureEvidenceQuality;
@@ -274,6 +285,7 @@ export interface HfmPressureTimeframeSummary {
   confirmedEligible?: boolean;
   /** Strategy role treatment: higher / lower / macro / unassigned. */
   roleClass?: "HIGHER" | "LOWER" | "MACRO_CONTEXT" | "UNASSIGNED";
+  exclusionReason?: string | null;
 }
 
 export type HfmMtfPressureAlignment =

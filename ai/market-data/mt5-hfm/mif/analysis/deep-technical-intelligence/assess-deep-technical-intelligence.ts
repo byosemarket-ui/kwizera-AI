@@ -372,25 +372,40 @@ export function assessMifDeepTechnicalIntelligence(
     momentumIds: primaryBundle.momentum ? [primaryBundle.momentum.assessmentId] : [],
     pressureDirection: (() => {
       const bsp = primaryBundle.buyerSellerPressure;
-      // Phase 7.2 — only confirmed applicable A7 votes count directionally.
+      const tf = String(primaryBundle.timeframe || "").toUpperCase();
+      // Phase 7.2 remediation — confirmed A7 votes must bind consumer symbol/TF/revision.
       if (
         !bsp
         || bsp.confirmedEligible !== true
+        || bsp.measurablePressure !== true
         || bsp.provisional === true
         || bsp.status === "DEGRADED"
         || bsp.status === "BLOCKED"
         || bsp.status === "INSUFFICIENT_DATA"
         || bsp.status === "PROVISIONAL"
+        || !bsp.sourceObservationRevisionKey
+        || String(bsp.providerSymbol || "").toUpperCase() !== providerSymbol
+        || String(bsp.timeframe || "").toUpperCase() !== tf
       ) {
         return "UNKNOWN";
       }
       return pressureDir(bsp.dominantSide);
     })(),
-    pressureIds:
-      primaryBundle.buyerSellerPressure?.confirmedEligible === true
-      && primaryBundle.buyerSellerPressure
-        ? [primaryBundle.buyerSellerPressure.assessmentId]
-        : [],
+    pressureIds: (() => {
+      const bsp = primaryBundle.buyerSellerPressure;
+      const tf = String(primaryBundle.timeframe || "").toUpperCase();
+      if (
+        !bsp
+        || bsp.confirmedEligible !== true
+        || bsp.measurablePressure !== true
+        || !bsp.sourceObservationRevisionKey
+        || String(bsp.providerSymbol || "").toUpperCase() !== providerSymbol
+        || String(bsp.timeframe || "").toUpperCase() !== tf
+      ) {
+        return [];
+      }
+      return [bsp.assessmentId];
+    })(),
     pressureSharesCandleBodyGroup: true,
     displacementCountedInCandleBody: displacementCounted,
   });

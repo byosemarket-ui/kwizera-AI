@@ -813,19 +813,25 @@ export function adaptBuyerSellerPressureToEvidence(
   const eventTimeIso = hasObservation
     ? new Date(tip!.openTimeSec * 1000).toISOString()
     : null;
-  const observedAtIso = hasObservation
-    ? new Date(
-      (
-        (assessment as { tipAvailableAtUtcSec?: number | null }).tipAvailableAtUtcSec
-        ?? tip!.openTimeSec
-      ) * 1000,
-    ).toISOString()
+  // Never fabricate availability from open time — require actual revision availability.
+  const availSec =
+    typeof assessment.tipAvailableAtUtcSec === "number"
+    && Number.isFinite(assessment.tipAvailableAtUtcSec)
+    && assessment.tipAvailableAtUtcSec > 0
+      ? assessment.tipAvailableAtUtcSec
+      : null;
+  // Prefer actual revision availability; fall back to assessment generation time only
+  // (never candle open occurrence time).
+  const observedAtIso = availSec != null
+    ? new Date(availSec * 1000).toISOString()
     : assessment.assessmentTimestamp;
   const directionEligible =
     assessment.confirmedEligible === true
+    && assessment.measurablePressure === true
     && !assessment.provisional
     && assessment.status !== "DEGRADED"
-    && assessment.status !== "BLOCKED";
+    && assessment.status !== "BLOCKED"
+    && assessment.sourceObservationRevisionKey != null;
   const direction = directionEligible
     ? mapPressureDominantToDirection(assessment.dominantSide)
     : "NEUTRAL";
@@ -833,13 +839,11 @@ export function adaptBuyerSellerPressureToEvidence(
     ...(assessment.provisional ? ["provisional_tip"] : []),
     ...(assessment.confirmedEligible ? [] : ["confirmed_eligibility_withheld"]),
     ...(blockedOrMissing ? ["no_applicable_observation"] : []),
+    ...(availSec == null && hasObservation ? ["observation_availability_unknown"] : []),
   ];
-  // Generic score: imbalance projected to 0–100 centered at 50 when confirmed; else null.
-  // Never use one-sided buying score as directional confidence for bearish evidence.
-  const genericScore =
-    directionEligible && assessment.pressureImbalance != null
-      ? Math.round((assessment.pressureImbalance + 1) * 50 * 10) / 10
-      : null;
+  // Omit unsupported generic confidence projection. Explicit buy/sell/imbalance measurements
+  // carry authority; imbalance→0–100 is complementary buying-scale only when buyer-eligible.
+  const genericScore = null;
   return buildUnifiedEvidence({
     sourceEngine: assessment.engineId,
     engineVersion: assessment.engineVersion,
