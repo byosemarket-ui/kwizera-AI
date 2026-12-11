@@ -131,7 +131,7 @@ describe("engine evidence delivery remediation", () => {
   });
 
   it("requires PROVIDED marketOverview/timeframeAnalysis in prompts when evidence is complete", () => {
-    expect(HFM_REASONING_PROMPT_VERSION).toBe("hfm-ai-reasoning-prompt-v1.2.1");
+    expect(HFM_REASONING_PROMPT_VERSION).toBe("hfm-ai-reasoning-prompt-v1.3.0");
     const sys = buildHfmReasoningSystemPrompt();
     expect(sys).toMatch(/marketOverview and timeframeAnalysis/);
     expect(sys).toMatch(/MUST be PROVIDED/);

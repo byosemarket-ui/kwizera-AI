@@ -32,35 +32,41 @@ function candle(
 ): MifCanonicalCandle {
   const openTimeSec = T0 + index * STEP;
   const o = open ?? (high + low) / 2;
-  return baseCanonicalCandle({
-    providerSymbol: "XAUUSD",
-    timeframe: "H1",
-    openTimeSec,
-    closeTimeSec: openTimeSec + STEP,
-    open: o,
-    high,
-    low,
-    close,
-    tickVolume,
-    realVolume: null,
-    collapsedVolume: null,
-    volumeType: tickVolume != null ? "tick" : "none",
-    spread: 2,
-    candleState: state,
-    priceBasis: "bid",
-    timebase: "BROKER_SERVER",
-    timezoneOffsetSec: null,
-    brokerTimestampSec: openTimeSec,
-    receivedAt: null,
-    availableAt: null,
-    availabilityStatus: "KNOWN",
-    sourceDialect: "hfm.historical-bar",
-    sourceProvenance: "fixture",
-    sourceMode: "HISTORICAL",
-    sourceDataQuality: "ok",
-    validation: { status: "ok", errors: [], warnings: [] },
-    instrument: null,
-  });
+  return {
+    ...baseCanonicalCandle({
+      providerSymbol: "XAUUSD",
+      timeframe: "H1",
+      openTimeSec,
+      closeTimeSec: openTimeSec + STEP,
+      open: o,
+      high,
+      low,
+      close,
+      tickVolume,
+      realVolume: null,
+      collapsedVolume: null,
+      volumeType: tickVolume != null ? "tick" : "none",
+      spread: 2,
+      candleState: state,
+      priceBasis: "bid",
+      timebase: "UTC",
+      timezoneOffsetSec: 0,
+      brokerTimestampSec: openTimeSec,
+      receivedAt: null,
+      availableAt: null,
+      availabilityStatus: "KNOWN",
+      sourceDialect: "hfm.historical-bar",
+      sourceProvenance: "fixture",
+      sourceMode: "HISTORICAL",
+      sourceDataQuality: "ok",
+      validation: { status: "ok", errors: [], warnings: [] },
+      instrument: null,
+    }),
+    openTimeUtc: openTimeSec,
+    timestampNormalizationStatus: "NORMALIZED" as const,
+    availableAtUtcSec: openTimeSec + STEP,
+    brokerUtcOffsetSec: 0,
+  };
 }
 
 /** Quiet series then strong bullish tip (buyers). */
@@ -177,7 +183,8 @@ describe("Phase 05 — buying/selling pressure (fixture)", () => {
       timeframe: "H1",
       quality: withQuality(series),
     });
-    expect(["BALANCED", "MIXED", "INSUFFICIENT_EVIDENCE"]).toContain(a.dominantSide);
+    // Strengthened: doji fixture is constructed for near-zero imbalance.
+    expect(a.dominantSide).toBe("BALANCED");
     expect(Math.abs(a.pressureImbalance ?? 99)).toBeLessThan(0.2);
   });
 
@@ -226,10 +233,12 @@ describe("Phase 05 — buying/selling pressure (fixture)", () => {
       candles: forming,
       providerSymbol: "XAUUSD",
       timeframe: "H1",
-      quality: withQuality(closed),
+      // Quality must bind the exact supplied series (FORMING tip included).
+      quality: withQuality(forming),
     });
     expect(a.provisional).toBe(true);
     expect(a.status).toBe("PROVISIONAL");
+    expect(a.confirmedEligible).toBe(false);
     expect(a.orderBookAvailable).toBe(false);
   });
 
@@ -241,15 +250,12 @@ describe("Phase 05 — buying/selling pressure (fixture)", () => {
       timeframe: "H1",
       quality: withQuality(series),
     });
-    expect(["POSSIBLE_ABSORPTION", "NO_ABSORPTION_SIGNAL", "INSUFFICIENT_EVIDENCE"]).toContain(
-      a.absorptionAssessment,
-    );
+    // Strengthened: fixture is constructed for elevated tip activity + small body.
+    expect(a.absorptionAssessment).toBe("POSSIBLE_ABSORPTION");
+    expect(a.tickActivityClassification).toBe("INFERRED_FROM_TICK_ACTIVITY");
     expect(a.limitations.some((l) => /not true aggressor/i.test(l) || /INFERRED/i.test(l))).toBe(
       true,
     );
-    if (a.absorptionAssessment === "POSSIBLE_ABSORPTION") {
-      expect(a.tickActivityClassification).toBe("INFERRED_FROM_TICK_ACTIVITY");
-    }
   });
 
   it("reports UNAVAILABLE absorption when tick volume missing", () => {
@@ -303,24 +309,32 @@ describe("Phase 05 — price-pressure + mtf (fixture)", () => {
   });
 
   it("does not average conflicting timeframes", () => {
-    // Both series use H1 bar spacing so integrity stays VALID; TF labels differ only for MTF context.
+    // Genuine TF-specific series (not post-hoc label rewrite of H1-only assessments).
+    const buySeries = seriesBuyers().map((c) => ({ ...c, timeframe: "H1" as const }));
+    const sellSeries = seriesSellers().map((c) => ({ ...c, timeframe: "M15" as const }));
+    const ts = new Date((buySeries.at(-1)!.closeTimeSec + 60) * 1000).toISOString();
     const buy = assessMifBuyerSellerPressure({
-      candles: seriesBuyers(),
+      candles: buySeries,
       providerSymbol: "XAUUSD",
       timeframe: "H1",
-      quality: withQuality(seriesBuyers(), "H1"),
+      quality: withQuality(buySeries, "H1"),
+      assessmentTimestamp: ts,
+      requireAsOfApplicability: true,
+      admissionMode: "strict",
     });
-    const sellBase = assessMifBuyerSellerPressure({
-      candles: seriesSellers(),
+    const sell = assessMifBuyerSellerPressure({
+      candles: sellSeries,
       providerSymbol: "XAUUSD",
-      timeframe: "H1",
-      quality: withQuality(seriesSellers(), "H1"),
+      timeframe: "M15",
+      quality: withQuality(sellSeries, "M15"),
+      assessmentTimestamp: ts,
+      requireAsOfApplicability: true,
+      admissionMode: "strict",
     });
-    expect(buy.buyingPressureScore).not.toBeNull();
-    expect(sellBase.buyingPressureScore).not.toBeNull();
     expect(buy.dominantSide).toBe("BUYERS_DOMINANT");
-    expect(sellBase.dominantSide).toBe("SELLERS_DOMINANT");
-    const sell = { ...sellBase, timeframe: "M15" };
+    expect(sell.dominantSide).toBe("SELLERS_DOMINANT");
+    expect(buy.confirmedEligible).toBe(true);
+    expect(sell.confirmedEligible).toBe(true);
     const mtf = buildMultiTimeframePressureContext({
       providerSymbol: "XAUUSD",
       assessments: [buy, sell],

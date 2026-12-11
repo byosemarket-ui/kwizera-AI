@@ -370,10 +370,27 @@ export function assessMifDeepTechnicalIntelligence(
     ].filter((x): x is string => !!x),
     momentumDirection: momentumDir(primaryBundle.momentum?.direction),
     momentumIds: primaryBundle.momentum ? [primaryBundle.momentum.assessmentId] : [],
-    pressureDirection: pressureDir(primaryBundle.buyerSellerPressure?.dominantSide),
-    pressureIds: primaryBundle.buyerSellerPressure
-      ? [primaryBundle.buyerSellerPressure.assessmentId]
-      : [],
+    pressureDirection: (() => {
+      const bsp = primaryBundle.buyerSellerPressure;
+      // Phase 7.2 — only confirmed applicable A7 votes count directionally.
+      if (
+        !bsp
+        || bsp.confirmedEligible !== true
+        || bsp.provisional === true
+        || bsp.status === "DEGRADED"
+        || bsp.status === "BLOCKED"
+        || bsp.status === "INSUFFICIENT_DATA"
+        || bsp.status === "PROVISIONAL"
+      ) {
+        return "UNKNOWN";
+      }
+      return pressureDir(bsp.dominantSide);
+    })(),
+    pressureIds:
+      primaryBundle.buyerSellerPressure?.confirmedEligible === true
+      && primaryBundle.buyerSellerPressure
+        ? [primaryBundle.buyerSellerPressure.assessmentId]
+        : [],
     pressureSharesCandleBodyGroup: true,
     displacementCountedInCandleBody: displacementCounted,
   });

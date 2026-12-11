@@ -1,17 +1,21 @@
 /**
- * Phase 05 — Buyer/Seller Pressure & Dominance Intelligence (HFM_MT5).
+ * Phase 05 / Phase 7 Step 7.2 — Buyer/Seller Pressure & Dominance Intelligence (HFM_MT5).
  *
  * Candle-structure + tick-activity PROXY model.
  * Does NOT claim true aggressor-side order flow, depth, or institutional absorption.
  * Pressure scores are NOT win probability and MUST NOT feed probability calibration.
+ *
+ * v1.1.0 — admission, eligibility, provenance, publication semantics.
+ * Numerical model `phase05-candle-proxy-v1` formulas for valid measurable OHLC unchanged.
  */
 export const MIF_BUYER_SELLER_PRESSURE_CONTRACT_ID =
   "kwizera.mif.buyer-seller-pressure.v1" as const;
-export const MIF_BUYER_SELLER_PRESSURE_CONTRACT_VERSION = "1.0.0" as const;
+export const MIF_BUYER_SELLER_PRESSURE_CONTRACT_VERSION = "1.1.0" as const;
 export const MIF_BUYER_SELLER_PRESSURE_ENGINE_ID = "mif-buyer-seller-pressure" as const;
-export const MIF_BUYER_SELLER_PRESSURE_ENGINE_VERSION = "1.0.0" as const;
+export const MIF_BUYER_SELLER_PRESSURE_ENGINE_VERSION = "1.1.0" as const;
 export const MIF_BUYER_SELLER_PRESSURE_POLICY_ID = "mif-hfm-buyer-seller-pressure" as const;
-export const MIF_BUYER_SELLER_PRESSURE_POLICY_VERSION = "1.0.0" as const;
+export const MIF_BUYER_SELLER_PRESSURE_POLICY_VERSION = "1.1.0" as const;
+/** Valid-input CLV/body formula identity — unchanged in 1.1.0. */
 export const MIF_BUYER_SELLER_PRESSURE_MODEL_VERSION = "phase05-candle-proxy-v1" as const;
 
 /** Closed candles required for tip assessment (ATR warm-up + tip). */
@@ -40,3 +44,9 @@ export const MIF_BSP_SUSTAINED_AGREE_MIN = 3 as const;
  */
 export const MIF_BSP_ABSORPTION_MAX_BODY_ATR = 0.35 as const;
 export const MIF_BSP_ABSORPTION_MIN_TICK_RATIO = 1.4 as const;
+
+/**
+ * Tip-inclusive absorption baseline requires this many finite non-negative tick
+ * samples in the persistence window (includes tip). Matches persistenceBars default.
+ */
+export const MIF_BSP_ABSORPTION_MIN_TICK_SAMPLES = MIF_BSP_PERSISTENCE_BARS;

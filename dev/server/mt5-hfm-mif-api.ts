@@ -4186,6 +4186,8 @@ export async function handleMt5HfmMifApi(
           timeframe: tf,
           quality: { kind: "step1-data-integrity", assessment: integrity },
           assessmentTimestamp,
+          requireAsOfApplicability: true,
+          admissionMode: "strict",
         });
         assessments.push(assessment);
       } catch (err) {
@@ -4386,7 +4388,13 @@ export async function handleMt5HfmMifApi(
           admissionMode: "strict",
         });
         const buyerSellerPressure = assessMifBuyerSellerPressure({
-          candles, providerSymbol: symbol, timeframe: tf, quality, assessmentTimestamp,
+          candles,
+          providerSymbol: symbol,
+          timeframe: tf,
+          quality,
+          assessmentTimestamp,
+          requireAsOfApplicability: true,
+          admissionMode: "strict",
         });
         const candlestick = assessMifCandlestickPatterns({
           candles, providerSymbol: symbol, timeframe: tf, quality, assessmentTimestamp,

@@ -86,6 +86,20 @@ export type HfmPressurePersistence =
   | "INSUFFICIENT_HISTORY"
   | "UNAVAILABLE";
 
+/** OHLC geometry class for pressure score computation. */
+export type HfmPressureGeometryClass =
+  | "VALID_MEASURABLE"
+  | "ZERO_RANGE"
+  | "INVALID";
+
+/** Tip publication role — avoids labeling prior CLOSED as FORMING pressure. */
+export type HfmPressureTipPublicationRole =
+  | "CURRENT_CONFIRMED_CLOSED"
+  | "CURRENT_FORMING_DESCRIPTIVE"
+  | "HISTORICAL_CLOSED_CONTEXT"
+  | "WITHHELD"
+  | "UNAVAILABLE";
+
 export interface MifBuyerSellerPressurePolicy {
   policyId: string;
   policyVersion: string;
@@ -117,11 +131,47 @@ export interface HfmCandlePressureBarMetrics {
   closeLocation: number | null;
   buyingPressureScore: number;
   sellingPressureScore: number;
-  /** (buy - sell) / 100 → [-1, 1] */
+  /** (buy - sell) / (buy + sell) → [-1, 1] */
   pressureImbalance: number;
   tickVolume: number | null;
   atr: number | null;
   bodyAtr: number | null;
+  geometryClass: HfmPressureGeometryClass;
+  measurablePressure: boolean;
+}
+
+export interface HfmPressurePersistenceStats {
+  windowSize: number;
+  admittedSampleCount: number;
+  validDirectionalSampleCount: number;
+  agreeingCount: number;
+  opposingCount: number;
+  balancedOrUnknownCount: number;
+}
+
+export interface HfmPressureAbsorptionDiagnostics {
+  baselineSemantics: "TIP_INCLUSIVE_PERSISTENCE_WINDOW_MEAN";
+  validTickSampleCount: number;
+  requiredTickSampleCount: number;
+  tipTickVolume: number | null;
+  baselineMean: number | null;
+  tickActivityRatio: number | null;
+  bodyAtrAvailable: boolean;
+  dependencySufficient: boolean;
+}
+
+export interface HfmRecentPriceChangeProvenance {
+  source: "ADMITTED_CLOSE_TO_CLOSE" | "EXTERNAL_BOUND" | "UNAVAILABLE";
+  providerId?: string;
+  providerSymbol?: string;
+  timeframe?: string;
+  startOpenTimeSec?: number | null;
+  endOpenTimeSec?: number | null;
+  startRevisionKey?: string | null;
+  endRevisionKey?: string | null;
+  consumerAsOfSec?: number | null;
+  method?: string;
+  value: number | null;
 }
 
 export interface MifBuyerSellerPressureAssessment extends MifSafetyFlags {
@@ -145,6 +195,25 @@ export interface MifBuyerSellerPressureAssessment extends MifSafetyFlags {
   status: MifBuyerSellerPressureStatus;
   /** Tip must be CLOSED for non-provisional conclusions. */
   provisional: boolean;
+  /**
+   * Positive analytical eligibility for confirmed directional/consumer votes.
+   * Requires strict admission + quality allow-list + current CLOSED applicability.
+   */
+  confirmedEligible: boolean;
+  tipPublicationRole: HfmPressureTipPublicationRole;
+  /** FORMING descriptive metrics when last tip is FORMING; null otherwise. */
+  formingTipMetrics: HfmCandlePressureBarMetrics | null;
+  /** Last applicable confirmed CLOSED metrics (may differ from forming tip). */
+  lastConfirmedClosedMetrics: HfmCandlePressureBarMetrics | null;
+  admissionMode: "strict" | "compatibility";
+  consumerAsOfSec: number | null;
+  consumedSeriesContentIdentity: string | null;
+  admissionLineageIdentity: string | null;
+  sourceObservationRevisionKey: string | null;
+  withholdingReasons: string[];
+  persistenceStats: HfmPressurePersistenceStats | null;
+  absorptionDiagnostics: HfmPressureAbsorptionDiagnostics | null;
+  recentPriceChangeProvenance: HfmRecentPriceChangeProvenance | null;
   dataClassification: HfmPressureDataClassification;
   /** Primary classification for the numeric scores (almost always candle-structure). */
   scoreClassification: HfmPressureDataClassification;
@@ -202,6 +271,9 @@ export interface HfmPressureTimeframeSummary {
   evidenceQuality: HfmPressureEvidenceQuality;
   dataClassification: HfmPressureDataClassification;
   assessmentId: string | null;
+  confirmedEligible?: boolean;
+  /** Strategy role treatment: higher / lower / macro / unassigned. */
+  roleClass?: "HIGHER" | "LOWER" | "MACRO_CONTEXT" | "UNASSIGNED";
 }
 
 export type HfmMtfPressureAlignment =

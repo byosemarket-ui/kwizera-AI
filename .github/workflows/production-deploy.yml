@@ -132,6 +132,15 @@ jobs:
           tests/unit/ai/market-data/mt5-hfm-phase6-step62-final-ai-http.test.ts
           tests/unit/ai/market-data/mt5-hfm-phase6-step62-bounded-acceptance.test.ts
 
+      - name: Run Phase 7 HFM Buyer Seller Pressure regressions
+        run: >
+          npx vitest run
+          tests/unit/ai/market-data/mt5-hfm-phase05-buyer-seller-pressure.test.ts
+          tests/unit/ai/market-data/mt5-hfm-phase06-deep-technical-intelligence.test.ts
+          tests/unit/ai/market-data/mt5-hfm-engine-evidence-delivery.test.ts
+          tests/unit/ai/market-data/mt5-hfm-phase7-step72-core.test.ts
+          tests/unit/ai/market-data/mt5-hfm-phase7-step72-matrix-consumers.test.ts
+
       - name: Run Phase 1 HFM Python agent quality checks
         run: |
           python3 -m py_compile services/mt5-hfm-agent/mt5_control.py
