@@ -66,10 +66,14 @@ export interface MifMomentumAssessment extends MifSafetyFlags {
   sourceTipOpenTimeSec: number | null;
   /** Tip closed candle close time when known (unix sec); null if not on candle. */
   sourceTipCloseTimeSec: number | null;
+  /** Exact observation revision key for the tip CLOSED candle (never a tipOpen alias alone). */
+  sourceObservationRevisionKey?: string | null;
   /** Momentum always evaluates CLOSED candles only. */
   sourceCandleState: "CLOSED";
   consumedSeriesContentIdentity?: string | null;
+  admissionLineageIdentity?: string | null;
   consumerAsOfSec?: number | null;
+  withholdingReasons?: readonly string[];
   qualityRef: {
     sourceKind: string | null;
     status: string;

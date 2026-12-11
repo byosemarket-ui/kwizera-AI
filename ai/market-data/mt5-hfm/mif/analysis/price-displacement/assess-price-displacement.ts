@@ -116,6 +116,26 @@ function resolveBoundary(
     }
   }
 
+  const graph = ms.canonicalSwingGraph ?? null;
+  const graphSymbol = String(graph?.providerSymbol || "").trim().toUpperCase();
+  const graphTf = String(graph?.timeframe || "").trim().toUpperCase();
+  const expectedSym = String(providerSymbol || "").trim().toUpperCase();
+  const expectedTf = String(timeframe || "").trim().toUpperCase();
+  const graphQuality = String(
+    (graph as { qualityRef?: { status?: string | null } | null } | null)?.qualityRef?.status
+    ?? "",
+  ).toUpperCase();
+  const graphApplicable =
+    !!graph
+    && typeof graph.graphIdentity === "string"
+    && graph.graphIdentity.length > 0
+    && graphSymbol === expectedSym
+    && graphTf === expectedTf
+    && (graph as { providerId?: string | null }).providerId === MIF_PROVIDER_ID
+    && (graphQuality === "" || graphQuality === "VALID" || graphQuality === "WARNING")
+    && typeof referenceRevision === "string"
+    && referenceRevision.length > 0;
+
   return {
     price: pref.price,
     side,
@@ -123,7 +143,8 @@ function resolveBoundary(
     formedOpenTimeSec: pref.openTimeSec ?? null,
     usableTimeSec,
     structureAssessmentId: ms.assessmentId ?? null,
-    graphIdentity: ms.canonicalSwingGraph?.graphIdentity ?? null,
+    graphIdentity: graph?.graphIdentity ?? null,
+    graphApplicable,
     providerSymbol: ms.providerSymbol ?? providerSymbol,
     timeframe: ms.timeframe ?? timeframe,
     structureStatus: ms.status ?? null,
@@ -269,6 +290,11 @@ export function assessMifPriceDisplacement(
     );
   }
 
+  const requiredClosedDepth = Math.max(
+    policy.minClosedCandles,
+    policy.atrPeriod + 2,
+    32,
+  );
   const admission = admitNumericalObservations({
     candles: input.candles ?? [],
     timeframe,
@@ -276,8 +302,11 @@ export function assessMifPriceDisplacement(
     mode: admissionMode,
     providerId: MIF_PROVIDER_ID,
     providerSymbol,
+    requiredClosedDepth,
   });
-  const all = admission.admitted;
+  const all = admission.exactAdmitted.length
+    ? admission.exactAdmitted
+    : admission.admitted;
   if (!all.length) {
     return empty(
       "INSUFFICIENT_DATA",
@@ -322,6 +351,15 @@ export function assessMifPriceDisplacement(
   const series = tipIsForming ? [...closed, tip] : closed;
   const tipIndex = series.length - 1;
   const boundary = resolveBoundary(input.marketStructure, providerSymbol, timeframe);
+  const tipComparableOpenUtcSec =
+    typeof (tip as { openTimeUtc?: number | null }).openTimeUtc === "number"
+    && Number.isFinite((tip as { openTimeUtc?: number }).openTimeUtc)
+      ? (tip as { openTimeUtc: number }).openTimeUtc
+      : null;
+  const structuralBoundary =
+    boundary == null
+      ? null
+      : { ...boundary, tipComparableOpenUtcSec };
 
   const metrics = computeDisplacementMetrics({
     candles: series,
@@ -332,7 +370,7 @@ export function assessMifPriceDisplacement(
     minTrueRangeAtr: policy.minTrueRangeAtr,
     minCloseLocation: policy.minCloseLocation,
     structuralBreakBufferAtr: policy.structuralBreakBufferAtr,
-    structuralBoundary: boundary,
+    structuralBoundary,
     tipOpenTimeSec: tip.openTimeSec,
     consumerAsOfSec,
     expectedProviderSymbol: providerSymbol,
@@ -416,15 +454,18 @@ export function assessMifPriceDisplacement(
     kind = "BEARISH_DISPLACEMENT";
   }
 
-  // Structural displacement requires strong candle AND coherent new structural break.
-  const structuralDisplacement =
-    metrics.strongCandle && metrics.structuralBreak === true;
-
   // Geometric confirmation: CLOSED tip with strong directional displacement.
   // Strict production eligibility is separately gated by confirmedEligible.
   const directionalConfirmed =
     qualityAllows
     && (kind === "BULLISH_DISPLACEMENT" || kind === "BEARISH_DISPLACEMENT");
+
+  // Structural displacement requires strong candle, coherent new structural break,
+  // AND strict numerical eligibility — never bypass confirmedEligible.
+  const structuralDisplacement =
+    confirmedEligible
+    && metrics.strongCandle
+    && metrics.structuralBreak === true;
 
   const status: MifPriceDisplacementStatus = !qualityAllows
     ? "DEGRADED"
@@ -503,8 +544,11 @@ export function assessMifPriceDisplacement(
     provisional: false,
     structuralDisplacement,
     metrics,
+    sourceObservationRevisionKey: tipRev,
     consumedSeriesContentIdentity: admission.consumedSeriesContentIdentity,
+    admissionLineageIdentity: admission.admissionLineageIdentity,
     consumerAsOfSec,
+    withholdingReasons: admission.withholdingReasons,
     qualityRef,
     calculationParameters: calcParams,
     diagnosticsSummary: [

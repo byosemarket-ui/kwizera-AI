@@ -215,21 +215,31 @@ function parseDisplacement(ev: MifDetectionEvidenceRef): {
   const tipOpenTimeSec =
     parseFiniteNumber(measValue(ev, "tipOpenTimeSec"))
     ?? parseFiniteNumber(noteValue(notes, "openTimeSec"));
+  // Prefer structured measurement — notes are uppercased and must not author revision identity.
+  const rawRevision = measValue(ev, "observationRevisionKey");
   const observationRevision =
-    (measValue(ev, "observationRevisionKey") as string | null)
-    ?? noteValue(notes, "observationRevisionKey")
-    ?? (tipOpenTimeSec != null ? `tipOpen:${tipOpenTimeSec}` : null);
+    typeof rawRevision === "string"
+    && rawRevision.length > 0
+    && !rawRevision.startsWith("tipOpen:")
+    && !/^TIPOPEN:/i.test(rawRevision)
+      ? rawRevision
+      : null;
 
-  // sourceEngine + assessment/input identity already required by dedicatedA6.
-  // Optional contract note is matched case-insensitively (noteValue uppercases).
-  const contractTok = (noteValue(notes, "contract") ?? "").toUpperCase();
+  const contractId =
+    (typeof measValue(ev, "contractId") === "string" ? (measValue(ev, "contractId") as string) : null)
+    ?? ev.sourceContractId
+    ?? null;
+  const contractVersion =
+    (typeof measValue(ev, "contractVersion") === "string"
+      ? (measValue(ev, "contractVersion") as string)
+      : null)
+    ?? ev.sourceContractVersion
+    ?? null;
   const contractOk =
-    ev.sourceContractId == null
-    || ev.sourceContractId === "kwizera.mif.price-displacement.v1"
-    || ev.sourceContractId === "kwizera.mif.test.v1"
-    || contractTok.includes("KWIZERA.MIF.PRICE-DISPLACEMENT")
-    || contractTok.length === 0;
-  const producerOk = dedicatedA6 && contractOk;
+    contractId === "kwizera.mif.price-displacement.v1"
+    && typeof contractVersion === "string"
+    && contractVersion.length > 0;
+  const producerOk = dedicatedA6 && contractOk && observationRevision != null;
 
   return {
     direction,
@@ -354,21 +364,29 @@ function parseDedicatedMomentum(ev: MifDetectionEvidenceRef): {
   const tipOpenTimeSec =
     parseFiniteNumber(measValue(ev, "tipOpenTimeSec"))
     ?? parseFiniteNumber(noteValue(notes, "tipOpenTimeSec"));
-  const tipOpenForRev =
-    parseFiniteNumber(measValue(ev, "tipOpenTimeSec"))
-    ?? parseFiniteNumber(noteValue(notes, "tipOpenTimeSec"));
+  const rawRevision = measValue(ev, "observationRevisionKey");
   const observationRevision =
-    (measValue(ev, "observationRevisionKey") as string | null)
-    ?? noteValue(notes, "observationRevisionKey")
-    ?? (tipOpenForRev != null ? `tipOpen:${tipOpenForRev}` : null);
-  const contractTok = (noteValue(notes, "contract") ?? "").toUpperCase();
+    typeof rawRevision === "string"
+    && rawRevision.length > 0
+    && !rawRevision.startsWith("tipOpen:")
+    && !/^TIPOPEN:/i.test(rawRevision)
+      ? rawRevision
+      : null;
+  const contractId =
+    (typeof measValue(ev, "contractId") === "string" ? (measValue(ev, "contractId") as string) : null)
+    ?? ev.sourceContractId
+    ?? null;
+  const contractVersion =
+    (typeof measValue(ev, "contractVersion") === "string"
+      ? (measValue(ev, "contractVersion") as string)
+      : null)
+    ?? ev.sourceContractVersion
+    ?? null;
   const contractOk =
-    ev.sourceContractId == null
-    || ev.sourceContractId === "kwizera.mif.momentum.v1"
-    || ev.sourceContractId === "kwizera.mif.test.v1"
-    || contractTok.includes("KWIZERA.MIF.MOMENTUM")
-    || contractTok.length === 0;
-  const producerOk = dedicatedA5 && contractOk;
+    contractId === "kwizera.mif.momentum.v1"
+    && typeof contractVersion === "string"
+    && contractVersion.length > 0;
+  const producerOk = dedicatedA5 && contractOk && observationRevision != null;
   return {
     present: true,
     direction,
@@ -743,7 +761,26 @@ function evaluateMomentumExpansion(context: MifOpportunityDetectionContext): {
       diagnostics: "A5 direction does not support A6 displacement side",
     };
   }
-  // Exact observation continuity between A5 and A6.
+  // Exact observation continuity between A5 and A6 — revisions required, not optional.
+  if (
+    typeof mom.observationRevision !== "string"
+    || !mom.observationRevision.length
+    || typeof displacement.observationRevision !== "string"
+    || !displacement.observationRevision.length
+  ) {
+    return {
+      candidate: null,
+      warnings: [...warnings, "A5/A6 observation revision missing"],
+      diagnostics: "strict B9 requires exact A5 and A6 observation revision identities",
+    };
+  }
+  if (mom.observationRevision !== displacement.observationRevision) {
+    return {
+      candidate: null,
+      warnings: [...warnings, "A5/A6 observation revision mismatch"],
+      diagnostics: "A5 and A6 observation revisions are not continuous",
+    };
+  }
   if (
     mom.tipOpenTimeSec != null
     && displacement.tipOpenTimeSec != null
@@ -753,19 +790,6 @@ function evaluateMomentumExpansion(context: MifOpportunityDetectionContext): {
       candidate: null,
       warnings: [...warnings, "A5/A6 observation openTime mismatch"],
       diagnostics: "A5 and A6 tip observation identities are not continuous",
-    };
-  }
-  if (
-    typeof mom.observationRevision === "string"
-    && mom.observationRevision.length > 0
-    && typeof displacement.observationRevision === "string"
-    && displacement.observationRevision.length > 0
-    && mom.observationRevision !== displacement.observationRevision
-  ) {
-    return {
-      candidate: null,
-      warnings: [...warnings, "A5/A6 observation revision mismatch"],
-      diagnostics: "A5 and A6 observation revisions are not continuous",
     };
   }
 

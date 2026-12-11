@@ -63,12 +63,14 @@ export interface StructuralBoundaryInput {
   /** Structural assessment / graph identity when available. */
   structureAssessmentId?: string | null;
   graphIdentity?: string | null;
+  /** True only when graph identity matches provider/symbol/TF and carries reference revision. */
+  graphApplicable?: boolean | null;
   providerSymbol?: string | null;
   timeframe?: string | null;
   structureStatus?: string | null;
   /** Exact structural reference revision when published. */
   referenceRevision?: string | null;
-  /** Tip comparable UTC open for causal gates (prefer over raw broker open). */
+  /** Tip comparable UTC open for causal gates (required — raw broker open is not a substitute). */
   tipComparableOpenUtcSec?: number | null;
 }
 
@@ -151,6 +153,7 @@ export function computeDisplacementMetrics(input: {
   let structuralAuthorityOk = false;
 
   const boundary = input.structuralBoundary ?? null;
+  // Comparable UTC only — raw broker openTimeSec is never a structural-authority substitute.
   const tipOpenUtc =
     (typeof boundary?.tipComparableOpenUtcSec === "number"
       && Number.isFinite(boundary.tipComparableOpenUtcSec)
@@ -159,10 +162,7 @@ export function computeDisplacementMetrics(input: {
     ?? (typeof (tip as { openTimeUtc?: number | null }).openTimeUtc === "number"
       && Number.isFinite((tip as { openTimeUtc?: number }).openTimeUtc)
       ? (tip as { openTimeUtc: number }).openTimeUtc
-      : null)
-    ?? (typeof input.tipOpenTimeSec === "number" && Number.isFinite(input.tipOpenTimeSec)
-      ? input.tipOpenTimeSec
-      : tip.openTimeSec);
+      : null);
   if (boundary && atr != null && atr > 0 && Number.isFinite(boundary.price)) {
     structuralBoundaryPrice = boundary.price;
     structuralBoundarySide = boundary.side;
@@ -180,19 +180,25 @@ export function computeDisplacementMetrics(input: {
     const statusConfirmed =
       boundary.structureStatus === "VALID"
       || boundary.structureStatus === "WARNING";
+    const comparableKnown = tipOpenUtc != null && Number.isFinite(tipOpenUtc);
     const formedBefore =
-      typeof boundary.formedOpenTimeSec === "number"
+      comparableKnown
+      && typeof boundary.formedOpenTimeSec === "number"
       && Number.isFinite(boundary.formedOpenTimeSec)
-      && Number(boundary.formedOpenTimeSec) < tipOpenUtc;
+      && Number(boundary.formedOpenTimeSec) < tipOpenUtc!;
     const usableKnown =
       typeof boundary.usableTimeSec === "number" && Number.isFinite(boundary.usableTimeSec);
     const usableBefore =
-      usableKnown
-      && Number(boundary.usableTimeSec) <= tipOpenUtc
+      comparableKnown
+      && usableKnown
+      && Number(boundary.usableTimeSec) <= tipOpenUtc!
       && (input.consumerAsOfSec == null
         || Number(boundary.usableTimeSec) <= input.consumerAsOfSec);
     const sideKnown = boundary.side === "SUPPORT" || boundary.side === "RESISTANCE";
-    const graphOk = typeof boundary.graphIdentity === "string" && boundary.graphIdentity.length > 0;
+    const graphOk = boundary.graphApplicable === true;
+    const revisionOk =
+      typeof boundary.referenceRevision === "string"
+      && boundary.referenceRevision.length > 0;
     const assessmentOk =
       typeof boundary.structureAssessmentId === "string"
       && boundary.structureAssessmentId.length > 0;
@@ -204,9 +210,11 @@ export function computeDisplacementMetrics(input: {
       && symbolOk
       && tfOk
       && statusConfirmed
+      && comparableKnown
       && formedBefore
       && usableBefore
       && graphOk
+      && revisionOk
       && assessmentOk
       && priorOk;
 

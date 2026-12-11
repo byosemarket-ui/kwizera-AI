@@ -91,15 +91,38 @@ describe("Phase 5D Step10 — integration & safety", () => {
           evidenceId: "me.displacement",
           family: "PRICE_DISPLACEMENT",
           sourceEngine: "mif-price-displacement",
-          notes:
-            "direction=UP;phase=DISPLACEMENT_CONFIRMED;atrExpand=TRUE;expand=TRUE;magnitude=1.5;magnitudeUnit=body_atr;kind=BULLISH_DISPLACEMENT;closeState=CLOSED;confirmed=TRUE;confirmedEligible=TRUE;dedicatedA6=TRUE;openTimeSec=1700144000;observationRevisionKey=tipOpen:1700144000;dedicatedNonStructural=TRUE;candleOnly=FALSE;engine=mif-price-displacement;contract=kwizera.mif.price-displacement.v1@1.1.0",
+        sourceContractId: "kwizera.mif.price-displacement.v1",
+        sourceContractVersion: "1.1.0",
+        sourceAssessmentId: "pd:step10",
+        sourceInputIdentity: "pd-input-step10",          notes:
+            "direction=UP;phase=DISPLACEMENT_CONFIRMED;atrExpand=TRUE;expand=TRUE;magnitude=1.5;magnitudeUnit=body_atr;kind=BULLISH_DISPLACEMENT;closeState=CLOSED;confirmed=TRUE;confirmedEligible=TRUE;dedicatedA6=TRUE;openTimeSec=1700144000;observationRevisionKey=exact-rev-1700144000;dedicatedNonStructural=TRUE;candleOnly=FALSE;engine=mif-price-displacement;contract=kwizera.mif.price-displacement.v1@1.1.0",
+        measurements: [
+          { id: "bodyAtr", name: "bodyAtr", value: 1.5, unit: "atr_ratio", note: null },
+          { id: "magnitudeUnit", name: "magnitudeUnit", value: "body_atr", unit: null, note: null },
+          { id: "direction", name: "direction", value: "UP", unit: null, note: null },
+          { id: "displacementKind", name: "displacementKind", value: "BULLISH_DISPLACEMENT", unit: null, note: null },
+          { id: "confirmed", name: "confirmed", value: true, unit: null, note: null },
+          { id: "confirmedEligible", name: "confirmedEligible", value: true, unit: null, note: null },
+          { id: "tipOpenTimeSec", name: "tipOpenTimeSec", value: 1700144000, unit: "unix_sec", note: null },
+          { id: "observationRevisionKey", name: "observationRevisionKey", value: "exact-rev-1700144000", unit: null, note: null },
+        ],
         }),
         ev({
           evidenceId: "me.momentum",
           family: "MOMENTUM",
           sourceEngine: "mif-momentum",
-          notes:
-            "direction=UP;phase=EXPANDING;confirmedEligible=TRUE;dedicatedA5=TRUE;conflictingIndicators=FALSE;fabricated=FALSE;tipOpenTimeSec=1700144000;observationRevisionKey=tipOpen:1700144000;engine=mif-momentum;contract=kwizera.mif.momentum.v1@1.1.0",
+        sourceContractId: "kwizera.mif.momentum.v1",
+        sourceContractVersion: "1.1.0",
+        sourceAssessmentId: "mo:step10",
+        sourceInputIdentity: "mo-input-step10",          notes:
+            "direction=UP;phase=EXPANDING;confirmedEligible=TRUE;dedicatedA5=TRUE;conflictingIndicators=FALSE;fabricated=FALSE;tipOpenTimeSec=1700144000;observationRevisionKey=exact-rev-1700144000;engine=mif-momentum;contract=kwizera.mif.momentum.v1@1.1.0",
+        measurements: [
+          { id: "direction", name: "direction", value: "UP", unit: null, note: null },
+          { id: "phase", name: "phase", value: "EXPANDING", unit: null, note: null },
+          { id: "confirmedEligible", name: "confirmedEligible", value: true, unit: null, note: null },
+          { id: "tipOpenTimeSec", name: "tipOpenTimeSec", value: 1700144000, unit: "unix_sec", note: null },
+          { id: "observationRevisionKey", name: "observationRevisionKey", value: "exact-rev-1700144000", unit: null, note: null },
+        ],
         }),
         ev({ evidenceId: "me.vol", family: "VOLATILITY", notes: "volState=HIGH" }),
         ev({

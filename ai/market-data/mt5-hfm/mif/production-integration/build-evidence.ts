@@ -1117,11 +1117,20 @@ export function buildProductionEvidenceRefs(
               `closeTimeSec=${m?.closeTimeSec ?? "null"}`,
               `assessmentId=${pd.assessmentId}`,
               `inputIdentity=${pd.inputIdentity}`,
-              m?.openTimeSec != null
-                ? `observationRevisionKey=tipOpen:${m.openTimeSec}`
+              pd.sourceObservationRevisionKey
+                ? `observationRevisionKey=${pd.sourceObservationRevisionKey}`
+                : null,
+              pd.consumerAsOfSec != null ? `consumerAsOfSec=${pd.consumerAsOfSec}` : null,
+              pd.admissionLineageIdentity
+                ? `admissionLineageIdentity=${pd.admissionLineageIdentity}`
+                : null,
+              Array.isArray(pd.withholdingReasons) && pd.withholdingReasons.length
+                ? `withholding=${pd.withholdingReasons.join(",")}`
                 : null,
               `engine=mif-price-displacement`,
               `contract=${pd.contractId}@${pd.contractVersion}`,
+              `contractId=${pd.contractId}`,
+              `contractVersion=${pd.contractVersion}`,
             ].filter(Boolean).join("; ");
             measurements.push(
               meas("symbol", pd.providerSymbol, null, null),
@@ -1142,10 +1151,14 @@ export function buildProductionEvidenceRefs(
               meas("tipCloseTimeSec", m?.closeTimeSec ?? null, "unix_sec", null),
               meas(
                 "observationRevisionKey",
-                m?.openTimeSec != null ? `tipOpen:${m.openTimeSec}` : null,
+                pd.sourceObservationRevisionKey ?? null,
                 null,
                 null,
               ),
+              meas("consumerAsOfSec", pd.consumerAsOfSec ?? null, "unix_sec", null),
+              meas("admissionLineageIdentity", pd.admissionLineageIdentity ?? null, null, null),
+              meas("contractId", pd.contractId, null, null),
+              meas("contractVersion", pd.contractVersion, null, null),
               meas("consumedSeriesContentIdentity", pd.consumedSeriesContentIdentity, null, null),
               meas("candleState", m?.candleState ?? tip ?? "UNKNOWN", null, null),
               meas("calculationStatus", pd.status, null, null),
@@ -1594,13 +1607,22 @@ export function buildProductionEvidenceRefs(
               `dedicatedA5=TRUE`,
               `assessmentId=${mom.assessmentId}`,
               `inputIdentity=${mom.inputIdentity}`,
-              mom.sourceTipOpenTimeSec != null
-                ? `observationRevisionKey=tipOpen:${mom.sourceTipOpenTimeSec}`
+              mom.sourceObservationRevisionKey
+                ? `observationRevisionKey=${mom.sourceObservationRevisionKey}`
+                : null,
+              mom.consumerAsOfSec != null ? `consumerAsOfSec=${mom.consumerAsOfSec}` : null,
+              mom.admissionLineageIdentity
+                ? `admissionLineageIdentity=${mom.admissionLineageIdentity}`
+                : null,
+              Array.isArray(mom.withholdingReasons) && mom.withholdingReasons.length
+                ? `withholding=${mom.withholdingReasons.join(",")}`
                 : null,
               `fabricated=FALSE`,
               `notWinProbability=TRUE`,
               `engine=mif-momentum`,
               `contract=${mom.contractId}@${mom.contractVersion}`,
+              `contractId=${mom.contractId}`,
+              `contractVersion=${mom.contractVersion}`,
             ].filter(Boolean).join("; ");
             measurements.push(
               meas("symbol", mom.providerSymbol, null, null),
@@ -1617,12 +1639,14 @@ export function buildProductionEvidenceRefs(
               meas("tipCloseTimeSec", mom.sourceTipCloseTimeSec ?? null, "unix_sec", null),
               meas(
                 "observationRevisionKey",
-                mom.sourceTipOpenTimeSec != null
-                  ? `tipOpen:${mom.sourceTipOpenTimeSec}`
-                  : null,
+                mom.sourceObservationRevisionKey ?? null,
                 null,
                 null,
               ),
+              meas("consumerAsOfSec", mom.consumerAsOfSec ?? null, "unix_sec", null),
+              meas("admissionLineageIdentity", mom.admissionLineageIdentity ?? null, null, null),
+              meas("contractId", mom.contractId, null, null),
+              meas("contractVersion", mom.contractVersion, null, null),
               meas("consumedSeriesContentIdentity", mom.consumedSeriesContentIdentity, null, null),
               meas("candleState", mom.sourceCandleState ?? "CLOSED", null, null),
               meas("direction", mom.direction, null, null),
