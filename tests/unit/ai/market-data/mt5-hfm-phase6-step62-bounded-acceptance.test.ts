@@ -152,7 +152,8 @@ describe("P6-S62 bounded acceptance — current observation admission", () => {
     expect(r.withholdingReasons).toContain("FUTURE_OPEN");
     expect(r.withholdingReasons).not.toContain("CURRENT_OBSERVATION_WITHHELD");
     expect(r.strictConfirmedEligible).toBe(true);
-    expect(r.admitted.at(-1)!.openTimeSec).toBe(series[31]!.openTimeSec);
+    // Contiguous close[30]==open[31]; asOf=close[30] admits bar 30 fully and excludes later opens.
+    expect(r.admitted.at(-1)!.openTimeSec).toBe(series[30]!.openTimeSec);
     expect(r.admitted.length).toBeLessThan(series.length);
   });
 

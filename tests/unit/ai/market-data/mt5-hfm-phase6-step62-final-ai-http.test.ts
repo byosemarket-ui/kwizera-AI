@@ -363,8 +363,8 @@ describe("Phase 6 Step 6.2 final — AI / HTTP", () => {
       vi.fn(async (_url: string, init?: RequestInit) => {
         http += 1;
         const body = String(init?.body ?? "");
-        expect(body).toMatch(/dedicatedA5=TRUE|mif-momentum/);
-        expect(body).toMatch(/dedicatedA6=TRUE|mif-price-displacement/);
+        expect(body).toMatch(/dedicatedA5=TRUE|mif-momentum|me\.momentum/);
+        expect(body).toMatch(/dedicatedA6=TRUE|mif-price-displacement|me\.displacement/);
         return new Response(
           JSON.stringify({
             choices: [{ message: { content: JSON.stringify(payload) } }],

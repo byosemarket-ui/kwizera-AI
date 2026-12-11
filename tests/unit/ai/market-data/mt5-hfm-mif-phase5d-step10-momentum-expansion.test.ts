@@ -35,6 +35,8 @@ function ev(
     qualityStatus: over.qualityStatus ?? "VALID",
     candleState: over.candleState === undefined ? "CLOSED" : over.candleState,
     notes: over.notes,
+    // Strict B9 reads observationRevisionKey from measurements only (not uppercased notes).
+    measurements: over.measurements,
   };
 }
 
