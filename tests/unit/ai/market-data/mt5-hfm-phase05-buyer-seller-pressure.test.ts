@@ -361,6 +361,8 @@ describe("Phase 05 — price-pressure + mtf (fixture)", () => {
     const mtf = buildMultiTimeframePressureContext({
       providerSymbol: "XAUUSD",
       assessments: [buy, sell],
+      staleByTimeframe: { H1: false, M15: false },
+      consumerAsOfSec: buy.consumerAsOfSec,
     });
     expect(mtf.alignment).toBe("CONFLICTING");
     expect(mtf.doesNotAverageConflictingFrames).toBe(true);

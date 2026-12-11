@@ -82,8 +82,11 @@ export function pressureImbalanceFromScores(buy: number, sell: number): number |
   if (![buy, sell].every((v) => typeof v === "number" && Number.isFinite(v))) return null;
   if (buy < 0 || sell < 0 || buy > 100 || sell > 100) return null;
   const t = buy + sell;
-  if (!(t > 0)) return 0;
-  return Math.round(((buy - sell) / t) * 1000) / 1000;
+  // Zero denominator is invalid — never invent balanced pressure from empty scores.
+  if (!(t > 0) || !Number.isFinite(t)) return null;
+  const imb = (buy - sell) / t;
+  if (!Number.isFinite(imb)) return null;
+  return Math.round(imb * 1000) / 1000;
 }
 
 export function computeAtrSmaOfTr(

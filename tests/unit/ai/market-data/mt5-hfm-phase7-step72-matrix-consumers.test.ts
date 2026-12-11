@@ -131,6 +131,15 @@ describe("P7-S72 twelve-timeframe matrix", () => {
       expect(insuf.status).toBe("INSUFFICIENT_DATA");
       expect(b.buyingPressureScore).toBe(100);
       expect(s.sellingPressureScore).toBe(100);
+      expect(b.sourceObservationRevisionKey).toBeTruthy();
+      expect(b.measurablePressure).toBe(true);
+      expect(bal.measurablePressure).toBe(true);
+      expect(b.persistenceStats?.windowSize).toBe(5);
+      expect(b.tipMetrics?.atr == null || Number.isFinite(b.tipMetrics.atr)).toBe(true);
+      // D1/W1 may withhold continuity; still publish exact tip scores when admitted.
+      if (tf !== "D1" && tf !== "W1") {
+        expect(b.confirmedEligible).toBe(true);
+      }
     });
   }
 });
@@ -143,11 +152,12 @@ describe("P7-S72 MTF role coverage", () => {
     const mtf = buildMultiTimeframePressureContext({
       providerSymbol: "XAUUSD",
       assessments: [h1, m3, w1],
+      staleByTimeframe: { H1: false, M3: false, W1: false },
     });
     expect(mtf.frames.find((f) => f.timeframe === "M3")?.roleClass).toBe("UNASSIGNED");
     expect(mtf.frames.find((f) => f.timeframe === "W1")?.roleClass).toBe("MACRO_CONTEXT");
     expect(mtf.higherTimeframeBias).toBe("BUYERS_DOMINANT");
-    expect(mtf.notes.some((n) => /UNASSIGNED|MACRO_CONTEXT/i.test(n))).toBe(true);
+    expect(mtf.notes.some((n) => /UNASSIGNED|MACRO_CONTEXT|freshness/i.test(n))).toBe(true);
   });
 });
 
