@@ -144,7 +144,7 @@ import {
   assessMifPriceDisplacement,
   assessMifSupportResistance,
   assessMifUnifiedChartAnalysis,
-  buildMultiTimeframePressureContext,
+  assembleProductionMultiTimeframePressure,
   assessEvidenceIntelligence,
   assessProbabilityIntelligence,
   aggregateResearchResults,
@@ -4199,12 +4199,10 @@ export async function handleMt5HfmMifApi(
     }
     const primary = assessments[0] ?? null;
     const mtf = assessments.length
-      ? buildMultiTimeframePressureContext({
+      ? assembleProductionMultiTimeframePressure({
           providerSymbol: symbol,
           assessments,
-          consumerAsOfSec: Math.floor(Date.parse(assessmentTimestamp) / 1000),
-          staleByTimeframe: Object.fromEntries(assessments.filter(a => a.currentFresh != null).map(a => [a.timeframe, !a.currentFresh])),
-          assessedAt: assessmentTimestamp,
+          assessmentTimestamp,
         })
       : null;
     const evidence = primary
