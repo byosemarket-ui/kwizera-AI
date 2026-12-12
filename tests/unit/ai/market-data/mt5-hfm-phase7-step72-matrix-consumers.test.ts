@@ -154,12 +154,25 @@ describe("P7-S72 twelve-timeframe matrix", () => {
 describe("P7-S72 MTF role coverage", () => {
   it("marks M3/H2/H6/H12 unassigned and W1 macro; bias uses confirmed frames only", () => {
     const h1 = assess(buyers("H1"), "H1");
-    const m3 = { ...assess(buyers("M3"), "M3"), timeframe: "M3" };
-    const w1 = { ...assess(buyers("W1"), "W1"), timeframe: "W1" };
+    const cutoff = h1.consumerAsOfSec!;
+    const m3 = {
+      ...assess(buyers("M3"), "M3"),
+      timeframe: "M3",
+      consumerAsOfSec: cutoff,
+      currentFresh: true,
+      confirmedEligible: true,
+    };
+    const w1 = {
+      ...assess(buyers("W1"), "W1"),
+      timeframe: "W1",
+      consumerAsOfSec: cutoff,
+      currentFresh: true,
+      confirmedEligible: true,
+    };
     const mtf = buildMultiTimeframePressureContext({
       providerSymbol: "XAUUSD",
-      assessments: [h1, m3, w1],
-      consumerAsOfSec: h1.consumerAsOfSec,
+      assessments: [{ ...h1, consumerAsOfSec: cutoff, currentFresh: true }, m3, w1],
+      consumerAsOfSec: cutoff,
       staleByTimeframe: { H1: false, M3: false, W1: false },
     });
     expect(mtf.frames.find((f) => f.timeframe === "M3")?.roleClass).toBe("UNASSIGNED");

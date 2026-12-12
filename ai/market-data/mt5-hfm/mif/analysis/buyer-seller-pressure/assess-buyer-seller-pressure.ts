@@ -115,7 +115,11 @@ export function tipRevisionKey(c: MifCanonicalCandle): string | null {
 
 export function pressureCurrentContext(candles: readonly MifCanonicalCandle[], seriesFreshness: string | null,
   feedStatus: string | null): PressureCurrentContext {
-  const intended = candles.at(-1);
+  // Intended current revision is the latest CLOSED tip (confirmed path), not a FORMING sibling.
+  const intended =
+    [...candles].reverse().find((c) => c.candleState === "CLOSED")
+    ?? candles.at(-1)
+    ?? null;
   return { feedStatus, seriesFreshness, intendedRevision: intended ? tipRevisionKey(intended) : null };
 }
 

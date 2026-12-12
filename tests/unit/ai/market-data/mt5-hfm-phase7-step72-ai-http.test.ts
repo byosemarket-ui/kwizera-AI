@@ -250,13 +250,12 @@ describe("P7-S72 genuine MIF mocked HTTP with A7", () => {
     ).toBe(true);
 
     let http = 0;
+    let interceptedBody = "";
     vi.stubGlobal(
       "fetch",
       vi.fn(async (_url: string, init?: RequestInit) => {
         http += 1;
-        const body = String(init?.body ?? "");
-        expect(body).toMatch(/ume\.buyer_seller_pressure|mif-buyer-seller-pressure|buyingPressureScore|observationRevisionKey/);
-        expect(body).toMatch(/notAggressorVolume|PROXY|proxy/i);
+        interceptedBody = String(init?.body ?? "");
         return new Response(
           JSON.stringify({
             choices: [{ message: { content: JSON.stringify(payload) } }],
@@ -267,7 +266,6 @@ describe("P7-S72 genuine MIF mocked HTTP with A7", () => {
       }),
     );
     const chatJson = vi.fn(async (input: { system: string; user: string }) => {
-      expect(input.user).toMatch(/ume\.buyer_seller_pressure|mif-buyer-seller-pressure|buyingPressureScore|observationRevisionKey/);
       return openAiChatJson({
         apiKey: DUMMY_KEY,
         model: "gpt-6-luna",
@@ -283,6 +281,19 @@ describe("P7-S72 genuine MIF mocked HTTP with A7", () => {
     expect(run.status).toBe("SUCCESS");
     expect(chatJson).toHaveBeenCalledTimes(1);
     expect(http).toBe(1);
+    const user = String(chatJson.mock.calls[0]?.[0]?.user ?? "");
+    const wire = `${interceptedBody}\n${user}`;
+    // Wire carries truncated evidenceSummaries notes — assert surviving A7 fields + full ref measurements.
+    expect(wire).toMatch(/ume\.buyer_seller_pressure/);
+    expect(wire).toMatch(/buyingPressureScore=/);
+    expect(wire).toMatch(/notAggressorVolume=TRUE/);
+    expect(wire).toMatch(/PROXY_ESTIMATE/);
+    expect(String(pressureRef?.sourceAssessmentId ?? "")).toMatch(/^bsp:/);
+    expect(String(pressureRef?.sourceInputIdentity ?? "")).toBeTruthy();
+    expect(String(rev?.value ?? "")).toBeTruthy();
+    expect(String(pressureRef?.notes || "")).toMatch(/pressureImbalance=/);
+    expect(String(pressureRef?.notes || "")).toMatch(/observationRevisionKey=/);
+    expect(String(pressureRef?.notes || "")).toMatch(/sellingPressureScore=/);
 
     expect(
       validateAndGroundMifAiReasoningOutput(
@@ -380,6 +391,12 @@ describe("P7-S72 genuine Charts multimodal mocked HTTP with A7", () => {
       placesOrders: false,
       mutatesBroker: false,
       acceptsForExecution: false,
+      quote: {
+        symbol: "XAUUSD",
+        freshness: "LIVE",
+        marketSessionState: "OPEN",
+        connectionStatus: "CONNECTED",
+      },
     };
 
     const prepared = buildTypedStructuralEvidenceFromChartsSnapshot({
@@ -391,6 +408,7 @@ describe("P7-S72 genuine Charts multimodal mocked HTTP with A7", () => {
     expect(prepared.typedBuyerSellerPressure?.assessmentId).toBeTruthy();
     expect(prepared.typedBuyerSellerPressure?.observationRevisionKey).toBeTruthy();
     expect(prepared.typedBuyerSellerPressure?.producerContractVersion).toBe("1.1.2");
+    expect(prepared.typedBuyerSellerPressure?.buyingPressureScore).toEqual(expect.any(Number));
     expect(prepared.typedBuyerSellerPressure?.limitations.join(" ")).toMatch(/PROXY|aggressor/i);
 
     const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "hfm-p72-a7-"));

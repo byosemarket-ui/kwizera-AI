@@ -820,8 +820,8 @@ export function adaptBuyerSellerPressureToEvidence(
     && assessment.tipAvailableAtUtcSec > 0
       ? assessment.tipAvailableAtUtcSec
       : null;
-  // Prefer actual revision availability; fall back to assessment generation time only
-  // (never candle open occurrence time).
+  // Schema requires observedAt. Prefer revision availability; otherwise publish assessment
+  // generation time with an explicit UNKNOWN availability measurement (never open-time).
   const observedAtIso = availSec != null
     ? new Date(availSec * 1000).toISOString()
     : assessment.assessmentTimestamp;
@@ -881,7 +881,27 @@ export function adaptBuyerSellerPressureToEvidence(
         note: null,
       },
       {
-        id: "revisionAvailableAtUtcSec", name: "revisionAvailableAtUtcSec", value: availSec, unit: "unix_seconds", note: availSec == null ? "UNKNOWN; observedAt is assessment generation time" : null,
+        id: "revisionAvailableAtUtcSec",
+        name: "revisionAvailableAtUtcSec",
+        value: availSec,
+        unit: "unix_seconds",
+        note: availSec == null
+          ? "UNKNOWN_REVISION_AVAILABILITY; observedAt falls back to assessmentGeneratedAt (not open-time)"
+          : null,
+      },
+      {
+        id: "assessmentGeneratedAt",
+        name: "assessmentGeneratedAt",
+        value: assessment.assessmentTimestamp,
+        unit: "iso8601",
+        note: "assessment generation time; distinct from revision availability",
+      },
+      {
+        id: "observedAtSemantics",
+        name: "observedAtSemantics",
+        value: availSec != null ? "REVISION_AVAILABILITY" : "ASSESSMENT_GENERATED_AT_FALLBACK",
+        unit: null,
+        note: "observedAt must never be fabricated from candle open time",
       },
       {
         id: "buyingPressureScore",

@@ -270,7 +270,13 @@ export function buildTypedStructuralEvidenceFromChartsSnapshot(input: {
   let typedBuyerSellerPressure: MifTypedBuyerSellerPressureEvidence | null = null;
   try {
     const bsp = assessMifBuyerSellerPressure({
-      currentContext: pressureCurrentContext(candles, input.snapshot.timeframes[preferred]?.freshness ?? null, input.snapshot.quote.marketSessionState === "MARKET_CLOSED" ? "MARKET_CLOSED" : input.snapshot.quote.freshness),
+      currentContext: pressureCurrentContext(
+        candles,
+        input.snapshot.timeframes?.[preferred]?.freshness ?? null,
+        input.snapshot.quote?.marketSessionState === "MARKET_CLOSED"
+          ? "MARKET_CLOSED"
+          : (input.snapshot.quote?.freshness ?? input.snapshot.timeframes?.[preferred]?.freshness ?? null),
+      ),
       candles: [...candles],
       providerSymbol: String(input.snapshot.symbol || "").toUpperCase(),
       timeframe: preferred,
