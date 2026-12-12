@@ -1106,16 +1106,50 @@ export function adaptDeepTechnicalIntelligenceToEvidence(
   });
 }
 
-/** Phase 06 — adapt candlestick wrapper into UMEP. */
+/** Phase 8 — adapt candlestick wrapper into UMEP (occurrence/availability from observations). */
 export function adaptCandlestickPatternsToEvidence(
   assessment: MifCandlestickPatternsAssessment,
   opts?: { analysisId?: string | null; runId?: string | null; snapshotId?: string | null },
 ): MifUnifiedMarketEvidence {
-  const first = assessment.detections[0];
+  const detections = assessment.detections ?? [];
+  const primary =
+    detections.find((d) => d.publicationRole === "CURRENT_CONFIRMED_CLOSED")
+    ?? detections.find((d) => d.publicationRole === "CURRENT_PROVISIONAL")
+    ?? detections.find((d) => d.publicationRole === "HISTORICAL")
+    ?? detections[0]
+    ?? null;
+  const legacyDirection = (primary as { direction?: string } | null)?.direction;
+  const geometryDirection = primary?.geometryDirection ?? legacyDirection;
   const direction: MifEvidenceDirection =
-    first?.direction === "BULLISH" || first?.direction === "BEARISH"
-      ? first.direction
+    geometryDirection === "BULLISH" || geometryDirection === "BEARISH"
+      ? geometryDirection
       : "NEUTRAL";
+
+  const endSec = primary?.candleTimes?.[primary.candleTimes.length - 1] ?? null;
+  const eventTime = endSec != null && Number.isFinite(endSec)
+    ? new Date(endSec * 1000).toISOString()
+    : null;
+  const availSec =
+    assessment.tipAvailableAtUtcSec != null
+    && Number.isFinite(assessment.tipAvailableAtUtcSec)
+    && assessment.tipAvailableAtUtcSec > 0
+      ? assessment.tipAvailableAtUtcSec
+      : null;
+  const observedAt = availSec != null
+    ? new Date(availSec * 1000).toISOString()
+    : assessment.assessmentTimestamp && assessment.assessmentTimestamp !== "STRICT_CUTOFF_REQUIRED"
+      ? assessment.assessmentTimestamp
+      : assessment.assessmentGeneratedAt;
+
+  let candleStatus: "CLOSED" | "FORMING" | "UNKNOWN" = "UNKNOWN";
+  if (assessment.tipPublicationRole === "CURRENT_PROVISIONAL") candleStatus = "FORMING";
+  else if (
+    assessment.tipPublicationRole === "CURRENT_CONFIRMED_CLOSED"
+    || assessment.tipPublicationRole === "HISTORICAL"
+  ) {
+    candleStatus = "CLOSED";
+  }
+
   return buildUnifiedEvidence({
     sourceEngine: assessment.engineId,
     engineVersion: assessment.engineVersion,
@@ -1124,25 +1158,57 @@ export function adaptCandlestickPatternsToEvidence(
     timeframe: assessment.timeframe,
     instrument: assessment.instrument,
     direction,
-    eventTime: assessment.assessmentTimestamp,
-    observedAt: assessment.assessmentTimestamp,
-    candleStatus: "CLOSED",
-    limitations: assessment.limitations,
+    eventTime,
+    observedAt,
+    candleStatus,
+    limitations: [
+      ...(assessment.limitations ?? []),
+      "GEOMETRY_ONLY",
+      `tipPublicationRole=${assessment.tipPublicationRole ?? "UNKNOWN"}`,
+    ],
     measurements: [
       { id: "status", name: "status", value: assessment.status, unit: null, note: null },
       {
-        id: "detectionCount",
-        name: "detectionCount",
-        value: assessment.detections.length,
-        unit: "count",
+        id: "tipPublicationRole",
+        name: "tipPublicationRole",
+        value: assessment.tipPublicationRole ?? null,
+        unit: null,
         note: null,
       },
       {
-        id: "patternIds",
-        name: "patternIds",
-        value: assessment.patternIds.join(","),
+        id: "currentPatternIds",
+        name: "currentPatternIds",
+        value: (assessment.currentPatternIds ?? assessment.patternIds ?? []).join(","),
         unit: null,
-        note: "detected_not_trade_signal",
+        note: "current_tip_only",
+      },
+      {
+        id: "historicalPatternIds",
+        name: "historicalPatternIds",
+        value: (assessment.historicalPatternIds ?? []).join(","),
+        unit: null,
+        note: "not_current",
+      },
+      {
+        id: "sourceObservationRevisionKey",
+        name: "sourceObservationRevisionKey",
+        value: assessment.sourceObservationRevisionKey ?? null,
+        unit: null,
+        note: null,
+      },
+      {
+        id: "overlappingPatternIds",
+        name: "overlappingPatternIds",
+        value: (assessment.overlappingPatternIds ?? []).join(","),
+        unit: null,
+        note: "not_independent_confirmations",
+      },
+      {
+        id: "geometryInterpretation",
+        name: "geometryInterpretation",
+        value: "GEOMETRY_ONLY",
+        unit: null,
+        note: "not_reversal_confirmation",
       },
     ],
     score: {
@@ -1153,7 +1219,7 @@ export function adaptCandlestickPatternsToEvidence(
       isCalibratedPrediction: false,
       calibrationStatus: null,
       reliabilityStatus: null,
-      definition: "Candlestick pattern detection — not a trade signal or probability",
+      definition: "Candlestick geometry — not a trade signal or probability",
     },
     analysisId: opts?.analysisId ?? null,
     runId: opts?.runId ?? null,
@@ -1167,7 +1233,9 @@ export function adaptCandlestickPatternsToEvidence(
       kind: "candlestick-patterns",
       assessmentId: assessment.assessmentId,
       inputIdentity: assessment.inputIdentity,
-      patternIds: assessment.patternIds,
+      consumedSeriesContentIdentity: assessment.consumedSeriesContentIdentity,
+      currentPatternIds: assessment.currentPatternIds,
+      tipRev: assessment.sourceObservationRevisionKey,
     },
   });
 }

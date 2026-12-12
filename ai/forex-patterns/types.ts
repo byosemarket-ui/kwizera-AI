@@ -6,9 +6,12 @@
 export const PATTERN_SCHEMA_VERSION = "forex-candlestick-patterns-v1" as const;
 export const PATTERN_FAMILY = "CANDLESTICK" as const;
 
-export type PatternProviderId = "BINANCE" | "FXCM" | "FOREXCONNECT";
+/** Provider labels on detections — geometry is provider-agnostic; HFM_MT5 added for truthful HFM envelope. */
+export type PatternProviderId = "BINANCE" | "FXCM" | "FOREXCONNECT" | "HFM_MT5";
 export type PatternDirection = "BULLISH" | "BEARISH" | "NEUTRAL";
 export type PatternStatus = "CANDIDATE" | "CONFIRMED" | "INVALID";
+/** Geometry direction is shape-only — not market reversal confirmation. */
+export type PatternInterpretationKind = "GEOMETRY_ONLY";
 
 /** Raw OHLC candle accepted by the detector (provider-agnostic). */
 export interface PatternCandle {

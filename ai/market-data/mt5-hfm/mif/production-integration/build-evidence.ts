@@ -15,6 +15,8 @@ import type { MifPriceDisplacementAssessment } from "../analysis/price-displacem
 import type { MifBuyerSellerPressureAssessment } from "../analysis/buyer-seller-pressure/types.js";
 import type { MifDeepTechnicalIntelligenceAssessment } from "../analysis/deep-technical-intelligence/types.js";
 import type { MifCandlestickPatternsAssessment } from "../analysis/candlestick-patterns/assess-candlestick-patterns.js";
+import { adaptCandlestickPatternsToEvidence } from "../market-evidence/adapters/from-structure.js";
+import type { MifUnifiedMarketEvidence } from "../market-evidence/types.js";
 import type { MifMtfRelationshipsAssessment } from "../analysis/mtf-relationships/types.js";
 import type { MifChartPatternAssessment } from "../analysis/patterns/types.js";
 import type { MifMarketRegimeAssessment } from "../analysis/regime/types.js";
@@ -534,7 +536,23 @@ export interface BuildProductionEvidenceInput {
   buyerSellerPressure?: MifBuyerSellerPressureAssessment | null;
   deepTechnicalIntelligence?: MifDeepTechnicalIntelligenceAssessment | null;
   candlestickPatterns?: MifCandlestickPatternsAssessment | null;
+  /** Pre-projected UMEP candlestick item (optional; otherwise built from assessment). */
+  umeCandlestickPatternsEvidence?: MifUnifiedMarketEvidence | null;
   primaryCandles: readonly MifCanonicalCandle[];
+}
+
+/** Phase 8 — project candlestick assessment into UMEP (production path). */
+export function projectUmeCandlestickPatternsEvidence(
+  assessment: MifCandlestickPatternsAssessment | null | undefined,
+): MifUnifiedMarketEvidence | null {
+  if (!assessment) return null;
+  // Incomplete transitional stubs (legacy fixtures) must not throw — skip UMEP projection.
+  if (!assessment.providerSymbol || !assessment.timeframe) return null;
+  try {
+    return adaptCandlestickPatternsToEvidence(assessment);
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -1817,7 +1835,7 @@ export function buildProductionEvidenceRefs(
         }
         case "CANDLESTICK_PATTERN": {
           const csp = input.candlestickPatterns;
-          if (csp && (csp.detections?.length ?? 0) > 0) {
+          if (csp && (csp.currentPatternIds?.length ?? 0) > 0) {
             presence = "PRESENT";
             qualityStatus = mapAssessmentStatus(csp.status);
             sourceEngine = csp.engineId;
@@ -1826,15 +1844,32 @@ export function buildProductionEvidenceRefs(
             sourceAssessmentId = csp.assessmentId;
             sourceInputIdentity = csp.inputIdentity;
             notes = [
-              `count=${csp.detections.length}`,
-              `patternIds=${csp.patternIds.join(",")}`,
+              `currentPatternIds=${csp.currentPatternIds.join(",")}`,
+              `historicalPatternIds=${(csp.historicalPatternIds ?? []).join(",")}`,
+              `tipRole=${csp.tipPublicationRole}`,
+              `geometryOnly=TRUE`,
+              `notTradeSignal=TRUE`,
+            ].join("; ");
+          } else if (csp && (csp.historicalPatternIds?.length ?? 0) > 0) {
+            presence = "PRESENT";
+            qualityStatus = mapAssessmentStatus(csp.status);
+            sourceEngine = csp.engineId;
+            sourceContractId = csp.contractId;
+            sourceContractVersion = csp.contractVersion;
+            sourceAssessmentId = csp.assessmentId;
+            sourceInputIdentity = csp.inputIdentity;
+            notes = [
+              `historicalOnly=TRUE`,
+              `historicalPatternIds=${csp.historicalPatternIds.join(",")}`,
+              `currentPatternIds=`,
+              `geometryOnly=TRUE`,
               `notTradeSignal=TRUE`,
             ].join("; ");
           } else if (csp) {
-            presence = "ABSENT";
+            presence = csp.status === "NO_MATCH" ? "ABSENT" : "ABSENT";
             qualityStatus = mapAssessmentStatus(csp.status);
             sourceAssessmentId = csp.assessmentId;
-            notes = `CANDLESTICK_PATTERN status=${csp.status}; detections=0`;
+            notes = `CANDLESTICK_PATTERN status=${csp.status}; tipRole=${csp.tipPublicationRole}; no_current_match`;
           } else {
             presence = "ABSENT";
             qualityStatus = "MISSING";
@@ -2041,11 +2076,15 @@ export function buildProductionEvidenceRefs(
 
   const csp = input.candlestickPatterns;
   if (csp) {
-    const hasDetections = (csp.detections?.length ?? 0) > 0;
+    const hasCurrent = (csp.currentPatternIds?.length ?? 0) > 0;
+    const hasHistorical = (csp.historicalPatternIds?.length ?? 0) > 0;
+    const legacyIds = (csp.patternIds?.length ?? 0) > 0 || (csp.detections?.length ?? 0) > 0;
+    const umeCsp =
+      input.umeCandlestickPatternsEvidence ?? projectUmeCandlestickPatternsEvidence(csp);
     pushSupplemental({
       evidenceId: "ume.candlestick_patterns",
       family: "CANDLESTICK_PATTERN",
-      presence: hasDetections ? "PRESENT" : "ABSENT",
+      presence: hasCurrent || hasHistorical || legacyIds ? "PRESENT" : "ABSENT",
       qualityStatus: mapAssessmentStatus(csp.status),
       sourceEngine: csp.engineId,
       sourceContractId: csp.contractId,
@@ -2058,10 +2097,16 @@ export function buildProductionEvidenceRefs(
       assessmentTimestamp: ts,
       candleState: closedOrTip,
       notes: [
-        `count=${csp.detections?.length ?? 0}`,
-        `patternIds=${(csp.patternIds ?? []).join(",")}`,
+        `currentPatternIds=${(csp.currentPatternIds ?? csp.patternIds ?? []).join(",")}`,
+        `historicalPatternIds=${(csp.historicalPatternIds ?? []).join(",")}`,
+        `tipRole=${csp.tipPublicationRole ?? "LEGACY"}`,
+        `revisionKey=${csp.sourceObservationRevisionKey ?? "null"}`,
+        `geometryOnly=TRUE`,
         `notTradeSignal=TRUE`,
         `supplementalProjection=TRUE`,
+        umeCsp
+          ? `umeEvidenceId=${umeCsp.evidenceId}; sourceFingerprint=${umeCsp.provenance?.sourceFingerprint ?? "null"}`
+          : "umeEvidenceId=null",
       ].join("; "),
     });
   }

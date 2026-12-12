@@ -4401,7 +4401,14 @@ export async function handleMt5HfmMifApi(
           admissionMode: "strict",
         });
         const candlestick = assessMifCandlestickPatterns({
-          candles, providerSymbol: symbol, timeframe: tf, quality, assessmentTimestamp,
+          candles,
+          providerSymbol: symbol,
+          timeframe: tf,
+          quality,
+          assessmentTimestamp,
+          requireAsOfApplicability: true,
+          admissionMode: "strict",
+          includeForming: false,
         });
         const regime = assessMifMarketRegime({
           candles,

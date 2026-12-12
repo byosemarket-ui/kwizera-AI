@@ -328,6 +328,8 @@ export interface BuildHfmUnifiedAiAnalysisInputArgs {
   typedPriceDisplacementEvidence?: Record<string, unknown> | null;
   /** Phase 7 — typed Buyer/Seller Pressure evidence (numerical A7). */
   typedBuyerSellerPressureEvidence?: Record<string, unknown> | null;
+  /** Phase 8 — typed Candlestick Patterns evidence (numerical A8). */
+  typedCandlestickPatternsEvidence?: Record<string, unknown> | null;
   maxEvidence?: number;
   maxCandidates?: number;
 }
@@ -724,6 +726,7 @@ export function buildHfmUnifiedAiAnalysisInput(
       typedMomentumEvidence: args.typedMomentumEvidence ?? null,
       typedPriceDisplacementEvidence: args.typedPriceDisplacementEvidence ?? null,
       typedBuyerSellerPressureEvidence: args.typedBuyerSellerPressureEvidence ?? null,
+      typedCandlestickPatternsEvidence: args.typedCandlestickPatternsEvidence ?? null,
     },
     scenarioPackage: scenarioPkg
       ? {

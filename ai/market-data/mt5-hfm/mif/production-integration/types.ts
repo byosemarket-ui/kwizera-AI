@@ -286,6 +286,8 @@ export interface MifProductionIntegrationResult extends MifSafetyFlags {
     permittedCapabilities?: readonly string[];
   } | null;
   e4Quality?: unknown;
+  /** Phase 8 — UMEP projection of primary-TF candlestick patterns (geometry only). */
+  umeCandlestickPatternsEvidence?: import("../market-evidence/types.js").MifUnifiedMarketEvidence | null;
   /** Internal context retained for tests only when explicitly requested. */
   _debugContext?: MifOpportunityDetectionContext;
   /** Full ranking run retained for persistence/tests — not a win-probability payload. */
