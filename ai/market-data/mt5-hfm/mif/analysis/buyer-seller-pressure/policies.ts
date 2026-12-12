@@ -71,6 +71,7 @@ export function resolveBuyerSellerPressurePolicy(
     && overrides.policyVersion !== MIF_BUYER_SELLER_PRESSURE_POLICY_VERSION
     && overrides.policyVersion !== "1.0.0"
     && overrides.policyVersion !== "1.1.0"
+    && overrides.policyVersion !== "1.1.1"
   ) {
     // Allow reading legacy 1.0.0/1.1.0 callers; reject unknown future/garbage versions.
     throw new Error(

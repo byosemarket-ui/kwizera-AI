@@ -92,9 +92,9 @@ function tsAfter(series: MifCanonicalCandle[]): string {
 }
 
 describe("P7-S72 contract versions", () => {
-  it("publishes 1.1.1 engine/contract while preserving candle-proxy model id", () => {
-    expect(MIF_BUYER_SELLER_PRESSURE_CONTRACT_VERSION).toBe("1.1.1");
-    expect(MIF_BUYER_SELLER_PRESSURE_ENGINE_VERSION).toBe("1.1.1");
+  it("publishes 1.1.2 engine/contract while preserving candle-proxy model id", () => {
+    expect(MIF_BUYER_SELLER_PRESSURE_CONTRACT_VERSION).toBe("1.1.2");
+    expect(MIF_BUYER_SELLER_PRESSURE_ENGINE_VERSION).toBe("1.1.2");
     expect(MIF_BUYER_SELLER_PRESSURE_MODEL_VERSION).toBe("phase05-candle-proxy-v1");
   });
 });

@@ -135,7 +135,14 @@ describe("P7-S72 twelve-timeframe matrix", () => {
       expect(b.measurablePressure).toBe(true);
       expect(bal.measurablePressure).toBe(true);
       expect(b.persistenceStats?.windowSize).toBe(5);
-      expect(b.tipMetrics?.atr == null || Number.isFinite(b.tipMetrics.atr)).toBe(true);
+      const expectedAtr = (13 * 0.8 + 8.2) / 14;
+      expect(b.tipMetrics?.atr).toBeCloseTo(expectedAtr, 10);
+      expect(b.tipMetrics?.bodyAtr).toBeCloseTo(7.6 / expectedAtr, 10);
+      expect(s.tipMetrics?.atr).toBeCloseTo(expectedAtr, 10);
+      expect(bal.tipMetrics?.atr).toBe(2);
+      expect(bal.buyingPressureScore).toBe(50);
+      expect(bal.sellingPressureScore).toBe(50);
+      expect(bal.pressureImbalance).toBe(0);
       // D1/W1 may withhold continuity; still publish exact tip scores when admitted.
       if (tf !== "D1" && tf !== "W1") {
         expect(b.confirmedEligible).toBe(true);
@@ -147,11 +154,25 @@ describe("P7-S72 twelve-timeframe matrix", () => {
 describe("P7-S72 MTF role coverage", () => {
   it("marks M3/H2/H6/H12 unassigned and W1 macro; bias uses confirmed frames only", () => {
     const h1 = assess(buyers("H1"), "H1");
-    const m3 = { ...assess(buyers("M3"), "M3"), timeframe: "M3" };
-    const w1 = { ...assess(buyers("W1"), "W1"), timeframe: "W1" };
+    const cutoff = h1.consumerAsOfSec!;
+    const m3 = {
+      ...assess(buyers("M3"), "M3"),
+      timeframe: "M3",
+      consumerAsOfSec: cutoff,
+      currentFresh: true,
+      confirmedEligible: true,
+    };
+    const w1 = {
+      ...assess(buyers("W1"), "W1"),
+      timeframe: "W1",
+      consumerAsOfSec: cutoff,
+      currentFresh: true,
+      confirmedEligible: true,
+    };
     const mtf = buildMultiTimeframePressureContext({
       providerSymbol: "XAUUSD",
-      assessments: [h1, m3, w1],
+      assessments: [{ ...h1, consumerAsOfSec: cutoff, currentFresh: true }, m3, w1],
+      consumerAsOfSec: cutoff,
       staleByTimeframe: { H1: false, M3: false, W1: false },
     });
     expect(mtf.frames.find((f) => f.timeframe === "M3")?.roleClass).toBe("UNASSIGNED");
@@ -186,12 +207,11 @@ describe("P7-S72 sliding replay without look-ahead", () => {
       requireAsOfApplicability: true,
       admissionMode: "strict",
     });
-    // Full series quality identity differs; either fail-closed or admitted tip must not be future tip.
-    if (aFullSameCutoff.confirmedEligible) {
-      expect(aFullSameCutoff.tipMetrics!.openTimeSec).toBeLessThanOrEqual(mid.openTimeSec);
-    } else {
-      expect(aFullSameCutoff.confirmedEligible).toBe(false);
-    }
+    expect(aPrefix.confirmedEligible).toBe(true);
+    expect(aFullSameCutoff.confirmedEligible).toBe(true);
+    expect(aFullSameCutoff.buyingPressureScore).toBe(aPrefix.buyingPressureScore);
+    expect(aFullSameCutoff.sourceObservationRevisionKey).toBe(aPrefix.sourceObservationRevisionKey);
+    expect(aFullSameCutoff.consumedSeriesContentIdentity).toBe(aPrefix.consumedSeriesContentIdentity);
     expect(aPrefix.tipMetrics?.openTimeSec).toBe(mid.openTimeSec);
   });
 });

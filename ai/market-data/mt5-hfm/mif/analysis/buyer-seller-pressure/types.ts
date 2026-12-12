@@ -216,6 +216,8 @@ export interface MifBuyerSellerPressureAssessment extends MifSafetyFlags {
   /** Exact repository revision for FORMING descriptive metrics when present. */
   formingObservationRevisionKey: string | null;
   /** Actual revision availability (unix sec); never fabricated from open time. */
+  currentFresh?: boolean | null;
+  observationOpenUtcSec?: number | null;
   tipAvailableAtUtcSec: number | null;
   /** True only for VALID_MEASURABLE geometry — zero-range/invalid are not measurable. */
   measurablePressure: boolean;

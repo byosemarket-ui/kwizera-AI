@@ -1,3 +1,4 @@
+import { pressureCurrentContext } from "../../mif/analysis/buyer-seller-pressure/assess-buyer-seller-pressure.js";
 /**
  * Production Charts path: snapshot series → Market Structure → A2 zones → A3 liquidity → typed evidence.
  * Used by the AI reasoning engine — not fabricated in tests.
@@ -269,6 +270,13 @@ export function buildTypedStructuralEvidenceFromChartsSnapshot(input: {
   let typedBuyerSellerPressure: MifTypedBuyerSellerPressureEvidence | null = null;
   try {
     const bsp = assessMifBuyerSellerPressure({
+      currentContext: pressureCurrentContext(
+        candles,
+        input.snapshot.timeframes?.[preferred]?.freshness ?? null,
+        input.snapshot.quote?.marketSessionState === "MARKET_CLOSED"
+          ? "MARKET_CLOSED"
+          : (input.snapshot.quote?.freshness ?? input.snapshot.timeframes?.[preferred]?.freshness ?? null),
+      ),
       candles: [...candles],
       providerSymbol: String(input.snapshot.symbol || "").toUpperCase(),
       timeframe: preferred,

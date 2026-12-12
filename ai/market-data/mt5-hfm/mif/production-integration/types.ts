@@ -61,6 +61,7 @@ export type MifProductionFailureCode =
   | "UNKNOWN";
 
 export interface MifProductionTfSeriesInput {
+  pressureCurrentContext?: import("../analysis/buyer-seller-pressure/current-authority.js").PressureCurrentContext;
   timeframe: string;
   bars: readonly HfmHistoricalBar[];
   /** Optional pre-adapted candles; when omitted, bars are adapted. */

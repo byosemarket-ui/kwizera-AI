@@ -1,3 +1,4 @@
+import { currentPressureVote } from "../buyer-seller-pressure/current-authority.js";
 /**
  * Phase 06 — assessMifDeepTechnicalIntelligence (HFM_MT5).
  * Orchestrates existing engines. No look-ahead. No fabricated levels/patterns.
@@ -337,6 +338,8 @@ export function assessMifDeepTechnicalIntelligence(
     && primaryBundle.priceDisplacement.status !== "INSUFFICIENT_DATA"
     && primaryBundle.priceDisplacement.status !== "BLOCKED";
 
+  const pressure = primaryBundle.buyerSellerPressure;
+  const eligiblePressure = currentPressureVote(pressure, providerSymbol, primaryBundle.timeframe, Math.floor(Date.parse(assessmentTimestamp) / 1000)) ? pressure : null;
   const confluence = computeDeepTechnicalConfluence({
     policy,
     structureDirection: mappedTrend.direction === "MIXED"
@@ -370,42 +373,8 @@ export function assessMifDeepTechnicalIntelligence(
     ].filter((x): x is string => !!x),
     momentumDirection: momentumDir(primaryBundle.momentum?.direction),
     momentumIds: primaryBundle.momentum ? [primaryBundle.momentum.assessmentId] : [],
-    pressureDirection: (() => {
-      const bsp = primaryBundle.buyerSellerPressure;
-      const tf = String(primaryBundle.timeframe || "").toUpperCase();
-      // Phase 7.2 remediation — confirmed A7 votes must bind consumer symbol/TF/revision.
-      if (
-        !bsp
-        || bsp.confirmedEligible !== true
-        || bsp.measurablePressure !== true
-        || bsp.provisional === true
-        || bsp.status === "DEGRADED"
-        || bsp.status === "BLOCKED"
-        || bsp.status === "INSUFFICIENT_DATA"
-        || bsp.status === "PROVISIONAL"
-        || !bsp.sourceObservationRevisionKey
-        || String(bsp.providerSymbol || "").toUpperCase() !== providerSymbol
-        || String(bsp.timeframe || "").toUpperCase() !== tf
-      ) {
-        return "UNKNOWN";
-      }
-      return pressureDir(bsp.dominantSide);
-    })(),
-    pressureIds: (() => {
-      const bsp = primaryBundle.buyerSellerPressure;
-      const tf = String(primaryBundle.timeframe || "").toUpperCase();
-      if (
-        !bsp
-        || bsp.confirmedEligible !== true
-        || bsp.measurablePressure !== true
-        || !bsp.sourceObservationRevisionKey
-        || String(bsp.providerSymbol || "").toUpperCase() !== providerSymbol
-        || String(bsp.timeframe || "").toUpperCase() !== tf
-      ) {
-        return [];
-      }
-      return [bsp.assessmentId];
-    })(),
+    pressureDirection: eligiblePressure ? pressureDir(eligiblePressure.dominantSide) : "UNKNOWN",
+    pressureIds: eligiblePressure ? [eligiblePressure.assessmentId] : [],
     pressureSharesCandleBodyGroup: true,
     displacementCountedInCandleBody: displacementCounted,
   });
