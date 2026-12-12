@@ -64,6 +64,30 @@ function biasFromFrames(
   return "INSUFFICIENT_EVIDENCE";
 }
 
+/**
+ * Production MTF assembly: bind one consumer cutoff and derive staleByTimeframe from
+ * genuine producer `currentFresh` without overwriting assessment authority fields.
+ */
+export function assembleProductionMultiTimeframePressure(input: {
+  providerSymbol: string;
+  assessments: readonly MifBuyerSellerPressureAssessment[];
+  assessmentTimestamp: string;
+}): HfmMultiTimeframePressureContext {
+  const consumerAsOfSec = Math.floor(Date.parse(input.assessmentTimestamp) / 1000);
+  const staleByTimeframe = Object.fromEntries(
+    input.assessments
+      .filter((a) => a.currentFresh != null)
+      .map((a) => [a.timeframe, !a.currentFresh]),
+  );
+  return buildMultiTimeframePressureContext({
+    providerSymbol: input.providerSymbol,
+    assessments: input.assessments,
+    consumerAsOfSec: Number.isFinite(consumerAsOfSec) ? consumerAsOfSec : null,
+    staleByTimeframe,
+    assessedAt: input.assessmentTimestamp,
+  });
+}
+
 export function buildMultiTimeframePressureContext(input: {
   providerSymbol: string;
   assessments: readonly MifBuyerSellerPressureAssessment[];

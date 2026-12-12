@@ -269,13 +269,19 @@ export function buildTypedStructuralEvidenceFromChartsSnapshot(input: {
 
   let typedBuyerSellerPressure: MifTypedBuyerSellerPressureEvidence | null = null;
   try {
+    // Series freshness may describe historical TF coverage. Live current eligibility
+    // requires positive quote/session authority — never substitute series freshness for a
+    // missing quote/session feed status.
+    const seriesFreshness = input.snapshot.timeframes?.[preferred]?.freshness ?? null;
+    const quote = input.snapshot.quote;
+    const feedStatus = quote?.marketSessionState === "MARKET_CLOSED"
+      ? "MARKET_CLOSED"
+      : (quote?.freshness ?? null);
     const bsp = assessMifBuyerSellerPressure({
       currentContext: pressureCurrentContext(
         candles,
-        input.snapshot.timeframes?.[preferred]?.freshness ?? null,
-        input.snapshot.quote?.marketSessionState === "MARKET_CLOSED"
-          ? "MARKET_CLOSED"
-          : (input.snapshot.quote?.freshness ?? input.snapshot.timeframes?.[preferred]?.freshness ?? null),
+        seriesFreshness,
+        feedStatus,
       ),
       candles: [...candles],
       providerSymbol: String(input.snapshot.symbol || "").toUpperCase(),
