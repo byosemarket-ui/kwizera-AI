@@ -100,9 +100,9 @@ describe("engine evidence delivery remediation", () => {
       } as never,
       candlestickPatterns: {
         contractId: "kwizera.mif.candlestick-patterns.v1",
-        contractVersion: "1.2.0",
+        contractVersion: "1.2.1",
         engineId: "mif-candlestick-patterns",
-        engineVersion: "1.2.0",
+        engineVersion: "1.2.1",
         assessmentId: "csp-1",
         inputIdentity: "csp-in",
         providerSymbol: "XAUUSD",
@@ -170,9 +170,9 @@ describe("engine evidence delivery remediation", () => {
       deepTechnicalIntelligence: null,
       candlestickPatterns: {
         contractId: "kwizera.mif.candlestick-patterns.v1",
-        contractVersion: "1.2.0",
+        contractVersion: "1.2.1",
         engineId: "mif-candlestick-patterns",
-        engineVersion: "1.2.0",
+        engineVersion: "1.2.1",
         assessmentId: "csp-withheld",
         inputIdentity: "csp-in",
         providerSymbol: "XAUUSD",

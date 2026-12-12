@@ -7,6 +7,8 @@ import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
+  assessMifCandlestickPatterns,
+  assessMifDataIntegrity,
   baseCanonicalCandle,
   runMifHfmOpportunityPipelineFromSeries,
   type MifCanonicalCandle,
@@ -68,6 +70,16 @@ afterEach(() => {
 beforeEach(() => {
   resetOpenAiInferenceGateForTests();
 });
+
+function parseMifContextFromChatUser(user: string): MifAiReasoningContext {
+  const marker = "CONTEXT_JSON:";
+  const i = user.indexOf(marker);
+  expect(i).toBeGreaterThanOrEqual(0);
+  const rest = user.slice(i + marker.length).trim();
+  const schemaIdx = rest.indexOf("REQUIRED_OUTPUT_SCHEMA:");
+  const jsonText = (schemaIdx >= 0 ? rest.slice(0, schemaIdx) : rest).trim();
+  return JSON.parse(jsonText) as MifAiReasoningContext;
+}
 
 function seriesWithHammerTip(n = 40): MifCanonicalCandle[] {
   const out: MifCanonicalCandle[] = [];
@@ -146,14 +158,65 @@ describe("P8-S82 final bounded MIF mocked HTTP with A8", () => {
         { skipProbability: true, skipRanking: true },
       );
 
-    const pipelineProbe = runPipeline(null);
-    const tipRev =
-      pipelineProbe.primary?.candlestickPatterns?.lastConfirmedClosedRevisionKey ?? tipRevCandidate;
+    const probeQuality = {
+      kind: "step1-data-integrity" as const,
+      assessment: assessMifDataIntegrity({
+        candles,
+        providerSymbol: "XAUUSD",
+        timeframe: "H1",
+        assessmentTimestamp: asOf,
+      }),
+    };
+    const pipelineProbe = assessMifCandlestickPatterns({
+      candles,
+      providerSymbol: "XAUUSD",
+      timeframe: "H1",
+      quality: probeQuality,
+      assessmentTimestamp: asOf,
+      admissionMode: "strict",
+    });
+    const tipRev = pipelineProbe.lastConfirmedClosedRevisionKey ?? tipRevCandidate;
     const pipeline2 = runPipeline(tipRev);
+    const wireQuality = {
+      kind: "step1-data-integrity" as const,
+      assessment: assessMifDataIntegrity({
+        candles,
+        providerSymbol: "XAUUSD",
+        timeframe: "H1",
+        assessmentTimestamp: asOf,
+      }),
+    };
+    const cspAssess = assessMifCandlestickPatterns({
+      candles,
+      providerSymbol: "XAUUSD",
+      timeframe: "H1",
+      quality: wireQuality,
+      assessmentTimestamp: asOf,
+      admissionMode: "strict",
+      currentContext: {
+        feedStatus: "LIVE",
+        seriesFreshness: "LIVE",
+        intendedRevision: tipRev,
+      },
+    });
+    expect(cspAssess?.currentPatternIds).toContain("hammer");
+    expect(cspAssess?.currentFresh).toBe(true);
+    expect(cspAssess?.confirmedEligible).toBe(true);
+    expect(cspAssess?.tipPublicationRole).toBe("CURRENT_CONFIRMED_CLOSED");
+    const tipOpenSec = candles[candles.length - 1]!.openTimeSec;
+    const tipDetection = cspAssess?.detections?.find(
+      (d) =>
+        d.patternId === "hammer"
+        && d.candleTimes[d.candleTimes.length - 1] === tipOpenSec,
+    );
+    expect(tipDetection?.patternEventIdentity).toBeTruthy();
+    expect(tipDetection?.dependencyRevisionKeys.length).toBe(1);
+    expect(tipDetection?.geometry?.range).toEqual(expect.any(Number));
+    expect(tipDetection?.geometry?.body).toEqual(expect.any(Number));
 
     const cspRef = pipeline2.evidenceRefs?.find((e) => e.evidenceId === "ume.candlestick_patterns");
     expect(cspRef).toBeTruthy();
-    expect(cspRef?.sourceContractVersion).toBe("1.2.0");
+    expect(cspRef?.sourceContractVersion).toBe("1.2.1");
     expect(String(cspRef?.notes || "")).toMatch(/geometryOnly=TRUE/);
     expect(String(cspRef?.notes || "")).toMatch(/notTradeSignal=TRUE/);
 
@@ -274,23 +337,34 @@ describe("P8-S82 final bounded MIF mocked HTTP with A8", () => {
     expect(http).toBe(1);
     const user = String(chatJson.mock.calls[0]?.[0]?.user ?? "");
     const wire = `${interceptedBody}\n${user}`;
+    expect(JSON.parse(interceptedBody).messages).toBeTruthy();
     expect(wire).toMatch(/ume\.candlestick_patterns/);
     expect(wire).toMatch(/geometryOnly=TRUE|GEOMETRY_ONLY/);
     expect(String(cspRef?.sourceAssessmentId ?? "")).toMatch(/^csp:/);
     expect(String(cspRef?.sourceInputIdentity ?? "")).toBeTruthy();
+    expect(wire).toContain(tipDetection!.patternEventIdentity);
+    expect(wire).toContain(tipDetection!.dependencyRevisionKeys[0]!);
+    expect(wire).toMatch(/confirmedEligible[=:](true|TRUE)/);
+    expect(wire).toMatch(/currentFresh[=:](true|TRUE)/);
 
-    const patternIds = pipeline2.primary?.candlestickPatterns?.currentPatternIds ?? [];
-    const tipDetection =
-      pipeline2.primary?.candlestickPatterns?.detections?.find(
-        (d) => d.publicationRole === "CURRENT_CONFIRMED" || d.formationState === "CLOSED",
-      ) ?? pipeline2.primary?.candlestickPatterns?.detections?.[0];
-    if (tipDetection?.patternEventIdentity) {
-      expect(String(cspRef?.notes || "")).toMatch(/patternEventIdentity|eventIdentity|csp:/i);
-      expect(tipDetection.patternEventIdentity.length).toBeGreaterThan(8);
-    }
-    if (patternIds.length > 0) {
-      expect(wire).toMatch(new RegExp(patternIds[0]!.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
-    }
+    const wireCtx = parseMifContextFromChatUser(user);
+    const cspSummary = wireCtx.evidenceSummaries.find(
+      (e) => e.evidenceId === "ume.candlestick_patterns",
+    );
+    expect(cspSummary?.sourceAssessmentId).toMatch(/^csp:/);
+    expect(cspSummary?.producerHints?.geometryInterpretation).toBe("GEOMETRY_ONLY");
+    expect(cspSummary?.producerHints?.confirmedEligible).toBe(true);
+    expect(cspSummary?.producerHints?.currentEligible).toBe(true);
+    expect(cspSummary?.producerHints?.currentFresh).toBe(true);
+    expect(cspSummary?.producerHints?.tipPublicationRole).toBe("CURRENT_CONFIRMED_CLOSED");
+    expect(String(cspSummary?.producerHints?.patternEventIdentities ?? "")).toBe(
+      tipDetection!.patternEventIdentity,
+    );
+    expect(String(cspSummary?.producerHints?.primaryDependencyRevisionKeys ?? "")).toBe(
+      tipDetection!.dependencyRevisionKeys.join(","),
+    );
+    expect(cspSummary?.producerHints?.tipBody).toEqual(tipDetection!.geometry!.body);
+    expect(cspSummary?.producerHints?.tipRange).toEqual(tipDetection!.geometry!.range);
 
     expect(
       validateAndGroundMifAiReasoningOutput(
@@ -301,6 +375,29 @@ describe("P8-S82 final bounded MIF mocked HTTP with A8", () => {
 
     http = 0;
     chatJson.mockClear();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        http += 1;
+        return new Response(
+          JSON.stringify({
+            choices: [{ message: { content: JSON.stringify({ placesOrders: true }) } }],
+            usage: { prompt_tokens: 1, completion_tokens: 1 },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }),
+    );
+    const badModel = await runMifAiMarketReasoning({
+      result: eligibleResult as never,
+      chatJson: chatJson as never,
+    });
+    expect(chatJson).toHaveBeenCalledTimes(1);
+    expect(http).toBe(1);
+    expect(badModel.status).toBe("INVALID_MODEL_OUTPUT");
+
+    http = 0;
+    chatJson.mockClear();
     const denied = await runMifAiMarketReasoning({
       result: { ...eligibleResult, dataQualityStatus: "BLOCKED" } as never,
       chatJson: chatJson as never,
@@ -308,6 +405,15 @@ describe("P8-S82 final bounded MIF mocked HTTP with A8", () => {
     expect(chatJson).toHaveBeenCalledTimes(0);
     expect(http).toBe(0);
     expect(denied.status).toMatch(/BLOCKED/);
+
+    chatJson.mockClear();
+    const degraded = await runMifAiMarketReasoning({
+      result: { ...eligibleResult, dataQualityStatus: "DEGRADED" } as never,
+      chatJson: chatJson as never,
+    });
+    expect(chatJson).toHaveBeenCalledTimes(0);
+    expect(http).toBe(0);
+    expect(degraded.status).toMatch(/BLOCKED/);
   });
 });
 
@@ -402,7 +508,7 @@ describe("P8-S82 final bounded Charts multimodal mocked HTTP with A8", () => {
       pointInTimeMode: "live",
     });
     expect(prepared.typedCandlestickPatterns).toBeTruthy();
-    expect(prepared.typedCandlestickPatterns?.producerContractVersion).toBe("1.2.0");
+    expect(prepared.typedCandlestickPatterns?.producerContractVersion).toBe("1.2.1");
     expect(prepared.typedCandlestickPatterns?.geometryInterpretation).toBe("GEOMETRY_ONLY");
     expect(prepared.typedCandlestickPatterns?.assessmentId).toBeTruthy();
 
@@ -492,7 +598,7 @@ describe("P8-S82 final bounded Charts multimodal mocked HTTP with A8", () => {
         const assessmentId = prepared.typedCandlestickPatterns!.assessmentId;
         expect(interceptedBody).toContain(assessmentId);
         expect(interceptedBody).toMatch(
-          /typed-candlestick|candlestick.patterns|GEOMETRY_ONLY|patternEvent|1\.2\.0/i,
+          /typedCandlestickPatternsEvidence|typed-candlestick|candlestick.patterns|GEOMETRY_ONLY|patternEventIdentity|1\.2\.1/i,
         );
         const dynamic = buildMockValidReasoningPayload({
           symbol: "XAUUSD",
@@ -522,6 +628,15 @@ describe("P8-S82 final bounded Charts multimodal mocked HTTP with A8", () => {
     expect(["COMPLETED", "COMPLETED_WITH_GAPS"]).toContain(record.status);
     expect(engineHttp).toBe(1);
     expect(interceptedBody).toMatch(/image_url/);
+    expect(interceptedBody).toContain(prepared.typedCandlestickPatterns!.assessmentId!);
+    const typedTip =
+      prepared.typedCandlestickPatterns!.patternEvents.find(
+        (e) => e.patternId === "hammer" || e.publicationRole === "CURRENT_CONFIRMED_CLOSED",
+      ) ?? prepared.typedCandlestickPatterns!.patternEvents.at(-1);
+    expect(typedTip?.patternEventIdentity).toBeTruthy();
+    expect(interceptedBody).toContain(typedTip!.patternEventIdentity);
+    expect(interceptedBody).toMatch(/GEOMETRY_ONLY/);
+    expect(interceptedBody).toMatch(/1\.2\.1/);
 
     expect(
       validateHfmReasoningModelResponse({

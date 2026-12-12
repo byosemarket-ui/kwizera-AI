@@ -25,6 +25,8 @@ import {
   runMifHfmOpportunityPipelineFromSeries,
   type MifCanonicalCandle,
 } from "../../../../ai/market-data/mt5-hfm/mif/index.js";
+import { MIF_PROVIDER_ID } from "../../../../ai/market-data/mt5-hfm/mif/canonical/types.js";
+import { admitFormingTipCandidate } from "../../../../ai/market-data/mt5-hfm/mif/analysis/numerical-admission.js";
 
 const T0 = 1_700_000_000;
 const STEP = 3600;
@@ -135,6 +137,48 @@ function withQuality(series: MifCanonicalCandle[], tf = "H1") {
   return { kind: "step1-data-integrity" as const, assessment };
 }
 
+function hammerFormingAfter(series: MifCanonicalCandle[], overrides: Partial<MifCanonicalCandle> = {}) {
+  const tip = series[series.length - 1]!;
+  const step = tip.closeTimeSec - tip.openTimeSec;
+  const openTimeSec = tip.openTimeSec + step;
+  const base = tip.close;
+  return baseCanonicalCandle({
+    providerSymbol: "XAUUSD",
+    providerId: MIF_PROVIDER_ID,
+    timeframe: tip.timeframe,
+    openTimeSec,
+    closeTimeSec: openTimeSec + step,
+    open: base,
+    high: base + 0.6,
+    low: base - 2,
+    close: base + 0.5,
+    tickVolume: 100,
+    realVolume: null,
+    collapsedVolume: null,
+    volumeType: "tick",
+    spread: 2,
+    candleState: "FORMING",
+    priceBasis: "bid",
+    timebase: "BROKER_SERVER",
+    timezoneOffsetSec: 0,
+    brokerTimestampSec: openTimeSec,
+    receivedAt: null,
+    availableAt: new Date((tip.availableAtUtcSec! + 10) * 1000).toISOString(),
+    availableAtUtcSec: tip.availableAtUtcSec! + 10,
+    availabilityStatus: "KNOWN",
+    sourceDialect: "hfm.historical-bar",
+    sourceProvenance: "fixture",
+    sourceMode: "HISTORICAL",
+    sourceDataQuality: "ok",
+    validation: { status: "ok", errors: [], warnings: [] },
+    instrument: null,
+    openTimeUtc: openTimeSec,
+    brokerUtcOffsetSec: 0,
+    timestampNormalizationStatus: "NORMALIZED",
+    ...overrides,
+  });
+}
+
 function toPatternCandle(c: MifCanonicalCandle): PatternCandle {
   return {
     time: c.openTimeSec,
@@ -148,10 +192,10 @@ function toPatternCandle(c: MifCanonicalCandle): PatternCandle {
 }
 
 describe("Phase 8 Step 8.2 — candlestick patterns A8", () => {
-  it("exposes RULE_VERSION candlestick-patterns-v1.2 and contract 1.2.0", () => {
+  it("exposes RULE_VERSION candlestick-patterns-v1.2 and contract 1.2.1", () => {
     expect(RULE_VERSION).toBe("candlestick-patterns-v1.2");
-    expect(MIF_CANDLESTICK_PATTERNS_CONTRACT_VERSION).toBe("1.2.0");
-    expect(MIF_TYPED_CANDLESTICK_PATTERNS_EVIDENCE_CONTRACT_VERSION).toBe("1.2.0");
+    expect(MIF_CANDLESTICK_PATTERNS_CONTRACT_VERSION).toBe("1.2.1");
+    expect(MIF_TYPED_CANDLESTICK_PATTERNS_EVIDENCE_CONTRACT_VERSION).toBe("1.2.1");
   });
 
   it("geometry oracle: hammer matches; zero-body hammer and shooting star rejected (v1.2)", () => {
@@ -351,7 +395,7 @@ describe("Phase 8 Step 8.2 — candlestick patterns A8", () => {
       assessmentTimestamp: ASSESSMENT_TS,
     });
     expect(built.typedCandlestickPatterns).toBeTruthy();
-    expect(built.typedCandlestickPatterns?.producerContractVersion).toBe("1.2.0");
+    expect(built.typedCandlestickPatterns?.producerContractVersion).toBe("1.2.1");
     expect(built.typedCandlestickPatterns?.ruleVersion).toBe(RULE_VERSION);
   });
 
@@ -528,6 +572,49 @@ describe("Phase 8 Step 8.2 — candlestick patterns A8", () => {
     expect(a.confirmedEligible).toBe(false);
     expect(a.tipPublicationRole).toBe("WITHHELD");
     expect(a.withholdingReasons).toContain("CURRENT_FRESHNESS_OR_REVISION_WITHHELD");
+  });
+
+  it("without currentContext leaves currentFresh null (no invented LIVE confirmation)", () => {
+    const series = flatSeries(20);
+    const tip = series.length - 1;
+    const base = 2000 + tip * 0.1;
+    series[tip] = candle(tip, base + 0.6, base - 2, base + 0.5, "CLOSED", base);
+    const a = assessMifCandlestickPatterns({
+      candles: series,
+      providerSymbol: "XAUUSD",
+      timeframe: "H1",
+      quality: withQuality(series),
+      assessmentTimestamp: ASSESSMENT_TS,
+      admissionMode: "strict",
+    });
+    expect(a.currentFresh).toBeNull();
+    expect(a.currentPatternIds).toContain("hammer");
+    expect(a.confirmedEligible).toBe(true);
+  });
+
+  it("LIVE currentContext with wrong revision withholds current freshness", () => {
+    const series = flatSeries(22);
+    const tip = series.length - 1;
+    const base = 2000 + tip * 0.1;
+    series[tip] = candle(tip, base + 0.6, base - 2, base + 0.5, "CLOSED", base);
+    const tipAvail = series[tip]!.availableAtUtcSec!;
+    const cutoff = new Date((tipAvail + 60) * 1000).toISOString();
+    const a = assessMifCandlestickPatterns({
+      candles: series,
+      providerSymbol: "XAUUSD",
+      timeframe: "H1",
+      quality: withQuality(series),
+      assessmentTimestamp: cutoff,
+      admissionMode: "strict",
+      currentContext: {
+        feedStatus: "LIVE",
+        seriesFreshness: "LIVE",
+        intendedRevision: "HFM_MT5|XAUUSD|H1|0|CLOSED",
+      },
+    });
+    expect(a.currentFresh).toBe(false);
+    expect(a.confirmedEligible).toBe(false);
+    expect(a.tipPublicationRole).toBe("WITHHELD");
   });
 
   it("LIVE currentContext with matching revision confirms tip hammer", () => {
@@ -715,8 +802,185 @@ describe("Phase 8 Step 8.2 — candlestick patterns A8", () => {
       "utf8",
     );
     expect(dtiSrc).toMatch(/confirmedEligible === true/);
-    expect(dtiSrc).toMatch(/currentFresh !== false/);
+    expect(dtiSrc).toMatch(/currentFresh === true/);
     expect(dtiSrc).toMatch(/currentContext: input\.pressureCurrentContext/);
+  });
+
+  describe("P8-CLOSE-01 forming admission", () => {
+    it("genuine FORMING + includeForming → CURRENT_PROVISIONAL", () => {
+      const closed = flatSeries(20);
+      const tip = closed.length - 1;
+      const base = 2000 + tip * 0.1;
+      closed[tip] = candle(tip, base + 0.5, base - 0.45, base + 0.4, "CLOSED", base);
+      const forming = hammerFormingAfter(closed);
+      const series = [...closed, forming];
+      const cutoff = new Date((forming.availableAtUtcSec! + 5) * 1000).toISOString();
+      const a = assessMifCandlestickPatterns({
+        candles: series,
+        providerSymbol: "XAUUSD",
+        timeframe: "H1",
+        quality: withQuality(series),
+        assessmentTimestamp: cutoff,
+        admissionMode: "strict",
+        includeForming: true,
+      });
+      expect(a.tipPublicationRole).toBe("CURRENT_PROVISIONAL");
+      expect(a.provisional).toBe(true);
+      expect(a.currentPatternIds).toContain("hammer");
+    });
+
+    it("future FORMING at replay cutoff is excluded — closed tip unchanged", () => {
+      const closed = flatSeries(22);
+      const tip = closed.length - 1;
+      const base = 2000 + tip * 0.1;
+      closed[tip] = candle(tip, base + 0.6, base - 2, base + 0.5, "CLOSED", base);
+      const tipAvail = closed[tip]!.availableAtUtcSec!;
+      const cutoff = new Date((tipAvail + 30) * 1000).toISOString();
+      const baseline = assessMifCandlestickPatterns({
+        candles: closed,
+        providerSymbol: "XAUUSD",
+        timeframe: "H1",
+        quality: withQuality(closed),
+        assessmentTimestamp: cutoff,
+        admissionMode: "strict",
+      });
+      const forming = hammerFormingAfter(closed, {
+        openTimeSec: closed[tip]!.openTimeSec + STEP * 4,
+        openTimeUtc: closed[tip]!.openTimeSec + STEP * 4,
+        closeTimeSec: closed[tip]!.openTimeSec + STEP * 5,
+        brokerTimestampSec: closed[tip]!.openTimeSec + STEP * 4,
+      });
+      const withFuture = [...closed, forming];
+      const after = assessMifCandlestickPatterns({
+        candles: withFuture,
+        providerSymbol: "XAUUSD",
+        timeframe: "H1",
+        quality: withQuality(withFuture),
+        assessmentTimestamp: cutoff,
+        admissionMode: "strict",
+        includeForming: true,
+      });
+      expect(after.currentPatternIds).toEqual(baseline.currentPatternIds);
+      expect(after.tipPublicationRole).toBe(baseline.tipPublicationRole);
+    });
+
+    it("FORMING with availability after cutoff is withheld", () => {
+      const closed = flatSeries(18);
+      const lateAvail = closed[closed.length - 1]!.availableAtUtcSec! + 7200;
+      const forming = hammerFormingAfter(closed, {
+        availableAtUtcSec: lateAvail,
+        availableAt: new Date(lateAvail * 1000).toISOString(),
+      });
+      const cutoff = new Date((lateAvail - 30) * 1000).toISOString();
+      const series = [...closed, forming];
+      const a = assessMifCandlestickPatterns({
+        candles: series,
+        providerSymbol: "XAUUSD",
+        timeframe: "H1",
+        quality: withQuality(series, "H1"),
+        assessmentTimestamp: cutoff,
+        admissionMode: "strict",
+        includeForming: true,
+      });
+      expect(a.tipPublicationRole).not.toBe("CURRENT_PROVISIONAL");
+      expect(a.withholdingReasons.join(" ")).toMatch(/FORMING_TIP_WITHHELD:FUTURE_AVAILABILITY/);
+    });
+
+    it("FORMING wrong symbol is withheld", () => {
+      const closed = flatSeries(16);
+      const forming = hammerFormingAfter(closed, { providerSymbol: "EURUSD" });
+      const series = [...closed, forming];
+      const a = assessMifCandlestickPatterns({
+        candles: series,
+        providerSymbol: "XAUUSD",
+        timeframe: "H1",
+        quality: withQuality(series, "H1"),
+        assessmentTimestamp: ASSESSMENT_TS,
+        admissionMode: "strict",
+        includeForming: true,
+      });
+      expect(a.status).toBe("BLOCKED");
+      expect(a.diagnosticsSummary).toMatch(/symbol_mismatch|quality BLOCKED/);
+    });
+
+    it("conflicting same-open OHLC withholds forming tip", () => {
+      const closed = flatSeries(16);
+      const tipClosed = closed[closed.length - 1]!;
+      const forming = hammerFormingAfter(closed);
+      const conflict = { ...forming, close: forming.close + 1.5 };
+      const admission = admitFormingTipCandidate({
+        candidate: forming,
+        tipClosed,
+        admittedClosed: closed.filter((c) => c.candleState === "CLOSED"),
+        allObservations: [...closed, forming, conflict],
+        providerId: MIF_PROVIDER_ID,
+        providerSymbol: "XAUUSD",
+        timeframe: "H1",
+        consumerAsOfSec: Math.floor(Date.parse(ASSESSMENT_TS) / 1000),
+      });
+      expect(admission.ok).toBe(false);
+      if (!admission.ok) {
+        expect(admission.reason).toMatch(/CONFLICTING_SAME_OPEN/);
+      }
+    });
+
+    it("missing openTimeUtc withholds forming tip", () => {
+      const closed = flatSeries(16);
+      const forming = hammerFormingAfter(closed, { openTimeUtc: null });
+      const series = [...closed, forming];
+      const a = assessMifCandlestickPatterns({
+        candles: series,
+        providerSymbol: "XAUUSD",
+        timeframe: "H1",
+        quality: withQuality(series, "H1"),
+        assessmentTimestamp: ASSESSMENT_TS,
+        admissionMode: "strict",
+        includeForming: true,
+      });
+      expect(a.withholdingReasons.join(" ")).toMatch(/FORMING_TIP_WITHHELD:MISSING_OPEN_TIME_UTC/);
+    });
+
+    it("invalid forming geometry is withheld", () => {
+      const closed = flatSeries(16);
+      const tipClosed = closed[closed.length - 1]!;
+      const forming = hammerFormingAfter(closed, { high: 1, low: 2 });
+      const admission = admitFormingTipCandidate({
+        candidate: forming,
+        tipClosed,
+        admittedClosed: closed.filter((c) => c.candleState === "CLOSED"),
+        allObservations: [...closed, forming],
+        providerId: MIF_PROVIDER_ID,
+        providerSymbol: "XAUUSD",
+        timeframe: "H1",
+        consumerAsOfSec: T0 + 99 * STEP,
+      });
+      expect(admission.ok).toBe(false);
+      if (!admission.ok) {
+        expect(admission.reason).toBe("INVALID_OHLC_GEOMETRY");
+      }
+    });
+
+    it("missing revision availability withholds forming tip", () => {
+      const closed = flatSeries(16);
+      const forming = hammerFormingAfter(closed, {
+        availableAtUtcSec: null,
+        availableAt: null,
+        availabilityStatus: "UNKNOWN",
+      });
+      const series = [...closed, forming];
+      const a = assessMifCandlestickPatterns({
+        candles: series,
+        providerSymbol: "XAUUSD",
+        timeframe: "H1",
+        quality: withQuality(series, "H1"),
+        assessmentTimestamp: ASSESSMENT_TS,
+        admissionMode: "strict",
+        includeForming: true,
+      });
+      expect(a.withholdingReasons.join(" ")).toMatch(
+        /FORMING_TIP_WITHHELD:MISSING_REVISION_AVAILABILITY/,
+      );
+    });
   });
 
   it("sliding window removing engulfing prior drops detection; preserving deps keeps it", () => {

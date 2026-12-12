@@ -106,6 +106,8 @@ export function timeframeStepSec(timeframe: string): number | null {
 
 /**
  * Exact open-time adjacency for a multi-candle pattern dependency window.
+ * Each entry in `opensAscending` may be comparable UTC seconds (openTimeUtc) or
+ * broker openTimeSec — callers must use one consistent domain for the whole window.
  * D1/W1: UNKNOWN_CONTINUITY (no invented broker calendars).
  * Single-candle windows always ok.
  */
@@ -541,4 +543,143 @@ export function parseConsumerAsOfSec(assessmentTimestamp: string | undefined | n
   if (!assessmentTimestamp) return null;
   const ms = Date.parse(assessmentTimestamp);
   return Number.isFinite(ms) ? Math.floor(ms / 1000) : null;
+}
+
+function validOhlcGeometry(c: MifCanonicalCandle): boolean {
+  if (
+    !Number.isFinite(c.open)
+    || !Number.isFinite(c.high)
+    || !Number.isFinite(c.low)
+    || !Number.isFinite(c.close)
+  ) {
+    return false;
+  }
+  if (c.high < c.low) return false;
+  if (c.open < c.low || c.open > c.high) return false;
+  if (c.close < c.low || c.close > c.high) return false;
+  return true;
+}
+
+function sameOhlc(a: MifCanonicalCandle, b: MifCanonicalCandle): boolean {
+  return a.open === b.open
+    && a.high === b.high
+    && a.low === b.low
+    && a.close === b.close;
+}
+
+/**
+ * Admit a raw FORMING tip candidate after the last admitted CLOSED tip (P8-CLOSE-01).
+ * Does not invent OHLC — rejects on authority, cutoff, revision, or conflict grounds.
+ */
+export function admitFormingTipCandidate(input: {
+  candidate: MifCanonicalCandle;
+  tipClosed: MifCanonicalCandle;
+  admittedClosed: readonly MifCanonicalCandle[];
+  /** Full supplied series — checked for same-open CLOSED/FORMING OHLC conflicts. */
+  allObservations?: readonly MifCanonicalCandle[];
+  providerId: string;
+  providerSymbol: string;
+  timeframe: string;
+  consumerAsOfSec: number;
+}): { ok: true; candle: MifCanonicalCandle } | { ok: false; reason: string } {
+  const {
+    candidate,
+    tipClosed,
+    admittedClosed,
+    providerId,
+    providerSymbol,
+    timeframe,
+    consumerAsOfSec,
+  } = input;
+
+  if (candidate.candleState !== "FORMING") {
+    return { ok: false, reason: "NOT_FORMING" };
+  }
+
+  const expectedSymbol = String(providerSymbol || "").trim().toUpperCase();
+  const sym = String(candidate.providerSymbol || "").trim().toUpperCase();
+  if (!sym || sym !== expectedSymbol) {
+    return { ok: false, reason: "SYMBOL_MISMATCH" };
+  }
+  const expectedTf = String(timeframe || "").trim().toUpperCase();
+  const tf = String(candidate.timeframe || "").trim().toUpperCase();
+  if (!tf || tf !== expectedTf) {
+    return { ok: false, reason: "TIMEFRAME_MISMATCH" };
+  }
+  const candProvider = String(candidate.providerId || "").trim();
+  if (!candProvider || candProvider !== providerId) {
+    return { ok: false, reason: "PROVIDER_MISMATCH" };
+  }
+
+  const openUtc = (candidate as { openTimeUtc?: number | null }).openTimeUtc;
+  if (typeof openUtc !== "number" || !Number.isFinite(openUtc)) {
+    return { ok: false, reason: "MISSING_OPEN_TIME_UTC" };
+  }
+  if (!(consumerAsOfSec > 0) || !Number.isFinite(consumerAsOfSec)) {
+    return { ok: false, reason: "INVALID_CUTOFF" };
+  }
+  if (openUtc > consumerAsOfSec) {
+    return { ok: false, reason: "FUTURE_OPEN" };
+  }
+
+  const tipClosedOpenUtc =
+    typeof (tipClosed as { openTimeUtc?: number | null }).openTimeUtc === "number"
+    && Number.isFinite((tipClosed as { openTimeUtc: number }).openTimeUtc)
+      ? (tipClosed as { openTimeUtc: number }).openTimeUtc
+      : tipClosed.openTimeSec;
+  if (!(openUtc > tipClosedOpenUtc)) {
+    return { ok: false, reason: "TIP_NOT_AFTER_CLOSED" };
+  }
+  if (!(candidate.openTimeSec > tipClosed.openTimeSec)) {
+    return { ok: false, reason: "TIP_BROKER_OPEN_NOT_AFTER_CLOSED" };
+  }
+
+  const avail = parseRevisionAvailableAtSec(candidate);
+  if (avail == null) {
+    return { ok: false, reason: "MISSING_REVISION_AVAILABILITY" };
+  }
+  if (avail > consumerAsOfSec) {
+    return { ok: false, reason: "FUTURE_AVAILABILITY" };
+  }
+
+  const revKey = computeObservationRevisionKey(toObsSlice(candidate));
+  if (!revKey) {
+    return { ok: false, reason: "MISSING_REVISION_KEY" };
+  }
+
+  if (!validOhlcGeometry(candidate)) {
+    return { ok: false, reason: "INVALID_OHLC_GEOMETRY" };
+  }
+
+  const conflictAtOpen = (
+    peers: readonly MifCanonicalCandle[],
+  ): boolean => {
+    for (const p of peers) {
+      if (p.openTimeSec !== candidate.openTimeSec) continue;
+      if (p === candidate) continue;
+      if (!sameOhlc(p, candidate)) return true;
+    }
+    return false;
+  };
+  if (conflictAtOpen(admittedClosed)) {
+    return { ok: false, reason: "CONFLICTING_SAME_OPEN_IN_ADMITTED" };
+  }
+
+  const inputPeers = input.allObservations ?? admittedClosed;
+  const seenAtOpen = new Map<number, MifCanonicalCandle>();
+  for (const p of inputPeers) {
+    const prior = seenAtOpen.get(p.openTimeSec);
+    if (
+      prior
+      && prior !== p
+      && !sameOhlc(prior, p)
+      && (prior.candleState === "CLOSED" || prior.candleState === "FORMING")
+      && (p.candleState === "CLOSED" || p.candleState === "FORMING")
+    ) {
+      return { ok: false, reason: "CONFLICTING_SAME_OPEN_IN_INPUT" };
+    }
+    seenAtOpen.set(p.openTimeSec, p);
+  }
+
+  return { ok: true, candle: candidate };
 }

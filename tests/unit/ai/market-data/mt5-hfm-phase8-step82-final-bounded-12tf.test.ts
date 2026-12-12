@@ -1,24 +1,15 @@
 /**
  * Phase 8 Step 8.2 final bounded — seven-detector × twelve-timeframe matrix + sliding windows.
- * Independent expected geometry (not from detector under test).
+ * Independent expected geometry (hand-derived oracles — not forex-patterns matchers).
  */
 import { describe, expect, it } from "vitest";
-import {
-  DEFAULT_PATTERN_PARAMS,
-  matchBearishEngulfing,
-  matchBullishEngulfing,
-  matchDoji,
-  matchEveningStar,
-  matchHammer,
-  matchMorningStar,
-  matchShootingStar,
-  type PatternCandle,
-} from "../../../../ai/forex-patterns/index.js";
+import { DEFAULT_PATTERN_PARAMS } from "../../../../ai/forex-patterns/index.js";
 import {
   assessMifCandlestickPatterns,
   assessMifDataIntegrity,
   baseCanonicalCandle,
   type MifCanonicalCandle,
+  type MifCandlestickGeometryMeasurements,
 } from "../../../../ai/market-data/mt5-hfm/mif/index.js";
 
 const T0 = 1_700_000_000;
@@ -28,6 +19,136 @@ const INTERVAL: Record<(typeof TFS)[number], number> = {
   H1: 3600, H2: 7200, H4: 14400, H6: 21600, H12: 43200,
   D1: 86400, W1: 604800,
 };
+const P = DEFAULT_PATTERN_PARAMS;
+
+type Ohlc = { open: number; high: number; low: number; close: number };
+
+function oracleGeometry(o: number, h: number, l: number, c: number): MifCandlestickGeometryMeasurements {
+  const body = Math.abs(c - o);
+  const range = h - l;
+  const signedBody = c - o;
+  const upperWick = h - Math.max(o, c);
+  const lowerWick = Math.min(o, c) - l;
+  return {
+    open: o,
+    high: h,
+    low: l,
+    close: c,
+    body,
+    range,
+    signedBody,
+    upperWick,
+    lowerWick,
+    bodyToRange: range > 0 ? body / range : null,
+    closeLocation: range > 0 ? (c - l) / range : null,
+  };
+}
+
+function bodyRatio(g: Ohlc): number {
+  const r = g.high - g.low;
+  return r > 0 ? Math.abs(g.close - g.open) / r : Number.POSITIVE_INFINITY;
+}
+
+function expectGeometryClose(
+  assessor: MifCandlestickGeometryMeasurements | null | undefined,
+  oracle: MifCandlestickGeometryMeasurements,
+): void {
+  expect(assessor?.body).toBeCloseTo(oracle.body, 8);
+  expect(assessor?.range).toBeCloseTo(oracle.range, 8);
+  expect(assessor?.lowerWick).toBeCloseTo(oracle.lowerWick, 8);
+  expect(assessor?.upperWick).toBeCloseTo(oracle.upperWick, 8);
+}
+
+function oracleExpectsFixture(patternId: string, fixture: Ohlc | Ohlc[]): boolean {
+  switch (patternId) {
+    case "doji": {
+      const g = fixture as Ohlc;
+      return bodyRatio(g) <= P.dojiBodyMaxRatio && g.high > g.low;
+    }
+    case "hammer": {
+      const g = fixture as Ohlc;
+      const m = oracleGeometry(g.open, g.high, g.low, g.close);
+      if (m.body <= 0 || m.range <= 0) return false;
+      return (
+        m.body / m.range <= P.hammerBodyMaxRatio
+        && m.lowerWick >= P.hammerLowerWickMinRatio * m.body
+        && m.upperWick <= P.hammerUpperWickMaxRatio * m.body
+      );
+    }
+    case "shooting_star": {
+      const g = fixture as Ohlc;
+      const m = oracleGeometry(g.open, g.high, g.low, g.close);
+      if (m.body <= 0 || m.range <= 0) return false;
+      return (
+        m.body / m.range <= P.shootingStarBodyMaxRatio
+        && m.upperWick >= P.shootingStarUpperWickMinRatio * m.body
+        && m.lowerWick <= P.shootingStarLowerWickMaxRatio * m.body
+      );
+    }
+    case "bullish_engulfing": {
+      const [p, c] = fixture as Ohlc[];
+      const pm = oracleGeometry(p.open, p.high, p.low, p.close);
+      const cm = oracleGeometry(c.open, c.high, c.low, c.close);
+      if (pm.signedBody >= 0 || cm.signedBody <= 0) return false;
+      const pLo = Math.min(p.open, p.close);
+      const pHi = Math.max(p.open, p.close);
+      const cLo = Math.min(c.open, c.close);
+      const cHi = Math.max(c.open, c.close);
+      return (
+        cLo <= pLo
+        && cHi >= pHi
+        && pm.body / pm.range >= P.engulfingMinBodyRatio
+        && cm.body / cm.range >= P.engulfingMinBodyRatio
+      );
+    }
+    case "bearish_engulfing": {
+      const [p, c] = fixture as Ohlc[];
+      const pm = oracleGeometry(p.open, p.high, p.low, p.close);
+      const cm = oracleGeometry(c.open, c.high, c.low, c.close);
+      if (pm.signedBody <= 0 || cm.signedBody >= 0) return false;
+      const pLo = Math.min(p.open, p.close);
+      const pHi = Math.max(p.open, p.close);
+      const cLo = Math.min(c.open, c.close);
+      const cHi = Math.max(c.open, c.close);
+      return (
+        cLo <= pLo
+        && cHi >= pHi
+        && pm.body / pm.range >= P.engulfingMinBodyRatio
+        && cm.body / cm.range >= P.engulfingMinBodyRatio
+      );
+    }
+    case "morning_star": {
+      const [a, b, c] = fixture as Ohlc[];
+      const am = oracleGeometry(a.open, a.high, a.low, a.close);
+      const bm = oracleGeometry(b.open, b.high, b.low, b.close);
+      const cm = oracleGeometry(c.open, c.high, c.low, c.close);
+      const mid = (a.open + a.close) / 2;
+      return (
+        am.signedBody < 0
+        && am.body / am.range >= P.engulfingMinBodyRatio
+        && bm.body / bm.range <= P.starMiddleBodyMaxRatio
+        && cm.signedBody > 0
+        && c.close >= mid
+      );
+    }
+    case "evening_star": {
+      const [a, b, c] = fixture as Ohlc[];
+      const am = oracleGeometry(a.open, a.high, a.low, a.close);
+      const bm = oracleGeometry(b.open, b.high, b.low, b.close);
+      const cm = oracleGeometry(c.open, c.high, c.low, c.close);
+      const mid = (a.open + a.close) / 2;
+      return (
+        am.signedBody > 0
+        && am.body / am.range >= P.engulfingMinBodyRatio
+        && bm.body / bm.range <= P.starMiddleBodyMaxRatio
+        && cm.signedBody < 0
+        && c.close <= mid
+      );
+    }
+    default:
+      return false;
+  }
+}
 
 function mkCandle(
   tf: string,
@@ -95,144 +216,135 @@ function withQuality(series: MifCanonicalCandle[], tf: string, cutoff: string) {
   };
 }
 
-function pc(o: number, h: number, l: number, c: number): PatternCandle {
-  return { time: T0, open: o, high: h, low: l, close: c, isClosed: true, closed: true };
+function detectionAtTipOpen(
+  a: ReturnType<typeof assessMifCandlestickPatterns>,
+  patternId: string,
+  tipOpenSec: number,
+) {
+  return a.detections.find(
+    (d) =>
+      d.patternId === patternId && d.candleTimes[d.candleTimes.length - 1] === tipOpenSec,
+  );
 }
 
 describe("P8-S82 final bounded 12TF seven-detector matrix", () => {
   it("independent oracles for A–E geometry fixtures", () => {
-    // A bullish
-    const a = pc(102, 110, 100, 108);
-    expect(a.high - a.low).toBe(10);
-    expect(a.close - a.open).toBe(6);
-    expect(Math.abs(a.close - a.open)).toBe(6);
-    expect(a.high - Math.max(a.open, a.close)).toBe(2);
-    expect(Math.min(a.open, a.close) - a.low).toBe(2);
-    // B bearish mirror
-    const b = pc(108, 110, 100, 102);
-    expect(b.close - b.open).toBe(-6);
-    expect((b.close - b.low) / (b.high - b.low)).toBe(0.2);
-    // C zero body
-    const c = pc(105, 110, 100, 105);
-    expect(Math.abs(c.close - c.open)).toBe(0);
-    expect(c.high - c.close).toBe(5);
-    // D long lower — not hammer under defaults (upper/body = 1 > 0.5)
-    const d = pc(108, 110, 90, 109);
-    expect(matchHammer(d, DEFAULT_PATTERN_PARAMS)).toBeNull();
-    // E long upper — not shooting star
-    const e = pc(92, 110, 90, 91);
-    expect(matchShootingStar(e, DEFAULT_PATTERN_PARAMS)).toBeNull();
-    // Feasible hammer
-    expect(matchHammer(pc(100, 103, 90, 102), DEFAULT_PATTERN_PARAMS)?.patternId).toBe("hammer");
-    expect(matchShootingStar(pc(100, 110, 97, 98), DEFAULT_PATTERN_PARAMS)?.patternId).toBe(
-      "shooting_star",
+    const a = oracleGeometry(102, 110, 100, 108);
+    expect(a.range).toBe(10);
+    expect(a.body).toBe(6);
+    expect(a.upperWick).toBe(2);
+    expect(a.lowerWick).toBe(2);
+    const b = oracleGeometry(108, 110, 100, 102);
+    expect(b.closeLocation).toBeCloseTo(0.2);
+    const c = oracleGeometry(105, 110, 100, 105);
+    expect(c.body).toBe(0);
+    expect(c.upperWick).toBe(5);
+    const d = oracleGeometry(108, 110, 90, 109);
+    expect(oracleExpectsFixture("hammer", { open: d.open, high: d.high, low: d.low, close: d.close })).toBe(
+      false,
     );
+    const e = oracleGeometry(92, 110, 90, 91);
+    expect(
+      oracleExpectsFixture("shooting_star", { open: e.open, high: e.high, low: e.low, close: e.close }),
+    ).toBe(false);
+    expect(
+      oracleExpectsFixture("hammer", { open: 100, high: 103, low: 90, close: 102 }),
+    ).toBe(true);
+    expect(
+      oracleExpectsFixture("shooting_star", { open: 100, high: 110, low: 97, close: 98 }),
+    ).toBe(true);
   });
 
   it.each(TFS)("tf=%s — seven pattern families with independent matchers", (tf) => {
     const step = INTERVAL[tf];
-    const pad = flatPad(tf, step, 18);
-    const tip = pad.length - 1;
+    const tip = 17;
     const cases: Array<{
       id: string;
-      apply: (s: MifCanonicalCandle[]) => void;
-      oracle: () => string | null;
-      multi: boolean;
+      apply: (s: MifCanonicalCandle[]) => Ohlc | Ohlc[];
+      depCount: 1 | 2 | 3;
     }> = [
       {
         id: "doji",
-        multi: false,
+        depCount: 1,
         apply: (s) => {
           s[tip] = mkCandle(tf, s[tip]!.openTimeSec, step, 105, 110, 100, 105.5);
+          return { open: 105, high: 110, low: 100, close: 105.5 };
         },
-        oracle: () => matchDoji(pc(105, 110, 100, 105.5), DEFAULT_PATTERN_PARAMS)?.patternId ?? null,
       },
       {
         id: "hammer",
-        multi: false,
+        depCount: 1,
         apply: (s) => {
           s[tip] = mkCandle(tf, s[tip]!.openTimeSec, step, 100, 103, 90, 102);
+          return { open: 100, high: 103, low: 90, close: 102 };
         },
-        oracle: () => matchHammer(pc(100, 103, 90, 102), DEFAULT_PATTERN_PARAMS)?.patternId ?? null,
       },
       {
         id: "shooting_star",
-        multi: false,
+        depCount: 1,
         apply: (s) => {
           s[tip] = mkCandle(tf, s[tip]!.openTimeSec, step, 100, 110, 97, 98);
+          return { open: 100, high: 110, low: 97, close: 98 };
         },
-        oracle: () =>
-          matchShootingStar(pc(100, 110, 97, 98), DEFAULT_PATTERN_PARAMS)?.patternId ?? null,
       },
       {
         id: "bullish_engulfing",
-        multi: true,
+        depCount: 2,
         apply: (s) => {
           s[tip - 1] = mkCandle(tf, s[tip - 1]!.openTimeSec, step, 108, 110, 100, 102);
           s[tip] = mkCandle(tf, s[tip]!.openTimeSec, step, 101, 110, 100, 109);
+          return [
+            { open: 108, high: 110, low: 100, close: 102 },
+            { open: 101, high: 110, low: 100, close: 109 },
+          ];
         },
-        oracle: () =>
-          matchBullishEngulfing(
-            pc(108, 110, 100, 102),
-            pc(101, 110, 100, 109),
-            DEFAULT_PATTERN_PARAMS,
-          )?.patternId ?? null,
       },
       {
         id: "bearish_engulfing",
-        multi: true,
+        depCount: 2,
         apply: (s) => {
-          // Prior bullish body 101–109; current bearish body 100–110 fully contains.
           s[tip - 1] = mkCandle(tf, s[tip - 1]!.openTimeSec, step, 101, 110, 100, 109);
           s[tip] = mkCandle(tf, s[tip]!.openTimeSec, step, 110, 111, 99, 100);
+          return [
+            { open: 101, high: 110, low: 100, close: 109 },
+            { open: 110, high: 111, low: 99, close: 100 },
+          ];
         },
-        oracle: () =>
-          matchBearishEngulfing(
-            pc(101, 110, 100, 109),
-            pc(110, 111, 99, 100),
-            DEFAULT_PATTERN_PARAMS,
-          )?.patternId ?? null,
       },
       {
         id: "morning_star",
-        multi: true,
+        depCount: 3,
         apply: (s) => {
-          // First bearish substantial; small middle; third bullish closing >= first midpoint.
           s[tip - 2] = mkCandle(tf, s[tip - 2]!.openTimeSec, step, 110, 112, 100, 101);
           s[tip - 1] = mkCandle(tf, s[tip - 1]!.openTimeSec, step, 102, 104, 101, 103);
           s[tip] = mkCandle(tf, s[tip]!.openTimeSec, step, 103, 112, 102, 111);
+          return [
+            { open: 110, high: 112, low: 100, close: 101 },
+            { open: 102, high: 104, low: 101, close: 103 },
+            { open: 103, high: 112, low: 102, close: 111 },
+          ];
         },
-        oracle: () =>
-          matchMorningStar(
-            pc(110, 112, 100, 101),
-            pc(102, 104, 101, 103),
-            pc(103, 112, 102, 111),
-            DEFAULT_PATTERN_PARAMS,
-          )?.patternId ?? null,
       },
       {
         id: "evening_star",
-        multi: true,
+        depCount: 3,
         apply: (s) => {
           s[tip - 2] = mkCandle(tf, s[tip - 2]!.openTimeSec, step, 100, 112, 99, 111);
           s[tip - 1] = mkCandle(tf, s[tip - 1]!.openTimeSec, step, 109, 111, 108, 110);
           s[tip] = mkCandle(tf, s[tip]!.openTimeSec, step, 109, 110, 99, 100);
+          return [
+            { open: 100, high: 112, low: 99, close: 111 },
+            { open: 109, high: 111, low: 108, close: 110 },
+            { open: 109, high: 110, low: 99, close: 100 },
+          ];
         },
-        oracle: () =>
-          matchEveningStar(
-            pc(100, 112, 99, 111),
-            pc(109, 111, 108, 110),
-            pc(109, 110, 99, 100),
-            DEFAULT_PATTERN_PARAMS,
-          )?.patternId ?? null,
       },
     ];
 
     for (const c of cases) {
       const series = flatPad(tf, step, 18);
-      c.apply(series);
-      const expected = c.oracle();
-      expect(expected, `${tf}/${c.id} oracle`).toBe(c.id);
+      const fixture = c.apply(series);
+      expect(oracleExpectsFixture(c.id, fixture), `${tf}/${c.id} oracle`).toBe(true);
       const cutoff = new Date((series[tip]!.availableAtUtcSec! + 30) * 1000).toISOString();
       const a = assessMifCandlestickPatterns({
         candles: series,
@@ -242,19 +354,26 @@ describe("P8-S82 final bounded 12TF seven-detector matrix", () => {
         assessmentTimestamp: cutoff,
         admissionMode: "strict",
       });
+      const tipOpen = series[tip]!.openTimeSec;
       if (tf === "D1" || tf === "W1") {
         expect(a.withholdingReasons.join(" "), `${tf}/${c.id}`).toMatch(/UNKNOWN_CONTINUITY/);
-        if (c.multi) {
+        if (c.depCount > 1) {
           expect(a.currentPatternIds, `${tf}/${c.id}`).not.toContain(c.id);
         }
       } else {
         expect(a.currentPatternIds, `${tf}/${c.id}`).toContain(c.id);
-        const ev = a.detections.find((d) => d.patternId === c.id);
-        expect(ev?.dependencyRevisionKeys.length, `${tf}/${c.id}`).toBeGreaterThanOrEqual(
-          c.multi ? 2 : 1,
-        );
-        expect(ev?.geometry?.range, `${tf}/${c.id}`).toEqual(expect.any(Number));
+        const ev = detectionAtTipOpen(a, c.id, tipOpen);
+        expect(ev, `${tf}/${c.id} tip-ending detection`).toBeTruthy();
+        expect(ev!.dependencyRevisionKeys.length, `${tf}/${c.id}`).toBe(c.depCount);
         expect(ev?.patternEventIdentity, `${tf}/${c.id}`).toBeTruthy();
+        const tipOhlc = Array.isArray(fixture) ? fixture[fixture.length - 1]! : fixture;
+        const oracleTip = oracleGeometry(tipOhlc.open, tipOhlc.high, tipOhlc.low, tipOhlc.close);
+        expectGeometryClose(ev?.geometry, oracleTip);
+        for (let i = 0; i < ev!.dependencyGeometries.length; i++) {
+          const dep = series[tip - (ev!.dependencyGeometries.length - 1 - i)]!;
+          const oracleDep = oracleGeometry(dep.open, dep.high, dep.low, dep.close);
+          expectGeometryClose(ev!.dependencyGeometries[i], oracleDep);
+        }
       }
     }
   });
@@ -290,5 +409,49 @@ describe("P8-S82 final bounded 12TF seven-detector matrix", () => {
       admissionMode: "strict",
     });
     expect(after.currentPatternIds).not.toContain("morning_star");
+  });
+
+  it("replay: future FORMING excluded does not change historical closed results", () => {
+    const tf = "H1";
+    const step = 3600;
+    const prefix = flatPad(tf, step, 22);
+    const tip = prefix.length - 1;
+    prefix[tip] = mkCandle(tf, prefix[tip]!.openTimeSec, step, 100, 103, 90, 102);
+    const tipAvail = prefix[tip]!.availableAtUtcSec!;
+    const cutoff = new Date((tipAvail + 30) * 1000).toISOString();
+    const closedOnly = assessMifCandlestickPatterns({
+      candles: prefix,
+      providerSymbol: "XAUUSD",
+      timeframe: tf,
+      quality: withQuality(prefix, tf, cutoff),
+      assessmentTimestamp: cutoff,
+      admissionMode: "strict",
+    });
+    const futureOpen = prefix[tip]!.openTimeSec + step * 4;
+    const forming = baseCanonicalCandle({
+      ...prefix[tip]!,
+      openTimeSec: futureOpen,
+      closeTimeSec: futureOpen + step,
+      openTimeUtc: futureOpen,
+      candleState: "FORMING",
+      availableAtUtcSec: tipAvail + 60,
+      availableAt: new Date((tipAvail + 60) * 1000).toISOString(),
+    });
+    const withFuture = [...prefix, forming];
+    const withFormingRun = assessMifCandlestickPatterns({
+      candles: withFuture,
+      providerSymbol: "XAUUSD",
+      timeframe: tf,
+      quality: withQuality(withFuture, tf, cutoff),
+      assessmentTimestamp: cutoff,
+      admissionMode: "strict",
+      includeForming: true,
+    });
+    expect(withFormingRun.currentPatternIds).toEqual(closedOnly.currentPatternIds);
+    expect(withFormingRun.tipPublicationRole).toBe(closedOnly.tipPublicationRole);
+    const ev = detectionAtTipOpen(withFormingRun, "hammer", prefix[tip]!.openTimeSec);
+    expect(ev?.patternEventIdentity).toBe(
+      detectionAtTipOpen(closedOnly, "hammer", prefix[tip]!.openTimeSec)?.patternEventIdentity,
+    );
   });
 });
