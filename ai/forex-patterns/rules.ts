@@ -54,8 +54,12 @@ export function matchDoji(candle: PatternCandle, params: PatternRuleParams): Pat
 export function matchHammer(candle: PatternCandle, params: PatternRuleParams): PatternMatch | null {
   if (isZeroRange(candle, params)) return null;
   const g = measureCandle(candle, params);
+  // v1.1: zero-body must not satisfy wick×body thresholds vacuously as a directional hammer.
+  if (!(g.body > 0) || !(g.range > 0) || !Number.isFinite(g.body) || !Number.isFinite(g.range)) {
+    return null;
+  }
   const ratio = g.body / g.range;
-  if (ratio > params.hammerBodyMaxRatio) return null;
+  if (!Number.isFinite(ratio) || ratio > params.hammerBodyMaxRatio) return null;
   if (g.lowerWick < params.hammerLowerWickMinRatio * g.body) return null;
   if (g.upperWick > params.hammerUpperWickMaxRatio * g.body) return null;
   return {
@@ -83,8 +87,12 @@ export function matchHammer(candle: PatternCandle, params: PatternRuleParams): P
 export function matchShootingStar(candle: PatternCandle, params: PatternRuleParams): PatternMatch | null {
   if (isZeroRange(candle, params)) return null;
   const g = measureCandle(candle, params);
+  // v1.1: zero-body must not vacuously match directional shooting-star geometry.
+  if (!(g.body > 0) || !(g.range > 0) || !Number.isFinite(g.body) || !Number.isFinite(g.range)) {
+    return null;
+  }
   const ratio = g.body / g.range;
-  if (ratio > params.shootingStarBodyMaxRatio) return null;
+  if (!Number.isFinite(ratio) || ratio > params.shootingStarBodyMaxRatio) return null;
   if (g.upperWick < params.shootingStarUpperWickMinRatio * g.body) return null;
   if (g.lowerWick > params.shootingStarLowerWickMaxRatio * g.body) return null;
   return {

@@ -51,7 +51,10 @@ import {
 } from "./contracts.js";
 import { rankOpportunityCandidates } from "../opportunity-ranking/rank-candidates.js";
 import { assessProbabilityIntelligenceBatch } from "../probability-intelligence/assess.js";
-import { buildProductionEvidenceRefs } from "./build-evidence.js";
+import {
+  buildProductionEvidenceRefs,
+  projectUmeCandlestickPatternsEvidence,
+} from "./build-evidence.js";
 import {
   isSupportedProductionTimeframe,
   resolveAvailableTimeframeRoles,
@@ -300,6 +303,9 @@ function assessOneTf(input: {
     timeframe: input.timeframe,
     quality,
     assessmentTimestamp: input.assessmentTimestamp,
+    requireAsOfApplicability: true,
+    admissionMode: "strict",
+    includeForming: false,
   });
   const regime = assessMifMarketRegime({
     candles: [...input.candles],
@@ -1059,11 +1065,14 @@ export function runMifHfmOpportunityPipelineFromSeries(
           chartPatterns: b.chartPatterns,
           harmonic: b.harmonic,
           unified: b.unified,
-          candlestickPatternIds: b.candlestickPatterns.patternIds,
+          candlestickPatternIds: b.candlestickPatterns.currentPatternIds,
         };
       }),
   });
 
+  const umeCandlestickPatternsEvidence = projectUmeCandlestickPatternsEvidence(
+    primaryBundle.candlestickPatterns,
+  );
   const evidence = buildProductionEvidenceRefs({
     primaryTimeframe: evidencePrimaryTf,
     assessmentTimestamp,
@@ -1083,6 +1092,7 @@ export function runMifHfmOpportunityPipelineFromSeries(
     buyerSellerPressure: primaryBundle.buyerSellerPressure,
     deepTechnicalIntelligence,
     candlestickPatterns: primaryBundle.candlestickPatterns,
+    umeCandlestickPatternsEvidence,
     primaryCandles,
   });
 
@@ -1441,6 +1451,7 @@ export function runMifHfmOpportunityPipelineFromSeries(
     detection,
     candidateCount,
     evidenceRefs: evidence,
+    umeCandlestickPatternsEvidence,
     warnings: [...warnings, ...detection.outcomes.flatMap((o) => o.warnings)].slice(0, 50),
     errors,
     failureCodes: [...new Set(failureCodes)],

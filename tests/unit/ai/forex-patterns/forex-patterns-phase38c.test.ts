@@ -42,7 +42,7 @@ function ids(result: ReturnType<typeof detectCandlestickPatterns>): string[] {
 
 describe("Forex Phase 38C — Deterministic Candlestick Pattern Engine", () => {
   it("exposes rule version and schema defaults", () => {
-    expect(RULE_VERSION).toBe("candlestick-patterns-v1");
+    expect(RULE_VERSION).toBe("candlestick-patterns-v1.1");
     expect(PATTERN_SCHEMA_VERSION).toBe("forex-candlestick-patterns-v1");
     expect(DEFAULT_PATTERN_PARAMS.dojiBodyMaxRatio).toBe(0.1);
     expect(DEFAULT_PATTERN_PARAMS.hammerBodyMaxRatio).toBe(0.35);

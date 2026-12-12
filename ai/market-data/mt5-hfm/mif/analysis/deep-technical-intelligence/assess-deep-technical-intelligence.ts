@@ -178,9 +178,9 @@ function capabilityMatrix(
     supplyDemandZones: "PARTIALLY_IMPLEMENTED",
     liquidity: has(primary?.liquidityReference) ? "REUSED_AND_VERIFIED" : "INSUFFICIENT_DATA",
     fibonacci: has(primary?.fibonacci) ? "REUSED_AND_VERIFIED" : "INSUFFICIENT_DATA",
-    candlestickPatterns: (primary?.candlestickPatternIds?.length ?? 0) > 0
-      ? "IMPLEMENTED"
-      : "PARTIALLY_IMPLEMENTED",
+    // Engine availability ≠ pattern occurrence (P08-F021). Wrapper is always implemented;
+    // empty patternIds is a valid NO_MATCH, not partial implementation.
+    candlestickPatterns: "IMPLEMENTED",
     chartPatterns: has(primary?.chartPatterns) ? "REUSED_AND_VERIFIED" : "INSUFFICIENT_DATA",
     harmonicPatterns: has(primary?.harmonic) ? "REUSED_AND_VERIFIED" : "INSUFFICIENT_DATA",
     elliottWave: "NOT_IMPLEMENTED",

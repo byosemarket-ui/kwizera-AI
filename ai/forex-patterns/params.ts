@@ -22,7 +22,8 @@
 
 import type { PatternRuleParams } from "./types.js";
 
-export const RULE_VERSION = "candlestick-patterns-v1";
+/** v1.1: zero-body candles excluded from hammer/shooting_star directional predicates. */
+export const RULE_VERSION = "candlestick-patterns-v1.1";
 
 export const DEFAULT_PATTERN_PARAMS: PatternRuleParams = {
   /** Doji: max body size as fraction of full candle range. */
@@ -60,6 +61,42 @@ export const DEFAULT_PATTERN_PARAMS: PatternRuleParams = {
   /** Cap returned detections (newest first). */
   maxDetections: 20,
 };
+
+function isValidRatio(n: unknown, minInclusive: number, maxInclusive: number): n is number {
+  return typeof n === "number" && Number.isFinite(n) && n >= minInclusive && n <= maxInclusive;
+}
+
+function isValidPositiveInt(n: unknown): n is number {
+  return typeof n === "number" && Number.isFinite(n) && Number.isInteger(n) && n >= 1;
+}
+
+/**
+ * Validate policy overrides. Returns ok:false with reason — never silently coerces invalid values.
+ */
+export function validatePatternParams(
+  partial?: Partial<PatternRuleParams> | null,
+): { ok: true; params: PatternRuleParams } | { ok: false; error: string } {
+  const merged = mergePatternParams(partial ?? undefined);
+  const checks: Array<[string, boolean]> = [
+    ["dojiBodyMaxRatio", isValidRatio(merged.dojiBodyMaxRatio, 0, 1)],
+    ["hammerBodyMaxRatio", isValidRatio(merged.hammerBodyMaxRatio, 0, 1)],
+    ["hammerLowerWickMinRatio", isValidRatio(merged.hammerLowerWickMinRatio, 0, 1e6)],
+    ["hammerUpperWickMaxRatio", isValidRatio(merged.hammerUpperWickMaxRatio, 0, 1e6)],
+    ["shootingStarBodyMaxRatio", isValidRatio(merged.shootingStarBodyMaxRatio, 0, 1)],
+    ["shootingStarUpperWickMinRatio", isValidRatio(merged.shootingStarUpperWickMinRatio, 0, 1e6)],
+    ["shootingStarLowerWickMaxRatio", isValidRatio(merged.shootingStarLowerWickMaxRatio, 0, 1e6)],
+    ["engulfingMinBodyRatio", isValidRatio(merged.engulfingMinBodyRatio, 0, 1)],
+    ["starMiddleBodyMaxRatio", isValidRatio(merged.starMiddleBodyMaxRatio, 0, 1)],
+    ["starGapOrPenetrationFactor", isValidRatio(merged.starGapOrPenetrationFactor, 0, 1)],
+    ["minRangeEpsilon", isValidRatio(merged.minRangeEpsilon, 0, 1)],
+    ["scanBars", isValidPositiveInt(merged.scanBars)],
+    ["maxDetections", isValidPositiveInt(merged.maxDetections)],
+  ];
+  for (const [name, ok] of checks) {
+    if (!ok) return { ok: false, error: `invalid_policy:${name}` };
+  }
+  return { ok: true, params: merged };
+}
 
 export function mergePatternParams(partial?: Partial<PatternRuleParams>): PatternRuleParams {
   if (!partial) return { ...DEFAULT_PATTERN_PARAMS };

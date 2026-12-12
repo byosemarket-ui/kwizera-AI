@@ -18,6 +18,7 @@ export {
   RULE_VERSION,
   mergePatternParams,
   paramsRecord,
+  validatePatternParams,
 } from "./params.js";
 
 export {
