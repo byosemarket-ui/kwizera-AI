@@ -208,12 +208,14 @@ describe("Phase 47A — XAU/USD contract metadata", () => {
       quoteCurrency: "USD",
     });
     expect(pip.verified).toBe(true);
-    expect(pip.convention).toBe("fx_pip_cost_lot");
+    // Phase 56.2.4: XAU bullion uses ounce_contract (not fx lots) when PointSize+PipCost present.
+    expect(pip.convention).toBe("ounce_contract");
     expect(pip.pointSize).toBe(0.01);
     expect(pip.pipCostAccount).toBe(0.1);
     expect(pip.baseUnitSize).toBe(1);
     expect(pip.marginPerLotAccount).toBe(50);
-    expect(pip.quantityStep).toBe(0.01);
+    // Contract quantity step follows BaseUnitSize for XAU contracts (never invent 0.01 lots).
+    expect(pip.quantityStep).toBe(1);
   });
 
   it("accepts PointSize+BaseUnitSize without PipCost", () => {
@@ -252,11 +254,15 @@ describe("Phase 47A — XAU/USD contract metadata", () => {
       metadata: {
         pointSize: 0.01,
         pipCost: 0.1,
+        baseUnitSize: 1,
         mmrPerLot: 75,
         MMR: 75, // legacy key must not become marginRate
       },
+      instrumentTypeLabel: "Bullion",
+      quoteCurrency: "USD",
     });
     expect(spec.verified).toBe(true);
+    expect(spec.convention).toBe("ounce_contract");
     expect(spec.marginRate).toBeNull();
     expect(spec.marginPerLotAccount).toBe(75);
   });
@@ -271,7 +277,9 @@ describe("Phase 47A — XAU/USD contract metadata", () => {
     expect(sidecar).toContain("mmrPerLot");
     expect(sidecar).toContain("trading_settings_provider");
     expect(sidecar).toContain("get_base_unit_size");
-    expect(sidecar).not.toContain("get_cond_dist_entry");
+    // CondDist* probes are allowed as read-only pip distances; bare get_cond_dist_entry
+    // must not exist as a lotStep source (substring would false-positive on *_entry_stop).
+    expect(sidecar).not.toMatch(/(?<![\w])get_cond_dist_entry(?!_)/);
     expect(sidecar).toMatch(/Never map CondDistEntry/);
     expect(provider).toContain("baseUnitSize");
     expect(provider).toContain("mmrPerLot");
