@@ -22,8 +22,11 @@
 
 import type { PatternRuleParams } from "./types.js";
 
-/** v1.1: zero-body candles excluded from hammer/shooting_star directional predicates. */
-export const RULE_VERSION = "candlestick-patterns-v1.1";
+/**
+ * v1.2: zero-body hammer/star excluded; non-finite/invalid derived geometry rejected;
+ * bodyMidpoint fail-closed on non-finite.
+ */
+export const RULE_VERSION = "candlestick-patterns-v1.2";
 
 export const DEFAULT_PATTERN_PARAMS: PatternRuleParams = {
   /** Doji: max body size as fraction of full candle range. */
@@ -88,13 +91,17 @@ export function validatePatternParams(
     ["engulfingMinBodyRatio", isValidRatio(merged.engulfingMinBodyRatio, 0, 1)],
     ["starMiddleBodyMaxRatio", isValidRatio(merged.starMiddleBodyMaxRatio, 0, 1)],
     ["starGapOrPenetrationFactor", isValidRatio(merged.starGapOrPenetrationFactor, 0, 1)],
-    ["minRangeEpsilon", isValidRatio(merged.minRangeEpsilon, 0, 1)],
+    ["minRangeEpsilon", isValidRatio(merged.minRangeEpsilon, Number.MIN_VALUE, 1)],
     ["scanBars", isValidPositiveInt(merged.scanBars)],
     ["maxDetections", isValidPositiveInt(merged.maxDetections)],
   ];
   for (const [name, ok] of checks) {
     if (!ok) return { ok: false, error: `invalid_policy:${name}` };
   }
+  // Document effective hammer combined constraint (not an auto-reject):
+  // body/range <= 0.35 and lowerWick >= 2*body and upperWick <= 0.5*body imply
+  // lowerWick/range >= 2*(body/range) so body/range cannot exceed ~1/3.5 under
+  // partition when opposing wick is maximal — fixtures must remain feasible.
   return { ok: true, params: merged };
 }
 

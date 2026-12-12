@@ -85,7 +85,7 @@ function toObsSlice(c: MifCanonicalCandle): ObservationOhlcSlice {
   };
 }
 
-function timeframeStepSec(timeframe: string): number | null {
+export function timeframeStepSec(timeframe: string): number | null {
   const tf = String(timeframe || "").trim().toUpperCase();
   const map: Record<string, number> = {
     M1: 60,
@@ -102,6 +102,32 @@ function timeframeStepSec(timeframe: string): number | null {
     W1: 604800,
   };
   return map[tf] ?? null;
+}
+
+/**
+ * Exact open-time adjacency for a multi-candle pattern dependency window.
+ * D1/W1: UNKNOWN_CONTINUITY (no invented broker calendars).
+ * Single-candle windows always ok.
+ */
+export function patternDependencyOpensContinuous(
+  opensAscending: readonly number[],
+  timeframe: string,
+): { ok: boolean; reason: string | null } {
+  if (opensAscending.length <= 1) return { ok: true, reason: null };
+  const tf = String(timeframe || "").trim().toUpperCase();
+  if (tf === "D1" || tf === "W1") {
+    return { ok: false, reason: "UNKNOWN_CONTINUITY" };
+  }
+  const step = timeframeStepSec(timeframe);
+  if (step == null) return { ok: false, reason: "UNKNOWN_CONTINUITY" };
+  for (let i = 1; i < opensAscending.length; i++) {
+    const prev = opensAscending[i - 1]!;
+    const cur = opensAscending[i]!;
+    if (!(Number.isFinite(prev) && Number.isFinite(cur)) || cur - prev !== step) {
+      return { ok: false, reason: "GAP_IN_PATTERN_DEPENDENCY_WINDOW" };
+    }
+  }
+  return { ok: true, reason: null };
 }
 
 function emptyResult(

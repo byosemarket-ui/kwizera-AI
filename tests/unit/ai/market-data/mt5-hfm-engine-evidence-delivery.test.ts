@@ -100,14 +100,33 @@ describe("engine evidence delivery remediation", () => {
       } as never,
       candlestickPatterns: {
         contractId: "kwizera.mif.candlestick-patterns.v1",
-        contractVersion: "1.0.0",
+        contractVersion: "1.2.0",
         engineId: "mif-candlestick-patterns",
-        engineVersion: "1.0.0",
+        engineVersion: "1.2.0",
         assessmentId: "csp-1",
         inputIdentity: "csp-in",
+        providerSymbol: "XAUUSD",
+        timeframe: "M5",
         status: "VALID",
-        detections: [{ patternId: "engulfing_bearish" }],
-        patternIds: ["engulfing_bearish"],
+        tipPublicationRole: "CURRENT_CONFIRMED_CLOSED",
+        confirmedEligible: true,
+        currentFresh: true,
+        detections: [{
+          patternId: "bearish_engulfing",
+          publicationRole: "CURRENT_CONFIRMED_CLOSED",
+          geometryDirection: "BEARISH",
+          interpretation: "GEOMETRY_ONLY",
+          patternEventIdentity: "evt-bearish-engulfing-1",
+          dependencyRevisionKeys: ["rev-a", "rev-b"],
+          occurrenceOpenUtcSec: 100,
+          maxDependencyAvailableAtUtcSec: 200,
+          candleTimes: [100, 200],
+        }],
+        patternIds: ["bearish_engulfing"],
+        currentPatternIds: ["bearish_engulfing"],
+        historicalPatternIds: [],
+        limitations: [],
+        assessmentGeneratedAt: "2026-11-24T00:00:00.000Z",
       } as never,
     });
 
@@ -128,6 +147,53 @@ describe("engine evidence delivery remediation", () => {
     const csp = refs.find((r) => r.evidenceId === "ume.candlestick_patterns");
     expect(csp?.family).toBe("CANDLESTICK_PATTERN");
     expect(csp?.presence).toBe("PRESENT");
+    expect(csp?.notes).toMatch(/patternEventIdentity=evt-bearish-engulfing-1/);
+    expect(csp?.notes).toMatch(/geometryOnly=TRUE/);
+  });
+
+  it("withheld/non-current A8 stub does not become favorable CURRENT PRESENT via nonempty detections", () => {
+    const refs = buildProductionEvidenceRefs({
+      primaryTimeframe: "M5",
+      assessmentTimestamp: "2026-11-24T00:00:00.000Z",
+      dataQualityStatus: "VALID",
+      integrity: null,
+      regime: null,
+      fibonacci: null,
+      chartPatterns: null,
+      harmonic: null,
+      mtf: null,
+      primaryCandles: [
+        candle({ openTimeSec: 100, candleState: "CLOSED" }),
+        candle({ openTimeSec: 200, candleState: "CLOSED" }),
+      ],
+      buyerSellerPressure: null,
+      deepTechnicalIntelligence: null,
+      candlestickPatterns: {
+        contractId: "kwizera.mif.candlestick-patterns.v1",
+        contractVersion: "1.2.0",
+        engineId: "mif-candlestick-patterns",
+        engineVersion: "1.2.0",
+        assessmentId: "csp-withheld",
+        inputIdentity: "csp-in",
+        providerSymbol: "XAUUSD",
+        timeframe: "M5",
+        status: "VALID",
+        tipPublicationRole: "WITHHELD",
+        confirmedEligible: false,
+        currentFresh: false,
+        detections: [{ patternId: "hammer", publicationRole: "HISTORICAL" }],
+        patternIds: ["hammer"],
+        currentPatternIds: [],
+        historicalPatternIds: ["hammer"],
+        limitations: [],
+        assessmentGeneratedAt: "2026-11-24T00:00:00.000Z",
+      } as never,
+    });
+    const csp = refs.find((r) => r.evidenceId === "ume.candlestick_patterns");
+    // Historical-only may be PRESENT as historical evidence, but must not claim current confirmation.
+    expect(csp?.presence).toBe("PRESENT");
+    expect(csp?.notes).toMatch(/historicalOnly=TRUE/);
+    expect(csp?.notes).toMatch(/notCurrentConfirmation=TRUE/);
   });
 
   it("requires PROVIDED marketOverview/timeframeAnalysis in prompts when evidence is complete", () => {

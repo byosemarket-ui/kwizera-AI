@@ -1,10 +1,12 @@
 /**
- * Phase 8 — assessMifCandlestickPatterns (1.1.0).
- * Strict numerical admission + current/historical separation + geometry-only interpretation.
+ * Phase 8 — assessMifCandlestickPatterns (1.2.0).
+ * Strict admission + current freshness + per-pattern continuity + material identity.
  */
 import { createHash } from "node:crypto";
 import {
   detectCandlestickPatterns,
+  paramsRecord,
+  tryMeasureCandle,
   validatePatternParams,
   type PatternCandle,
   type PatternRuleParams,
@@ -22,9 +24,14 @@ import { qualityAssessmentSeriesMatches } from "../quality/quality-series-bind.j
 import {
   admitNumericalObservations,
   parseConsumerAsOfSec,
+  patternDependencyOpensContinuous,
   type NumericalAdmissionMode,
 } from "../numerical-admission.js";
 import { computeObservationRevisionKey } from "../observation-identity.js";
+import {
+  pressureFreshAt,
+  type PressureCurrentContext,
+} from "../buyer-seller-pressure/current-authority.js";
 import {
   MIF_CANDLESTICK_PATTERNS_CONTRACT_ID,
   MIF_CANDLESTICK_PATTERNS_CONTRACT_VERSION,
@@ -47,6 +54,20 @@ export type MifCandlestickPublicationRole =
   | "WITHHELD"
   | "NO_MATCH";
 
+export interface MifCandlestickGeometryMeasurements {
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  body: number;
+  range: number;
+  signedBody: number;
+  upperWick: number;
+  lowerWick: number;
+  bodyToRange: number | null;
+  closeLocation: number | null;
+}
+
 export interface MifCandlestickPatternRef {
   patternId: string;
   patternName: string;
@@ -56,8 +77,16 @@ export interface MifCandlestickPatternRef {
   status: "CANDIDATE" | "CONFIRMED" | "INVALID";
   publicationRole: MifCandlestickPublicationRole;
   candleTimes: number[];
+  /** Comparable UTC opens when available (never invent from broker open). */
+  occurrenceOpenUtcSec: number | null;
+  occurrenceCloseUtcSec: number | null;
   dependencyRevisionKeys: string[];
+  maxDependencyAvailableAtUtcSec: number | null;
+  geometry: MifCandlestickGeometryMeasurements | null;
   evidence: string[];
+  /** Stable logical occurrence (pattern + tip open + deps times). */
+  logicalOccurrenceIdentity: string;
+  /** Material event identity (includes revisions, policy, formation, geometry). */
   patternEventIdentity: string;
 }
 
@@ -77,6 +106,7 @@ export interface MifCandlestickPatternsAssessment {
   engineId: string;
   engineVersion: string;
   ruleVersion: string | null;
+  policyParams: Record<string, number> | null;
   assessmentTimestamp: string;
   assessmentGeneratedAt: string;
   consumerAsOfSec: number | null;
@@ -84,11 +114,10 @@ export interface MifCandlestickPatternsAssessment {
   status: MifCandlestickPatternsStatus;
   tipPublicationRole: MifCandlestickPublicationRole;
   confirmedEligible: boolean;
+  currentFresh: boolean | null;
   provisional: boolean;
   detections: MifCandlestickPatternRef[];
-  /** Patterns ending at the applicable current tip only. */
   currentPatternIds: string[];
-  /** Patterns ending on earlier closed observations. */
   historicalPatternIds: string[];
   /** @deprecated Prefer currentPatternIds — retained for transitional callers. */
   patternIds: string[];
@@ -125,6 +154,8 @@ export interface AssessMifCandlestickPatternsInput {
   assessmentId?: string;
   requireAsOfApplicability?: boolean;
   admissionMode?: NumericalAdmissionMode;
+  /** Reuse Phase 7 pressure freshness authority (feed/session/series). */
+  currentContext?: PressureCurrentContext;
   /** When true (default false for HFM), allow FORMING tip as CANDIDATE only. */
   includeForming?: boolean;
   params?: Partial<PatternRuleParams>;
@@ -154,8 +185,17 @@ function tipRevisionKey(c: MifCanonicalCandle): string | null {
   });
 }
 
+function openUtcOf(c: MifCanonicalCandle): number | null {
+  const v = (c as { openTimeUtc?: number | null }).openTimeUtc;
+  return typeof v === "number" && Number.isFinite(v) ? v : null;
+}
+
+function availUtcOf(c: MifCanonicalCandle): number | null {
+  const v = c.availableAtUtcSec;
+  return typeof v === "number" && Number.isFinite(v) && v > 0 ? v : null;
+}
+
 function toPatternCandles(candles: readonly MifCanonicalCandle[]): PatternCandle[] {
-  // Preserve admitted order — do not re-sort (false adjacency protection).
   return candles.map((c) => ({
     time: c.openTimeSec,
     open: c.open,
@@ -173,8 +213,40 @@ function candleCountForPattern(patternId: string): number {
   return 1;
 }
 
+function endingGeometry(
+  ending: MifCanonicalCandle,
+  params: PatternRuleParams,
+): MifCandlestickGeometryMeasurements | null {
+  const g = tryMeasureCandle(
+    {
+      time: ending.openTimeSec,
+      open: ending.open,
+      high: ending.high,
+      low: ending.low,
+      close: ending.close,
+      isClosed: ending.candleState === "CLOSED",
+      closed: ending.candleState === "CLOSED",
+    },
+    params,
+  );
+  if (!g) return null;
+  return {
+    open: g.open,
+    high: g.high,
+    low: g.low,
+    close: g.close,
+    body: g.body,
+    range: g.range,
+    signedBody: g.signedBody,
+    upperWick: g.upperWick,
+    lowerWick: g.lowerWick,
+    bodyToRange: g.bodyToRange,
+    closeLocation: g.closeLocation,
+  };
+}
+
 /**
- * Thin HFM wrapper — reuses forex-patterns with strict admission and truthful HFM_MT5 identity.
+ * HFM wrapper — reuses forex-patterns with strict admission, freshness, and truthful HFM_MT5.
  */
 export function assessMifCandlestickPatterns(
   input: AssessMifCandlestickPatternsInput,
@@ -209,6 +281,7 @@ export function assessMifCandlestickPatterns(
     "GEOMETRY_ONLY — detected shape is not a confirmed market reversal or trade signal",
     "HFM_MT5 provider identity on detections",
     "No ATR normalization in core geometry (P08-F013 design)",
+    "Historical geometry may remain available under MARKET_CLOSED without current qualification",
   ];
 
   const empty = (
@@ -216,11 +289,14 @@ export function assessMifCandlestickPatterns(
     reason: string,
     extras?: Partial<MifCandlestickPatternsAssessment>,
   ): MifCandlestickPatternsAssessment => {
+    const rawKeys = (input.candles ?? [])
+      .map((c) => tipRevisionKey(c))
+      .filter((k): k is string => !!k);
     const suppliedSeriesIdentity = idHash({
       providerSymbol,
       timeframe,
+      revisionKeys: rawKeys,
       rawCount: (input.candles ?? []).length,
-      tipOpen: input.candles?.[input.candles.length - 1]?.openTimeSec ?? null,
     });
     const id = idHash({
       providerSymbol,
@@ -232,6 +308,7 @@ export function assessMifCandlestickPatterns(
       qualityId: gate.qualityInputIdentity,
       suppliedSeriesIdentity,
       consumed: extras?.consumedSeriesContentIdentity ?? null,
+      contractVersion: MIF_CANDLESTICK_PATTERNS_CONTRACT_VERSION,
     });
     return {
       contractId: MIF_CANDLESTICK_PATTERNS_CONTRACT_ID,
@@ -249,6 +326,7 @@ export function assessMifCandlestickPatterns(
       engineId: MIF_CANDLESTICK_PATTERNS_ENGINE_ID,
       engineVersion: MIF_CANDLESTICK_PATTERNS_ENGINE_VERSION,
       ruleVersion: null,
+      policyParams: null,
       assessmentTimestamp: assessmentTimestamp || "STRICT_CUTOFF_REQUIRED",
       assessmentGeneratedAt,
       consumerAsOfSec,
@@ -256,6 +334,7 @@ export function assessMifCandlestickPatterns(
       status,
       tipPublicationRole: "WITHHELD",
       confirmedEligible: false,
+      currentFresh: extras?.currentFresh ?? null,
       provisional: false,
       detections: [],
       currentPatternIds: [],
@@ -314,7 +393,6 @@ export function assessMifCandlestickPatterns(
     });
   }
 
-  // Stars need 3 closed; engulfing 2; singles 1 — use 3 for continuity window.
   const requiredClosedDepth = 3;
   const admission = admitNumericalObservations({
     candles: input.candles ?? [],
@@ -327,10 +405,10 @@ export function assessMifCandlestickPatterns(
     requireContinuity: admissionMode === "strict",
   });
 
-  const series = admission.exactAdmitted.length
+  const admittedSeries = admission.exactAdmitted.length
     ? admission.exactAdmitted
     : admission.admitted;
-  const closed = series.filter((c) => c.candleState === "CLOSED");
+  const closed = admittedSeries.filter((c) => c.candleState === "CLOSED");
   if (closed.length < 1) {
     return empty(
       "INSUFFICIENT_DATA",
@@ -347,14 +425,52 @@ export function assessMifCandlestickPatterns(
 
   const tipClosed = closed[closed.length - 1]!;
   const lastConfirmedClosedRevisionKey = tipRevisionKey(tipClosed);
-  const tipAvailableAtUtcSec =
-    tipClosed.availableAtUtcSec
-    ?? null;
+  // Strict admission often excludes FORMING (non-authoritative close). When the caller
+  // explicitly requests includeForming, reattach the raw tip FORMING observation that
+  // opens after the last admitted CLOSED tip — never invent OHLC.
+  let tipForming: MifCanonicalCandle | null = null;
+  let series = admittedSeries;
+  if (includeForming) {
+    tipForming = [...admittedSeries].reverse().find((c) => c.candleState === "FORMING") ?? null;
+    if (!tipForming) {
+      const rawTip = [...input.candles]
+        .filter((c) => c.candleState === "FORMING" && c.openTimeSec > tipClosed.openTimeSec)
+        .sort((a, b) => a.openTimeSec - b.openTimeSec)
+        .at(-1) ?? null;
+      if (
+        rawTip
+        && Number.isFinite(rawTip.open)
+        && Number.isFinite(rawTip.high)
+        && Number.isFinite(rawTip.low)
+        && Number.isFinite(rawTip.close)
+        && rawTip.high >= rawTip.low
+      ) {
+        tipForming = rawTip;
+        series = [...admittedSeries, rawTip];
+      }
+    }
+  }
+  const intendedCurrent = tipForming ?? tipClosed;
+  const intendedCurrentOpen = intendedCurrent.openTimeSec;
+  const intendedCurrentRevision = tipRevisionKey(intendedCurrent);
+  const tipAvailableAtUtcSec = availUtcOf(intendedCurrent);
 
-  // Do not confirm patterns when quality disallows confirmed anchors (DEGRADED).
-  const mayConfirm = gate.allowsConfirmedAnchors === true
+  const currentFresh = input.currentContext
+    ? pressureFreshAt(
+      input.currentContext,
+      tipClosed,
+      lastConfirmedClosedRevisionKey,
+      consumerAsOfSec,
+    )
+    : null;
+
+  // Quality + admission + optional live freshness for *current* confirmation.
+  // Historical geometry may still be published with HISTORICAL role when freshness withholds.
+  const qualityAllows = gate.allowsConfirmedAnchors === true
     && gate.qualityStatus !== "DEGRADED"
     && (admissionMode !== "strict" || admission.strictConfirmedEligible === true);
+  const freshnessAllowsCurrent = currentFresh !== false;
+  const mayConfirmCurrent = qualityAllows && freshnessAllowsCurrent;
 
   const raw = detectCandlestickPatterns({
     provider: "HFM_MT5",
@@ -365,37 +481,85 @@ export function assessMifCandlestickPatterns(
     params: policyTry.params,
   });
 
-  const tipOpen = tipClosed.openTimeSec;
   const byEnd = new Map<number, string[]>();
   const detections: MifCandlestickPatternRef[] = [];
+  const policy = paramsRecord(policyTry.params);
 
   for (const d of raw.detections ?? []) {
     const need = candleCountForPattern(d.patternId);
-    const times = d.candleTimes ?? [];
+    const times = [...(d.candleTimes ?? [])].sort((a, b) => a - b);
     if (times.length < need) continue;
-    const endTime = times[times.length - 1]!;
-    const deps = series.filter((c) => times.includes(c.openTimeSec));
-    // Continuity: required deps must all be present in admitted series (no fabricated adjacency).
-    if (deps.length < need) continue;
+
+    // Exact dependency membership in admitted series (preserve order by open).
+    const deps: MifCanonicalCandle[] = [];
+    let missing = false;
+    for (const t of times) {
+      const hit = series.find((c) => c.openTimeSec === t);
+      if (!hit) {
+        missing = true;
+        break;
+      }
+      deps.push(hit);
+    }
+    if (missing || deps.length < need) continue;
+
+    // Per-pattern adjacency (not only trailing admission window).
+    if (need >= 2) {
+      const cont = patternDependencyOpensContinuous(
+        deps.map((c) => c.openTimeSec),
+        timeframe,
+      );
+      if (!cont.ok) continue;
+    }
+
     const depKeys = deps
       .map((c) => tipRevisionKey(c))
       .filter((k): k is string => !!k);
     if (depKeys.length < need) continue;
 
-    const endsAtTip = endTime === tipOpen;
+    const ending = deps[deps.length - 1]!;
+    const endTime = ending.openTimeSec;
+    const endsAtIntended = endTime === intendedCurrentOpen;
+    const endingIsForming = ending.candleState === "FORMING";
+    const endingIsClosed = ending.candleState === "CLOSED";
+
     let publicationRole: MifCandlestickPublicationRole;
     let status = d.status;
-    if (!mayConfirm) {
+    if (!qualityAllows) {
       publicationRole = "WITHHELD";
       if (status === "CONFIRMED") status = "CANDIDATE";
-    } else if (status === "CANDIDATE") {
-      publicationRole = endsAtTip ? "CURRENT_PROVISIONAL" : "HISTORICAL";
-    } else if (endsAtTip) {
-      publicationRole = "CURRENT_CONFIRMED_CLOSED";
+    } else if (endsAtIntended && endingIsForming && includeForming) {
+      publicationRole = mayConfirmCurrent ? "CURRENT_PROVISIONAL" : "WITHHELD";
+      status = "CANDIDATE";
+    } else if (endsAtIntended && endingIsClosed) {
+      if (!mayConfirmCurrent) {
+        publicationRole = "WITHHELD";
+        if (status === "CONFIRMED") status = "CANDIDATE";
+      } else if (status === "CANDIDATE") {
+        publicationRole = "CURRENT_PROVISIONAL";
+      } else {
+        publicationRole = "CURRENT_CONFIRMED_CLOSED";
+      }
+    } else if (endingIsClosed) {
+      // Independently applicable historical geometry (even when current is withheld).
+      publicationRole = qualityAllows ? "HISTORICAL" : "WITHHELD";
     } else {
-      publicationRole = "HISTORICAL";
+      publicationRole = "WITHHELD";
     }
 
+    const avails = deps.map(availUtcOf).filter((v): v is number => v != null);
+    const maxDepAvail = avails.length ? Math.max(...avails) : null;
+    const occurrenceOpenUtc = openUtcOf(ending);
+    const geometry = endingGeometry(ending, policyTry.params);
+
+    const logicalOccurrenceIdentity = idHash({
+      providerId: MIF_PROVIDER_ID,
+      providerSymbol,
+      timeframe,
+      patternId: d.patternId,
+      times,
+      ruleVersion: d.ruleVersion,
+    });
     const patternEventIdentity = idHash({
       providerId: MIF_PROVIDER_ID,
       providerSymbol,
@@ -405,6 +569,14 @@ export function assessMifCandlestickPatterns(
       depKeys,
       ruleVersion: d.ruleVersion,
       engineVersion: MIF_CANDLESTICK_PATTERNS_ENGINE_VERSION,
+      contractVersion: MIF_CANDLESTICK_PATTERNS_CONTRACT_VERSION,
+      policy,
+      formation: ending.candleState,
+      publicationRole,
+      geometry,
+      occurrenceOpenUtc,
+      maxDepAvail,
+      consumerAsOfSec,
     });
 
     detections.push({
@@ -415,8 +587,13 @@ export function assessMifCandlestickPatterns(
       status,
       publicationRole,
       candleTimes: times,
+      occurrenceOpenUtcSec: occurrenceOpenUtc,
+      occurrenceCloseUtcSec: null,
       dependencyRevisionKeys: depKeys,
+      maxDependencyAvailableAtUtcSec: maxDepAvail,
+      geometry,
       evidence: d.evidence ?? [],
+      logicalOccurrenceIdentity,
       patternEventIdentity,
     });
 
@@ -436,13 +613,13 @@ export function assessMifCandlestickPatterns(
     .filter((ids) => ids.length > 1)
     .flat();
 
-  const confirmedEligible = mayConfirm
+  const confirmedEligible = mayConfirmCurrent
     && currentDetections.some((x) => x.publicationRole === "CURRENT_CONFIRMED_CLOSED");
 
   let status: MifCandlestickPatternsStatus;
   if (gate.qualityStatus === "DEGRADED") {
     status = "DEGRADED";
-  } else if (!mayConfirm && admissionMode === "strict") {
+  } else if (!qualityAllows && admissionMode === "strict") {
     status = gate.qualityStatus === "WARNING" ? "WARNING" : "DEGRADED";
   } else if (currentPatternIds.length === 0 && historicalPatternIds.length === 0) {
     status = "NO_MATCH";
@@ -452,21 +629,26 @@ export function assessMifCandlestickPatterns(
     status = "VALID";
   }
 
+  // Tip role describes the *intended current* tip — historical-only must not replace NO_MATCH.
   let tipPublicationRole: MifCandlestickPublicationRole = "NO_MATCH";
-  if (!mayConfirm) tipPublicationRole = "WITHHELD";
-  else if (currentDetections.some((x) => x.publicationRole === "CURRENT_PROVISIONAL")) {
+  if (!qualityAllows || !mayConfirmCurrent) {
+    tipPublicationRole = "WITHHELD";
+  } else if (currentDetections.some((x) => x.publicationRole === "CURRENT_PROVISIONAL")) {
     tipPublicationRole = "CURRENT_PROVISIONAL";
   } else if (currentDetections.some((x) => x.publicationRole === "CURRENT_CONFIRMED_CLOSED")) {
     tipPublicationRole = "CURRENT_CONFIRMED_CLOSED";
-  } else if (historicalPatternIds.length > 0) {
-    tipPublicationRole = "HISTORICAL";
+  } else {
+    tipPublicationRole = "NO_MATCH";
   }
 
+  const rawKeys = (input.candles ?? [])
+    .map((c) => tipRevisionKey(c))
+    .filter((k): k is string => !!k);
   const suppliedSeriesIdentity = idHash({
     providerSymbol,
     timeframe,
+    revisionKeys: rawKeys,
     rawCount: (input.candles ?? []).length,
-    tipOpen: input.candles?.[input.candles.length - 1]?.openTimeSec ?? null,
   });
 
   const id = idHash({
@@ -479,14 +661,23 @@ export function assessMifCandlestickPatterns(
     admissionMode,
     consumerAsOfSec,
     qualityId: gate.qualityInputIdentity,
-    tipRev: lastConfirmedClosedRevisionKey,
+    tipRev: intendedCurrentRevision,
+    closedTipRev: lastConfirmedClosedRevisionKey,
     tipAvail: tipAvailableAtUtcSec,
+    currentFresh,
     currentPatternIds,
     historicalPatternIds,
     consumed: admission.consumedSeriesContentIdentity,
     lineage: admission.admissionLineageIdentity,
-    params: policyTry.params,
+    params: policy,
+    eventIds: detections.map((d) => d.patternEventIdentity),
   });
+
+  const withhold = [
+    ...admission.withholdingReasons,
+    ...(qualityAllows ? [] : ["QUALITY_OR_ADMISSION_DISALLOWS_CONFIRMED"]),
+    ...(currentFresh === false ? ["CURRENT_FRESHNESS_OR_REVISION_WITHHELD"] : []),
+  ];
 
   return {
     contractId: MIF_CANDLESTICK_PATTERNS_CONTRACT_ID,
@@ -504,6 +695,7 @@ export function assessMifCandlestickPatterns(
     engineId: MIF_CANDLESTICK_PATTERNS_ENGINE_ID,
     engineVersion: MIF_CANDLESTICK_PATTERNS_ENGINE_VERSION,
     ruleVersion: raw.ruleVersion,
+    policyParams: policy,
     assessmentTimestamp: assessmentTimestamp || assessmentGeneratedAt,
     assessmentGeneratedAt,
     consumerAsOfSec,
@@ -511,25 +703,24 @@ export function assessMifCandlestickPatterns(
     status,
     tipPublicationRole,
     confirmedEligible,
+    currentFresh,
     provisional: tipPublicationRole === "CURRENT_PROVISIONAL",
     detections,
     currentPatternIds,
     historicalPatternIds,
     patternIds: currentPatternIds,
-    sourceObservationRevisionKey: lastConfirmedClosedRevisionKey,
+    sourceObservationRevisionKey: intendedCurrentRevision,
     lastConfirmedClosedRevisionKey,
     tipAvailableAtUtcSec,
     overlappingPatternIds: [...new Set(overlappingPatternIds)],
     qualityRef,
-    withholdingReasons: [
-      ...admission.withholdingReasons,
-      ...(mayConfirm ? [] : ["QUALITY_OR_ADMISSION_DISALLOWS_CONFIRMED"]),
-    ],
+    withholdingReasons: withhold,
     limitations,
     diagnosticsSummary:
       `current=${currentPatternIds.length}; historical=${historicalPatternIds.length}; `
       + `tipRole=${tipPublicationRole}; confirmedEligible=${confirmedEligible}; `
-      + `provider=HFM_MT5; forming=${includeForming ? "allowed_candidate" : "excluded"}`,
+      + `currentFresh=${currentFresh}; provider=HFM_MT5; `
+      + `forming=${includeForming ? "allowed_candidate" : "excluded"}`,
     placesOrders: false,
     mutatesBroker: false,
     acceptsForExecution: false,

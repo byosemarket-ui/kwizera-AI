@@ -1,6 +1,6 @@
 /**
  * Phase 8 Step 8.2 — Candlestick patterns (A8) strict admission, Charts typed evidence,
- * production UMEP projection, geometry v1.1 oracles.
+ * production UMEP projection, geometry v1.2 oracles.
  */
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -148,13 +148,13 @@ function toPatternCandle(c: MifCanonicalCandle): PatternCandle {
 }
 
 describe("Phase 8 Step 8.2 — candlestick patterns A8", () => {
-  it("exposes RULE_VERSION candlestick-patterns-v1.1 and contract 1.1.0", () => {
-    expect(RULE_VERSION).toBe("candlestick-patterns-v1.1");
-    expect(MIF_CANDLESTICK_PATTERNS_CONTRACT_VERSION).toBe("1.1.0");
-    expect(MIF_TYPED_CANDLESTICK_PATTERNS_EVIDENCE_CONTRACT_VERSION).toBe("1.1.0");
+  it("exposes RULE_VERSION candlestick-patterns-v1.2 and contract 1.2.0", () => {
+    expect(RULE_VERSION).toBe("candlestick-patterns-v1.2");
+    expect(MIF_CANDLESTICK_PATTERNS_CONTRACT_VERSION).toBe("1.2.0");
+    expect(MIF_TYPED_CANDLESTICK_PATTERNS_EVIDENCE_CONTRACT_VERSION).toBe("1.2.0");
   });
 
-  it("geometry oracle: hammer matches; zero-body hammer and shooting star rejected (v1.1)", () => {
+  it("geometry oracle: hammer matches; zero-body hammer and shooting star rejected (v1.2)", () => {
     const hammerPc: PatternCandle = {
       time: T0,
       open: 100,
@@ -233,7 +233,8 @@ describe("Phase 8 Step 8.2 — candlestick patterns A8", () => {
     });
     expect(a.historicalPatternIds).toContain("hammer");
     expect(a.currentPatternIds).not.toContain("hammer");
-    expect(a.tipPublicationRole).toBe("HISTORICAL");
+    // Tip role is current-tip NO_MATCH — historical must not replace current no-match.
+    expect(a.tipPublicationRole).toBe("NO_MATCH");
     const typed = buildTypedCandlestickPatternsEvidence(a);
     expect(typed.presence).toBe("PRESENT_HISTORICAL");
   });
@@ -350,7 +351,7 @@ describe("Phase 8 Step 8.2 — candlestick patterns A8", () => {
       assessmentTimestamp: ASSESSMENT_TS,
     });
     expect(built.typedCandlestickPatterns).toBeTruthy();
-    expect(built.typedCandlestickPatterns?.producerContractVersion).toBe("1.1.0");
+    expect(built.typedCandlestickPatterns?.producerContractVersion).toBe("1.2.0");
     expect(built.typedCandlestickPatterns?.ruleVersion).toBe(RULE_VERSION);
   });
 
@@ -503,5 +504,240 @@ describe("Phase 8 Step 8.2 — candlestick patterns A8", () => {
     });
     expect(a.status).toBe("BLOCKED");
     expect(a.diagnosticsSummary).toMatch(/invalid_policy/);
+  });
+
+  it("MARKET_CLOSED currentContext withholds current qualification; historical tip role not invented", () => {
+    const series = flatSeries(22);
+    const tip = series.length - 1;
+    const base = 2000 + tip * 0.1;
+    series[tip] = candle(tip, base + 0.6, base - 2, base + 0.5, "CLOSED", base);
+    const a = assessMifCandlestickPatterns({
+      candles: series,
+      providerSymbol: "XAUUSD",
+      timeframe: "H1",
+      quality: withQuality(series),
+      assessmentTimestamp: ASSESSMENT_TS,
+      admissionMode: "strict",
+      currentContext: {
+        feedStatus: "MARKET_CLOSED",
+        seriesFreshness: "FRESH",
+        intendedRevision: null,
+      },
+    });
+    expect(a.currentFresh).toBe(false);
+    expect(a.confirmedEligible).toBe(false);
+    expect(a.tipPublicationRole).toBe("WITHHELD");
+    expect(a.withholdingReasons).toContain("CURRENT_FRESHNESS_OR_REVISION_WITHHELD");
+  });
+
+  it("LIVE currentContext with matching revision confirms tip hammer", () => {
+    const series = flatSeries(22);
+    const tip = series.length - 1;
+    const base = 2000 + tip * 0.1;
+    series[tip] = candle(tip, base + 0.6, base - 2, base + 0.5, "CLOSED", base);
+    const tipAvail = series[tip]!.availableAtUtcSec!;
+    // Cutoff must be within 3×TF of tip open for Phase 7 freshness policy.
+    const cutoff = new Date((tipAvail + 60) * 1000).toISOString();
+    const q = withQuality(series);
+    const preview = assessMifCandlestickPatterns({
+      candles: series,
+      providerSymbol: "XAUUSD",
+      timeframe: "H1",
+      quality: q,
+      assessmentTimestamp: cutoff,
+      admissionMode: "strict",
+    });
+    const a = assessMifCandlestickPatterns({
+      candles: series,
+      providerSymbol: "XAUUSD",
+      timeframe: "H1",
+      quality: q,
+      assessmentTimestamp: cutoff,
+      admissionMode: "strict",
+      currentContext: {
+        feedStatus: "LIVE",
+        seriesFreshness: "LIVE",
+        intendedRevision: preview.lastConfirmedClosedRevisionKey,
+      },
+    });
+    expect(a.currentFresh).toBe(true);
+    expect(a.currentPatternIds).toContain("hammer");
+    expect(a.confirmedEligible).toBe(true);
+  });
+
+  it("multi-candle gap outside trailing tip window withholds only the gapped pattern", () => {
+    // Build contiguous tip window, but insert a gap before an engulfing pair mid-history.
+    const series = flatSeries(30);
+    // Force a historical engulfing pair with a missing intermediate open between deps
+    // by placing prior at tip-5 and current at tip-3 (skip tip-4 open adjacency).
+    const i0 = series.length - 5;
+    const i1 = series.length - 3;
+    series[i0] = candle(i0, 110, 100, 102, "CLOSED", 108); // bearish
+    series[i1] = candle(i1, 110, 100, 109, "CLOSED", 101); // bullish engulf body
+    const a = assessMifCandlestickPatterns({
+      candles: series,
+      providerSymbol: "XAUUSD",
+      timeframe: "H1",
+      quality: withQuality(series),
+      assessmentTimestamp: ASSESSMENT_TS,
+      admissionMode: "strict",
+    });
+    expect(a.historicalPatternIds).not.toContain("bullish_engulfing");
+    expect(a.currentPatternIds).not.toContain("bullish_engulfing");
+  });
+
+  it("material patternEventIdentity changes when tip OHLC changes", () => {
+    const series = flatSeries(20);
+    const tip = series.length - 1;
+    const base = 2000 + tip * 0.1;
+    series[tip] = candle(tip, base + 0.6, base - 2, base + 0.5, "CLOSED", base);
+    const a1 = assessMifCandlestickPatterns({
+      candles: series,
+      providerSymbol: "XAUUSD",
+      timeframe: "H1",
+      quality: withQuality(series),
+      assessmentTimestamp: ASSESSMENT_TS,
+      admissionMode: "strict",
+    });
+    series[tip] = candle(tip, base + 0.55, base - 2.1, base + 0.45, "CLOSED", base);
+    const a2 = assessMifCandlestickPatterns({
+      candles: series,
+      providerSymbol: "XAUUSD",
+      timeframe: "H1",
+      quality: withQuality(series),
+      assessmentTimestamp: ASSESSMENT_TS,
+      admissionMode: "strict",
+    });
+    const e1 = a1.detections.find((d) => d.patternId === "hammer");
+    const e2 = a2.detections.find((d) => d.patternId === "hammer");
+    expect(e1?.logicalOccurrenceIdentity).toBe(e2?.logicalOccurrenceIdentity);
+    expect(e1?.patternEventIdentity).not.toBe(e2?.patternEventIdentity);
+    expect(e1?.geometry?.body).toEqual(expect.any(Number));
+  });
+
+  it("invalid policy domains beyond NaN", () => {
+    const series = flatSeries(10);
+    for (const params of [
+      { scanBars: 0 },
+      { scanBars: 1.5 },
+      { maxDetections: -1 },
+      { minRangeEpsilon: 0 },
+      { dojiBodyMaxRatio: -0.1 },
+      { hammerLowerWickMinRatio: Number.POSITIVE_INFINITY },
+    ] as const) {
+      const a = assessMifCandlestickPatterns({
+        candles: series,
+        providerSymbol: "XAUUSD",
+        timeframe: "H1",
+        quality: withQuality(series),
+        assessmentTimestamp: ASSESSMENT_TS,
+        admissionMode: "strict",
+        params: params as never,
+      });
+      expect(a.status, JSON.stringify(params)).toBe("BLOCKED");
+    }
+  });
+
+  it("non-finite derived geometry does not match Doji", async () => {
+    const { matchDoji, validateCandleGeometry } = await import(
+      "../../../../ai/forex-patterns/index.js"
+    );
+    const overflow: PatternCandle = {
+      time: T0,
+      open: Number.MAX_VALUE,
+      high: Number.MAX_VALUE,
+      low: -Number.MAX_VALUE,
+      close: Number.MAX_VALUE,
+      isClosed: true,
+      closed: true,
+    };
+    expect(validateCandleGeometry(overflow, DEFAULT_PATTERN_PARAMS).ok).toBe(false);
+    expect(matchDoji(overflow, DEFAULT_PATTERN_PARAMS)).toBeNull();
+  });
+
+  it("FORMING tip with includeForming publishes CURRENT_PROVISIONAL geometry (not CLOSED)", () => {
+    const series = flatSeries(20);
+    const tip = series.length - 1;
+    const base = 2000 + tip * 0.1;
+    series[tip] = candle(tip, base + 0.6, base - 2, base + 0.5, "FORMING", base);
+    const a = assessMifCandlestickPatterns({
+      candles: series,
+      providerSymbol: "XAUUSD",
+      timeframe: "H1",
+      quality: withQuality(series),
+      assessmentTimestamp: ASSESSMENT_TS,
+      admissionMode: "strict",
+      includeForming: true,
+    });
+    expect(a.tipPublicationRole).toBe("CURRENT_PROVISIONAL");
+    expect(a.provisional).toBe(true);
+    expect(a.confirmedEligible).toBe(false);
+    const hammer = a.detections.find((d) => d.patternId === "hammer");
+    expect(hammer?.publicationRole).toBe("CURRENT_PROVISIONAL");
+    expect(hammer?.status).toBe("CANDIDATE");
+  });
+
+  it("production pipeline MARKET_CLOSED withholds A8 ids from DTI directional context", () => {
+    const bars = barsForTf("H1", 40);
+    // Tip hammer geometry on last CLOSED bar.
+    const tip = bars[bars.length - 1]!;
+    const base = tip.close;
+    tip.high = base + 0.6;
+    tip.low = base - 2;
+    tip.open = base;
+    tip.close = base + 0.5;
+    const result = runMifHfmOpportunityPipelineFromSeries({
+      providerSymbol: "XAUUSD",
+      timeframes: ["H1"],
+      assessmentTimestamp: ASSESSMENT_TS,
+      series: [{
+        timeframe: "H1",
+        bars,
+        freshness: "FRESH",
+        source: "HFM_MT5",
+        newestTimestampSec: tip.time,
+        pressureCurrentContext: {
+          feedStatus: "MARKET_CLOSED",
+          seriesFreshness: "FRESH",
+          intendedRevision: null,
+        },
+      }],
+    });
+    const ref = result.evidenceRefs?.find((r) => r.evidenceId === "ume.candlestick_patterns");
+    expect(ref?.notes).toMatch(/tipRole=WITHHELD/);
+    expect(ref?.notes).toMatch(/confirmedEligible=false/);
+    // Current tip must not publish confirmed-current pattern IDs under MARKET_CLOSED.
+    expect(ref?.notes).toMatch(/currentPatternIds=(?:;|$)/);
+    // Assessor-level MARKET_CLOSED freshness is covered separately; pipeline must still
+    // gate DTI on confirmedEligible && currentFresh (source contract).
+    const dtiSrc = readFileSync(
+      path.join(process.cwd(), "ai/market-data/mt5-hfm/mif/production-integration/run-pipeline.ts"),
+      "utf8",
+    );
+    expect(dtiSrc).toMatch(/confirmedEligible === true/);
+    expect(dtiSrc).toMatch(/currentFresh !== false/);
+    expect(dtiSrc).toMatch(/currentContext: input\.pressureCurrentContext/);
+  });
+
+  it("sliding window removing engulfing prior drops detection; preserving deps keeps it", () => {
+    const mk = (withPrior: boolean) => {
+      const series = flatSeries(24);
+      const tip = series.length - 1;
+      const prior = tip - 1;
+      if (withPrior) {
+        series[prior] = candle(prior, 110, 100, 102, "CLOSED", 108);
+      }
+      series[tip] = candle(tip, 110, 100, 109, "CLOSED", 101);
+      return assessMifCandlestickPatterns({
+        candles: series,
+        providerSymbol: "XAUUSD",
+        timeframe: "H1",
+        quality: withQuality(series),
+        assessmentTimestamp: ASSESSMENT_TS,
+        admissionMode: "strict",
+      });
+    };
+    expect(mk(true).currentPatternIds).toContain("bullish_engulfing");
+    expect(mk(false).currentPatternIds).not.toContain("bullish_engulfing");
   });
 });

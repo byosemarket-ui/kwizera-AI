@@ -1835,7 +1835,13 @@ export function buildProductionEvidenceRefs(
         }
         case "CANDLESTICK_PATTERN": {
           const csp = input.candlestickPatterns;
-          if (csp && (csp.currentPatternIds?.length ?? 0) > 0) {
+          const currentOk = !!csp
+            && (csp.currentPatternIds?.length ?? 0) > 0
+            && csp.confirmedEligible === true
+            && csp.currentFresh !== false
+            && (csp.tipPublicationRole === "CURRENT_CONFIRMED_CLOSED"
+              || csp.tipPublicationRole === "CURRENT_PROVISIONAL");
+          if (currentOk && csp) {
             presence = "PRESENT";
             qualityStatus = mapAssessmentStatus(csp.status);
             sourceEngine = csp.engineId;
@@ -1844,13 +1850,15 @@ export function buildProductionEvidenceRefs(
             sourceAssessmentId = csp.assessmentId;
             sourceInputIdentity = csp.inputIdentity;
             notes = [
+              `geometryOnly=TRUE`,
+              `notTradeSignal=TRUE`,
+              `tipRole=${csp.tipPublicationRole}`,
+              `currentFresh=${csp.currentFresh}`,
               `currentPatternIds=${csp.currentPatternIds.join(",")}`,
               `historicalPatternIds=${(csp.historicalPatternIds ?? []).join(",")}`,
-              `tipRole=${csp.tipPublicationRole}`,
-              `geometryOnly=TRUE`,
-              `notTradeSignal=TRUE`,
             ].join("; ");
           } else if (csp && (csp.historicalPatternIds?.length ?? 0) > 0) {
+            // Historical analytical presence — not favorable current confirmation.
             presence = "PRESENT";
             qualityStatus = mapAssessmentStatus(csp.status);
             sourceEngine = csp.engineId;
@@ -1859,17 +1867,20 @@ export function buildProductionEvidenceRefs(
             sourceAssessmentId = csp.assessmentId;
             sourceInputIdentity = csp.inputIdentity;
             notes = [
-              `historicalOnly=TRUE`,
-              `historicalPatternIds=${csp.historicalPatternIds.join(",")}`,
-              `currentPatternIds=`,
               `geometryOnly=TRUE`,
               `notTradeSignal=TRUE`,
+              `historicalOnly=TRUE`,
+              `notCurrentConfirmation=TRUE`,
+              `tipRole=${csp.tipPublicationRole}`,
+              `currentFresh=${csp.currentFresh}`,
+              `currentPatternIds=`,
+              `historicalPatternIds=${csp.historicalPatternIds.join(",")}`,
             ].join("; ");
           } else if (csp) {
-            presence = csp.status === "NO_MATCH" ? "ABSENT" : "ABSENT";
+            presence = "ABSENT";
             qualityStatus = mapAssessmentStatus(csp.status);
             sourceAssessmentId = csp.assessmentId;
-            notes = `CANDLESTICK_PATTERN status=${csp.status}; tipRole=${csp.tipPublicationRole}; no_current_match`;
+            notes = `geometryOnly=TRUE; notTradeSignal=TRUE; CANDLESTICK_PATTERN status=${csp.status}; tipRole=${csp.tipPublicationRole}; no_current_or_historical_match`;
           } else {
             presence = "ABSENT";
             qualityStatus = "MISSING";
@@ -2076,15 +2087,18 @@ export function buildProductionEvidenceRefs(
 
   const csp = input.candlestickPatterns;
   if (csp) {
-    const hasCurrent = (csp.currentPatternIds?.length ?? 0) > 0;
+    const hasCurrentConfirmed = (csp.currentPatternIds?.length ?? 0) > 0
+      && csp.confirmedEligible === true
+      && csp.currentFresh !== false;
     const hasHistorical = (csp.historicalPatternIds?.length ?? 0) > 0;
-    const legacyIds = (csp.patternIds?.length ?? 0) > 0 || (csp.detections?.length ?? 0) > 0;
+    // Do not treat nonempty withheld detections as favorable current PRESENT.
+    const umePresence = hasCurrentConfirmed || hasHistorical ? "PRESENT" : "ABSENT";
     const umeCsp =
       input.umeCandlestickPatternsEvidence ?? projectUmeCandlestickPatternsEvidence(csp);
     pushSupplemental({
       evidenceId: "ume.candlestick_patterns",
       family: "CANDLESTICK_PATTERN",
-      presence: hasCurrent || hasHistorical || legacyIds ? "PRESENT" : "ABSENT",
+      presence: umePresence,
       qualityStatus: mapAssessmentStatus(csp.status),
       sourceEngine: csp.engineId,
       sourceContractId: csp.contractId,
@@ -2097,17 +2111,29 @@ export function buildProductionEvidenceRefs(
       assessmentTimestamp: ts,
       candleState: closedOrTip,
       notes: [
-        `currentPatternIds=${(csp.currentPatternIds ?? csp.patternIds ?? []).join(",")}`,
-        `historicalPatternIds=${(csp.historicalPatternIds ?? []).join(",")}`,
-        `tipRole=${csp.tipPublicationRole ?? "LEGACY"}`,
-        `revisionKey=${csp.sourceObservationRevisionKey ?? "null"}`,
         `geometryOnly=TRUE`,
         `notTradeSignal=TRUE`,
         `supplementalProjection=TRUE`,
+        `tipRole=${csp.tipPublicationRole ?? "LEGACY"}`,
+        `currentFresh=${csp.currentFresh ?? "null"}`,
+        `confirmedEligible=${csp.confirmedEligible}`,
+        hasHistorical && !hasCurrentConfirmed ? "historicalOnly=TRUE;notCurrentConfirmation=TRUE" : null,
+        `currentPatternIds=${(csp.currentPatternIds ?? csp.patternIds ?? []).join(",")}`,
+        `revisionKey=${csp.sourceObservationRevisionKey ?? "null"}`,
+        `historicalPatternIds=${(csp.historicalPatternIds ?? []).join(",")}`,
+        (() => {
+          const primary = (csp.detections ?? []).find(
+            (d) => d.publicationRole === "CURRENT_CONFIRMED_CLOSED"
+              || d.publicationRole === "CURRENT_PROVISIONAL",
+          ) ?? (csp.detections ?? [])[0];
+          return primary?.patternEventIdentity
+            ? `patternEventIdentity=${primary.patternEventIdentity}`
+            : null;
+        })(),
         umeCsp
           ? `umeEvidenceId=${umeCsp.evidenceId}; sourceFingerprint=${umeCsp.provenance?.sourceFingerprint ?? "null"}`
           : "umeEvidenceId=null",
-      ].join("; "),
+      ].filter(Boolean).join("; "),
     });
   }
 

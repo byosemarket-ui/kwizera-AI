@@ -32,7 +32,11 @@ export {
   measureCandle,
   priceScale,
   rangeSize,
+  tryMeasureCandle,
   upperWick,
+  validateCandleGeometry,
+  type CandleGeometry,
+  type GeometryRejection,
 } from "./geometry.js";
 
 export { isValidPatternCandle, validatePatternCandles } from "./validate.js";
