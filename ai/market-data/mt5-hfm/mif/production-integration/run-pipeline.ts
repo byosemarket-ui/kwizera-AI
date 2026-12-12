@@ -1,3 +1,5 @@
+import { pressureCurrentContext } from "../analysis/buyer-seller-pressure/assess-buyer-seller-pressure.js";
+import { getHfmQuoteService } from "../../quote-service.js";
 /**
  * Phase 5D.5 — HFM_MT5 → canonical → MIF assessments → OD orchestrator.
  * Pure series path + live fetch wrapper. Read-only / analytical only.
@@ -205,6 +207,7 @@ function qualityGate(input: {
 }
 
 function assessOneTf(input: {
+  pressureCurrentContext?: MifProductionTfSeriesInput["pressureCurrentContext"];
   symbol: string;
   timeframe: string;
   candles: readonly MifCanonicalCandle[];
@@ -282,6 +285,7 @@ function assessOneTf(input: {
     admissionMode: "strict",
   });
   const buyerSellerPressure = assessMifBuyerSellerPressure({
+    currentContext: input.pressureCurrentContext,
     candles: [...input.candles],
     providerSymbol: input.symbol,
     timeframe: input.timeframe,
@@ -742,6 +746,7 @@ export function runMifHfmOpportunityPipelineFromSeries(
         symbol,
         timeframe: tf,
         candles: adapted.candles,
+        pressureCurrentContext: series.pressureCurrentContext,
         assessmentTimestamp,
         expectedIntervalAuthority: sessionAuthority,
       });
@@ -907,6 +912,7 @@ export function runMifHfmOpportunityPipelineFromSeries(
         symbol,
         timeframe: fallbackTf,
         candles: adapted.candles,
+        pressureCurrentContext: series.pressureCurrentContext,
         assessmentTimestamp,
         expectedIntervalAuthority: sessionAuthority,
       });
@@ -1590,6 +1596,7 @@ export async function runMifHfmOpportunityPipelineLive(
       series.push({
         timeframe: hist.timeframe || tf,
         bars: hist.bars as HfmHistoricalBar[],
+        pressureCurrentContext: pressureCurrentContext(adaptHfmHistoricalBars(hist.bars, { symbol, timeframe: tf }).candles, hist.freshness, getHfmQuoteService().getQuote(symbol)?.status ?? null),
         freshness: hist.freshness,
         source: hist.source,
         newestTimestampSec: hist.newestTimestamp,

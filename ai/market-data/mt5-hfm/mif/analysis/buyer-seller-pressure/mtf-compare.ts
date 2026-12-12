@@ -1,3 +1,4 @@
+import { supportedPressureProducer } from "./current-authority.js";
 /**
  * Phase 05 / Phase 7 Step 7.2 remediation — multi-timeframe pressure context.
  * Role sets follow production timeframe-roles: unassigned TFs stay explicit.
@@ -84,6 +85,8 @@ export function buildMultiTimeframePressureContext(input: {
     "missing_freshness_authority_is_not_confirmed_fresh",
   ];
 
+  const cutoffs = new Set(input.assessments.map(a => a.consumerAsOfSec));
+  const commonCutoff = requiredCutoff ?? (cutoffs.size === 1 ? input.assessments[0]?.consumerAsOfSec : null);
   const byTf = new Map<string, MifBuyerSellerPressureAssessment[]>();
   for (const a of input.assessments) {
     const tf = String(a.timeframe || "").trim().toUpperCase();
@@ -141,7 +144,7 @@ export function buildMultiTimeframePressureContext(input: {
     }
 
     if (!chosen) continue;
-    if (chosen.providerSymbol && chosen.providerSymbol.toUpperCase() !== symbol) {
+    if (chosen.providerSymbol?.toUpperCase() !== symbol) {
       notes.push(`symbol_mismatch_ignored:${tf}:${chosen.providerSymbol}`);
       continue;
     }
@@ -149,7 +152,7 @@ export function buildMultiTimeframePressureContext(input: {
       notes.push(`provider_mismatch_or_missing:${tf}`);
       continue;
     }
-    if (!chosen.engineId || !chosen.contractId || !chosen.sourceObservationRevisionKey) {
+    if (!supportedPressureProducer(chosen) || !chosen.sourceObservationRevisionKey) {
       notes.push(`incomplete_producer_metadata_ignored:${tf}`);
       continue;
     }
@@ -164,12 +167,12 @@ export function buildMultiTimeframePressureContext(input: {
       input.staleByTimeframe != null
       && (Object.prototype.hasOwnProperty.call(input.staleByTimeframe, tf)
         || Object.prototype.hasOwnProperty.call(input.staleByTimeframe, chosen.timeframe));
-    const freshnessKnown = staleKeyPresent;
+    const freshnessKnown = staleKeyPresent && typeof input.staleByTimeframe?.[tf] === "boolean";
     const stale = staleKeyPresent
       ? Boolean(input.staleByTimeframe?.[tf] ?? input.staleByTimeframe?.[chosen.timeframe])
       : true; // unknown freshness ⇒ treat as not usable for confirmed bias
 
-    const confirmed = chosen.confirmedEligible === true;
+    const confirmed = chosen.confirmedEligible === true && chosen.currentFresh !== false && commonCutoff != null && chosen.consumerAsOfSec === commonCutoff;
     const scored =
       chosen.status !== "BLOCKED"
       && chosen.status !== "INSUFFICIENT_DATA"

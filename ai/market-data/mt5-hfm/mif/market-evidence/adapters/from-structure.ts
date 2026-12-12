@@ -810,8 +810,8 @@ export function adaptBuyerSellerPressureToEvidence(
       : tip?.candleState === "CLOSED"
         ? "CLOSED"
         : null;
-  const eventTimeIso = hasObservation
-    ? new Date(tip!.openTimeSec * 1000).toISOString()
+  const eventTimeIso = hasObservation && typeof assessment.observationOpenUtcSec === "number" && Number.isFinite(assessment.observationOpenUtcSec)
+    ? new Date(assessment.observationOpenUtcSec * 1000).toISOString()
     : null;
   // Never fabricate availability from open time — require actual revision availability.
   const availSec =
@@ -879,6 +879,9 @@ export function adaptBuyerSellerPressureToEvidence(
         value: assessment.dataClassification,
         unit: null,
         note: null,
+      },
+      {
+        id: "revisionAvailableAtUtcSec", name: "revisionAvailableAtUtcSec", value: availSec, unit: "unix_seconds", note: availSec == null ? "UNKNOWN; observedAt is assessment generation time" : null,
       },
       {
         id: "buyingPressureScore",

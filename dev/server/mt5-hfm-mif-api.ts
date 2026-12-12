@@ -1,3 +1,5 @@
+import { pressureCurrentContext } from "../../ai/market-data/mt5-hfm/mif/analysis/buyer-seller-pressure/assess-buyer-seller-pressure.js";
+import { getHfmQuoteService } from "../../ai/market-data/mt5-hfm/quote-service.js";
 /**
  * Phase 5D.5/5D.6/5D.7 — HFM_MT5 MIF Opportunity Detection Admin API (read-only / analytical).
  *
@@ -4181,6 +4183,7 @@ export async function handleMt5HfmMifApi(
           assessmentTimestamp,
         });
         const assessment = assessMifBuyerSellerPressure({
+          currentContext: pressureCurrentContext(adaptHfmHistoricalBars(hist.bars, { symbol, timeframe: tf }).candles, hist.freshness, getHfmQuoteService().getQuote(symbol)?.status ?? null),
           candles,
           providerSymbol: symbol,
           timeframe: tf,
@@ -4199,6 +4202,8 @@ export async function handleMt5HfmMifApi(
       ? buildMultiTimeframePressureContext({
           providerSymbol: symbol,
           assessments,
+          consumerAsOfSec: Math.floor(Date.parse(assessmentTimestamp) / 1000),
+          staleByTimeframe: Object.fromEntries(assessments.filter(a => a.currentFresh != null).map(a => [a.timeframe, !a.currentFresh])),
           assessedAt: assessmentTimestamp,
         })
       : null;
@@ -4388,6 +4393,7 @@ export async function handleMt5HfmMifApi(
           admissionMode: "strict",
         });
         const buyerSellerPressure = assessMifBuyerSellerPressure({
+          currentContext: pressureCurrentContext(adaptHfmHistoricalBars(hist.bars, { symbol, timeframe: tf }).candles, hist.freshness, getHfmQuoteService().getQuote(symbol)?.status ?? null),
           candles,
           providerSymbol: symbol,
           timeframe: tf,

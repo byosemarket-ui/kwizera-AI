@@ -174,7 +174,7 @@ describe("P7-S72 genuine MIF mocked HTTP with A7", () => {
     );
     expect(pressureRef).toBeTruthy();
     expect(pressureRef?.sourceEngine).toMatch(/buyer-seller-pressure/);
-    expect(pressureRef?.sourceContractVersion).toBe("1.1.1");
+    expect(pressureRef?.sourceContractVersion).toBe("1.1.2");
     const rev = pressureRef?.measurements?.find((m) => m.name === "observationRevisionKey");
     expect(rev?.value).toBeTruthy();
     expect(String(pressureRef?.notes || "")).toMatch(/notAggressorVolume=TRUE/);
@@ -390,7 +390,7 @@ describe("P7-S72 genuine Charts multimodal mocked HTTP with A7", () => {
     expect(prepared.typedBuyerSellerPressure).toBeTruthy();
     expect(prepared.typedBuyerSellerPressure?.assessmentId).toBeTruthy();
     expect(prepared.typedBuyerSellerPressure?.observationRevisionKey).toBeTruthy();
-    expect(prepared.typedBuyerSellerPressure?.producerContractVersion).toBe("1.1.1");
+    expect(prepared.typedBuyerSellerPressure?.producerContractVersion).toBe("1.1.2");
     expect(prepared.typedBuyerSellerPressure?.limitations.join(" ")).toMatch(/PROXY|aggressor/i);
 
     const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "hfm-p72-a7-"));

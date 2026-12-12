@@ -1,3 +1,4 @@
+import { pressureFreshAt, type PressureCurrentContext } from "./current-authority.js";
 /**
  * Phase 05 / Phase 7 Step 7.2 — assessMifBuyerSellerPressure (HFM_MT5).
  * Deterministic candle-structure + tick-activity PROXY.
@@ -82,6 +83,7 @@ export interface AssessMifBuyerSellerPressureInput {
   /** @deprecated Prefer recentPriceChangeProvenance — unbound numeric change. */
   recentPriceChange?: number | null;
   recentPriceChangeProvenance?: AssessMifBuyerSellerPressureRecentPriceChange | null;
+  currentContext?: PressureCurrentContext;
   requireAsOfApplicability?: boolean;
   admissionMode?: NumericalAdmissionMode;
 }
@@ -91,7 +93,7 @@ function idHash(parts: Record<string, unknown>): string {
 }
 
 /** Canonical repository observation revision — matches A5/A6 `time` field contract. */
-function tipRevisionKey(c: MifCanonicalCandle): string | null {
+export function tipRevisionKey(c: MifCanonicalCandle): string | null {
   return computeObservationRevisionKey({
     time: c.openTimeSec,
     open: c.open,
@@ -109,6 +111,12 @@ function tipRevisionKey(c: MifCanonicalCandle): string | null {
     providerSymbol: c.providerSymbol ?? null,
     timeframe: c.timeframe ?? null,
   });
+}
+
+export function pressureCurrentContext(candles: readonly MifCanonicalCandle[], seriesFreshness: string | null,
+  feedStatus: string | null): PressureCurrentContext {
+  const intended = candles.at(-1);
+  return { feedStatus, seriesFreshness, intendedRevision: intended ? tipRevisionKey(intended) : null };
 }
 
 function sideFromImbalance(
@@ -238,6 +246,7 @@ export function assessMifBuyerSellerPressure(
       lastConfirmedClosedRevisionKey: null,
       formingObservationRevisionKey: null,
       tipAvailableAtUtcSec: null,
+      observationOpenUtcSec: null,
       measurablePressure: false,
       withholdingReasons: extras?.withholdingReasons ?? [reason],
       persistenceStats: null,
@@ -364,14 +373,7 @@ export function assessMifBuyerSellerPressure(
   // Do not promote raw last-input outside cutoff / admission.
   const rawLast = input.candles[input.candles.length - 1];
   const admittedForming = [...series].reverse().find((c) => c.candleState === "FORMING") ?? null;
-  const formingCandidate =
-    admittedForming
-    ?? (
-      rawLast?.candleState === "FORMING"
-      && series.some((c) => c.openTimeSec === rawLast.openTimeSec)
-        ? rawLast
-        : null
-    );
+  const formingCandidate = admittedForming;
   const tipIsForming = formingCandidate != null;
   const tipIsUnknown =
     !tipIsForming
@@ -621,64 +623,21 @@ export function assessMifBuyerSellerPressure(
   // Price vs pressure with provenance
   let priceProvenance: HfmRecentPriceChangeProvenance | null = null;
   let priceChange: number | null = null;
-  const admittedRevisionKeys = new Set(
-    closed.map((c) => tipRevisionKey(c)).filter((k): k is string => !!k),
-  );
   const ext = input.recentPriceChangeProvenance;
-  if (ext && Number.isFinite(ext.value)) {
-    const startKey = ext.startRevisionKey ?? null;
-    const endKey = ext.endRevisionKey ?? null;
-    const ordered =
-      typeof ext.startOpenTimeSec === "number"
-      && typeof ext.endOpenTimeSec === "number"
-      && Number.isFinite(ext.startOpenTimeSec)
-      && Number.isFinite(ext.endOpenTimeSec)
-      && ext.startOpenTimeSec < ext.endOpenTimeSec;
-    const keysPresent =
-      typeof startKey === "string"
-      && startKey.length > 0
-      && typeof endKey === "string"
-      && endKey.length > 0
-      && admittedRevisionKeys.has(startKey)
-      && admittedRevisionKeys.has(endKey);
-    const boundOk =
-      ext.providerId === MIF_PROVIDER_ID
-      && ext.providerSymbol.toUpperCase() === providerSymbol
-      && ext.timeframe.toUpperCase() === timeframe
-      && (consumerAsOfSec == null || ext.endOpenTimeSec <= consumerAsOfSec)
-      && ordered
-      && keysPresent
-      && Number.isFinite(ext.value);
-    if (boundOk && admissionMode === "strict") {
-      priceChange = ext.value;
-      priceProvenance = {
-        source: "EXTERNAL_BOUND",
-        providerId: ext.providerId,
-        providerSymbol: ext.providerSymbol,
-        timeframe: ext.timeframe,
-        startOpenTimeSec: ext.startOpenTimeSec,
-        endOpenTimeSec: ext.endOpenTimeSec,
-        startRevisionKey: startKey,
-        endRevisionKey: endKey,
-        consumerAsOfSec,
-        method: ext.method ?? "external_bound_price_change",
-        value: ext.value,
-      };
-    } else if (boundOk && admissionMode === "compatibility") {
-      priceChange = ext.value;
-      priceProvenance = {
-        source: "EXTERNAL_BOUND",
-        providerId: ext.providerId,
-        providerSymbol: ext.providerSymbol,
-        timeframe: ext.timeframe,
-        startOpenTimeSec: ext.startOpenTimeSec,
-        endOpenTimeSec: ext.endOpenTimeSec,
-        startRevisionKey: startKey,
-        endRevisionKey: endKey,
-        consumerAsOfSec,
-        method: ext.method ?? "external_bound_price_change_compatibility",
-        value: ext.value,
-      };
+  if (ext) {
+    const start = closed.find(c => c.openTimeSec === ext.startOpenTimeSec && tipRevisionKey(c) === ext.startRevisionKey);
+    const end = closed.find(c => c.openTimeSec === ext.endOpenTimeSec && tipRevisionKey(c) === ext.endRevisionKey);
+    const delta = start && end ? end.close - start.close : NaN;
+    // Absolute price units. Permit only floating-point roundoff in the two endpoints.
+    const tolerance = 4 * Number.EPSILON * Math.max(1, Math.abs(start?.close ?? 0), Math.abs(end?.close ?? 0));
+    if (start && end && admissionMode === "strict"
+      && start.openTimeSec < end.openTimeSec
+      && ext.providerId === MIF_PROVIDER_ID && ext.providerSymbol === providerSymbol && ext.timeframe === timeframe
+      && ext.method === "admitted_close_to_close"
+      && Number.isFinite(ext.value) && Number.isFinite(delta) && Math.abs(ext.value - delta) <= tolerance) {
+      priceChange = delta;
+      priceProvenance = { ...ext, startRevisionKey: tipRevisionKey(start), endRevisionKey: tipRevisionKey(end),
+        source: "EXTERNAL_BOUND", method: "admitted_close_to_close", consumerAsOfSec, value: delta };
     } else {
       priceProvenance = {
         source: "UNAVAILABLE",
@@ -800,10 +759,12 @@ export function assessMifBuyerSellerPressure(
     && scoreSourceMetrics.geometryClass === "VALID_MEASURABLE"
     && closedTipRevisionKey != null;
 
+  const currentFresh = input.currentContext ? pressureFreshAt(input.currentContext, closed[closed.length - 1]!, closedTipRevisionKey, consumerAsOfSec) : null;
   const confirmedEligible =
     gate.allowsConfirmedAnchors === true
     && admission.strictConfirmedEligible === true
     && admissionMode === "strict"
+    && currentFresh !== false
     && currentClosedApplicable
     && gate.qualityStatus !== "DEGRADED";
 
@@ -854,6 +815,7 @@ export function assessMifBuyerSellerPressure(
       : (closedTip.availableAtUtcSec
         ?? parseRevisionAvailableAtSec(closedTip)
         ?? null);
+  const publishedCandle = formingTipMetrics && formingCandidate ? formingCandidate : closedTip;
   const materialFp = materialSeriesFingerprint(closed);
 
   const id = idHash({
@@ -908,6 +870,7 @@ export function assessMifBuyerSellerPressure(
 
   const withholdingReasons = [
     ...admission.withholdingReasons,
+    ...(currentFresh === false ? ["CURRENT_FRESHNESS_OR_REVISION_WITHHELD"] : []),
     ...(confirmedEligible ? [] : ["confirmed_eligibility_withheld"]),
     ...(tipIsForming ? ["forming_tip_not_confirmed"] : []),
     ...(tipIsUnknown ? ["unknown_tip_withheld"] : []),
@@ -930,7 +893,7 @@ export function assessMifBuyerSellerPressure(
     modelVersion: MIF_BUYER_SELLER_PRESSURE_MODEL_VERSION,
     assessmentTimestamp: assessmentTimestamp || "STRICT_CUTOFF_REQUIRED",
     observationStartSec: persistenceWindow[0]?.openTimeSec ?? tipMetrics.openTimeSec,
-    observationEndSec: tipMetrics.openTimeSec,
+    observationEndSec: publishedTipMetrics.openTimeSec,
     status,
     provisional: tipIsForming,
     confirmedEligible,
@@ -947,6 +910,8 @@ export function assessMifBuyerSellerPressure(
     lastConfirmedClosedRevisionKey,
     formingObservationRevisionKey,
     tipAvailableAtUtcSec,
+    currentFresh,
+    observationOpenUtcSec: (publishedCandle as MifCanonicalCandle & { openTimeUtc?: number }).openTimeUtc ?? null,
     measurablePressure: tipIsForming && formingTipMetrics
       ? formingTipMetrics.measurablePressure === true
       : measurablePressure,

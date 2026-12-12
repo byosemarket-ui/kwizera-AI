@@ -1,16 +1,18 @@
 /**
  * Bounded typed A7 Buyer/Seller Pressure evidence for OD / MIF / Charts
- * (Phase 7 Step 7.2 remediation 1.1.1).
+ * (Phase 7 Step 7.2 remediation 1.1.2).
  */
 import type { MifBuyerSellerPressureAssessment } from "./types.js";
 import {
   MIF_BUYER_SELLER_PRESSURE_CONTRACT_ID,
   MIF_BUYER_SELLER_PRESSURE_ENGINE_ID,
+  MIF_BUYER_SELLER_PRESSURE_ENGINE_VERSION,
+  MIF_BUYER_SELLER_PRESSURE_CONTRACT_VERSION,
 } from "./contracts.js";
 
 export const MIF_TYPED_BUYER_SELLER_PRESSURE_EVIDENCE_CONTRACT_ID =
   "kwizera.mif.typed-buyer-seller-pressure-evidence.v1" as const;
-export const MIF_TYPED_BUYER_SELLER_PRESSURE_EVIDENCE_CONTRACT_VERSION = "1.1.1" as const;
+export const MIF_TYPED_BUYER_SELLER_PRESSURE_EVIDENCE_CONTRACT_VERSION = "1.1.2" as const;
 
 export type MifTypedBuyerSellerPressurePresence =
   | "PRESENT_CONFIRMED"
@@ -129,8 +131,8 @@ export function buildTypedBuyerSellerPressureEvidence(
   const producerTrusted =
     producerEngineId === MIF_BUYER_SELLER_PRESSURE_ENGINE_ID
     && producerContractId === MIF_BUYER_SELLER_PRESSURE_CONTRACT_ID
-    && !!producerEngineVersion
-    && !!producerContractVersion;
+    && producerEngineVersion === MIF_BUYER_SELLER_PRESSURE_ENGINE_VERSION
+    && producerContractVersion === MIF_BUYER_SELLER_PRESSURE_CONTRACT_VERSION;
 
   const measurable = assessment.measurablePressure === true;
   const confirmed =
@@ -179,7 +181,7 @@ export function buildTypedBuyerSellerPressureEvidence(
     observationOpenTimeSec: tip?.openTimeSec ?? null,
     observationEndSec: assessment.observationEndSec ?? tip?.openTimeSec ?? null,
     observationRevisionKey:
-      opts?.observationRevisionKey ?? assessment.sourceObservationRevisionKey ?? null,
+      assessment.sourceObservationRevisionKey ?? null,
     lastConfirmedClosedRevisionKey: assessment.lastConfirmedClosedRevisionKey ?? null,
     formingObservationRevisionKey: assessment.formingObservationRevisionKey ?? null,
     tipAvailableAtUtcSec: assessment.tipAvailableAtUtcSec ?? null,
