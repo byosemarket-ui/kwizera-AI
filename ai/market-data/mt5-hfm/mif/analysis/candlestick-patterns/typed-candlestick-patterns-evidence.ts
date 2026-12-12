@@ -1,7 +1,12 @@
 /**
- * Bounded typed A8 Candlestick Patterns evidence (Phase 8 Step 8.2 — 1.1.0).
+ * Bounded typed A8 Candlestick Patterns evidence (Phase 8 Step 8.2 — 1.2.0).
+ * Rejects unsupported producer metadata — never fills with defaults.
  */
-import type { MifCandlestickPatternsAssessment } from "./assess-candlestick-patterns.js";
+import type {
+  MifCandlestickGeometryMeasurements,
+  MifCandlestickPatternsAssessment,
+  MifCandlestickPublicationRole,
+} from "./assess-candlestick-patterns.js";
 import {
   MIF_CANDLESTICK_PATTERNS_CONTRACT_ID,
   MIF_CANDLESTICK_PATTERNS_CONTRACT_VERSION,
@@ -11,7 +16,7 @@ import {
 
 export const MIF_TYPED_CANDLESTICK_PATTERNS_EVIDENCE_CONTRACT_ID =
   "kwizera.mif.typed-candlestick-patterns-evidence.v1" as const;
-export const MIF_TYPED_CANDLESTICK_PATTERNS_EVIDENCE_CONTRACT_VERSION = "1.1.0" as const;
+export const MIF_TYPED_CANDLESTICK_PATTERNS_EVIDENCE_CONTRACT_VERSION = "1.2.0" as const;
 
 export type MifTypedCandlestickPatternsPresence =
   | "PRESENT_CONFIRMED"
@@ -20,6 +25,21 @@ export type MifTypedCandlestickPatternsPresence =
   | "NO_MATCH"
   | "WITHHELD"
   | "ABSENT";
+
+export interface MifTypedCandlestickPatternEvent {
+  patternId: string;
+  patternName: string;
+  geometryDirection: "BULLISH" | "BEARISH" | "NEUTRAL";
+  publicationRole: MifCandlestickPublicationRole;
+  logicalOccurrenceIdentity: string;
+  patternEventIdentity: string;
+  dependencyRevisionKeys: string[];
+  candleTimes: number[];
+  occurrenceOpenUtcSec: number | null;
+  maxDependencyAvailableAtUtcSec: number | null;
+  geometry: MifCandlestickGeometryMeasurements | null;
+  formationHint: string | null;
+}
 
 export interface MifTypedCandlestickPatternsEvidence {
   contractId: typeof MIF_TYPED_CANDLESTICK_PATTERNS_EVIDENCE_CONTRACT_ID;
@@ -44,59 +64,108 @@ export interface MifTypedCandlestickPatternsEvidence {
   currentPatternIds: string[];
   historicalPatternIds: string[];
   overlappingPatternIds: string[];
+  patternEvents: MifTypedCandlestickPatternEvent[];
   sourceObservationRevisionKey: string | null;
   lastConfirmedClosedRevisionKey: string | null;
   tipAvailableAtUtcSec: number | null;
+  currentFresh: boolean | null;
   geometryInterpretation: "GEOMETRY_ONLY";
   confirmedEligible: boolean;
   provisional: boolean;
   analyticalEligible: boolean;
+  currentEligible: boolean;
   withholdingReasons: string[];
   limitations: string[];
+  unsupportedProducer: boolean;
+}
+
+function supportedProducer(a: MifCandlestickPatternsAssessment): boolean {
+  return a.providerId != null
+    && a.engineId === MIF_CANDLESTICK_PATTERNS_ENGINE_ID
+    && a.engineVersion === MIF_CANDLESTICK_PATTERNS_ENGINE_VERSION
+    && a.contractId === MIF_CANDLESTICK_PATTERNS_CONTRACT_ID
+    && a.contractVersion === MIF_CANDLESTICK_PATTERNS_CONTRACT_VERSION
+    && typeof a.ruleVersion === "string"
+    && a.ruleVersion.length > 0;
+}
+
+function absent(
+  extras?: Partial<MifTypedCandlestickPatternsEvidence>,
+): MifTypedCandlestickPatternsEvidence {
+  return {
+    contractId: MIF_TYPED_CANDLESTICK_PATTERNS_EVIDENCE_CONTRACT_ID,
+    contractVersion: MIF_TYPED_CANDLESTICK_PATTERNS_EVIDENCE_CONTRACT_VERSION,
+    presence: "ABSENT",
+    producerEngineId: null,
+    producerEngineVersion: null,
+    producerContractId: null,
+    producerContractVersion: null,
+    ruleVersion: null,
+    assessmentId: null,
+    inputIdentity: null,
+    consumedSeriesContentIdentity: null,
+    admissionLineageIdentity: null,
+    providerId: null,
+    providerSymbol: null,
+    timeframe: null,
+    consumerAsOfSec: null,
+    qualityStatus: null,
+    status: null,
+    tipPublicationRole: null,
+    currentPatternIds: [],
+    historicalPatternIds: [],
+    overlappingPatternIds: [],
+    patternEvents: [],
+    sourceObservationRevisionKey: null,
+    lastConfirmedClosedRevisionKey: null,
+    tipAvailableAtUtcSec: null,
+    currentFresh: null,
+    geometryInterpretation: "GEOMETRY_ONLY",
+    confirmedEligible: false,
+    provisional: false,
+    analyticalEligible: false,
+    currentEligible: false,
+    withholdingReasons: ["assessment_absent"],
+    limitations: ["Candlestick geometry — not a trade signal"],
+    unsupportedProducer: false,
+    ...extras,
+  };
 }
 
 export function buildTypedCandlestickPatternsEvidence(
   assessment: MifCandlestickPatternsAssessment | null | undefined,
 ): MifTypedCandlestickPatternsEvidence {
-  if (!assessment) {
-    return {
-      contractId: MIF_TYPED_CANDLESTICK_PATTERNS_EVIDENCE_CONTRACT_ID,
-      contractVersion: MIF_TYPED_CANDLESTICK_PATTERNS_EVIDENCE_CONTRACT_VERSION,
-      presence: "ABSENT",
-      producerEngineId: null,
-      producerEngineVersion: null,
-      producerContractId: null,
-      producerContractVersion: null,
-      ruleVersion: null,
-      assessmentId: null,
-      inputIdentity: null,
-      consumedSeriesContentIdentity: null,
-      admissionLineageIdentity: null,
-      providerId: null,
-      providerSymbol: null,
-      timeframe: null,
-      consumerAsOfSec: null,
-      qualityStatus: null,
-      status: null,
-      tipPublicationRole: null,
-      currentPatternIds: [],
-      historicalPatternIds: [],
-      overlappingPatternIds: [],
-      sourceObservationRevisionKey: null,
-      lastConfirmedClosedRevisionKey: null,
-      tipAvailableAtUtcSec: null,
-      geometryInterpretation: "GEOMETRY_ONLY",
-      confirmedEligible: false,
-      provisional: false,
-      analyticalEligible: false,
-      withholdingReasons: ["assessment_absent"],
-      limitations: ["Candlestick geometry — not a trade signal"],
-    };
+  if (!assessment) return absent();
+
+  if (!supportedProducer(assessment)) {
+    return absent({
+      presence: "WITHHELD",
+      assessmentId: assessment.assessmentId ?? null,
+      inputIdentity: assessment.inputIdentity ?? null,
+      producerEngineId: assessment.engineId ?? null,
+      producerEngineVersion: assessment.engineVersion ?? null,
+      producerContractId: assessment.contractId ?? null,
+      producerContractVersion: assessment.contractVersion ?? null,
+      ruleVersion: assessment.ruleVersion ?? null,
+      withholdingReasons: ["UNSUPPORTED_PRODUCER_METADATA"],
+      unsupportedProducer: true,
+    });
   }
 
   let presence: MifTypedCandlestickPatternsPresence;
-  if (assessment.tipPublicationRole === "WITHHELD" || assessment.status === "DEGRADED" || assessment.status === "BLOCKED") {
-    presence = "WITHHELD";
+  if (
+    assessment.tipPublicationRole === "WITHHELD"
+    || assessment.status === "DEGRADED"
+    || assessment.status === "BLOCKED"
+    || assessment.currentFresh === false
+  ) {
+    presence = assessment.historicalPatternIds.length > 0
+      ? "PRESENT_HISTORICAL"
+      : "WITHHELD";
+    // When current is withheld but historical exists, prefer HISTORICAL presence for analytical use.
+    if (assessment.tipPublicationRole === "WITHHELD" && assessment.historicalPatternIds.length > 0) {
+      presence = "PRESENT_HISTORICAL";
+    }
   } else if (assessment.tipPublicationRole === "CURRENT_PROVISIONAL" || assessment.provisional) {
     presence = "PRESENT_PROVISIONAL";
   } else if (assessment.currentPatternIds.length > 0 && assessment.confirmedEligible) {
@@ -105,7 +174,7 @@ export function buildTypedCandlestickPatternsEvidence(
     presence = "PRESENT_PROVISIONAL";
   } else if (assessment.historicalPatternIds.length > 0) {
     presence = "PRESENT_HISTORICAL";
-  } else if (assessment.status === "NO_MATCH") {
+  } else if (assessment.status === "NO_MATCH" || assessment.tipPublicationRole === "NO_MATCH") {
     presence = "NO_MATCH";
   } else {
     presence = "WITHHELD";
@@ -117,14 +186,34 @@ export function buildTypedCandlestickPatternsEvidence(
     || presence === "PRESENT_PROVISIONAL"
     || presence === "NO_MATCH";
 
+  const currentEligible =
+    assessment.confirmedEligible === true
+    && assessment.currentFresh !== false
+    && (presence === "PRESENT_CONFIRMED" || presence === "PRESENT_PROVISIONAL");
+
+  const patternEvents: MifTypedCandlestickPatternEvent[] = (assessment.detections ?? []).map((d) => ({
+    patternId: d.patternId,
+    patternName: d.patternName,
+    geometryDirection: d.geometryDirection,
+    publicationRole: d.publicationRole,
+    logicalOccurrenceIdentity: d.logicalOccurrenceIdentity,
+    patternEventIdentity: d.patternEventIdentity,
+    dependencyRevisionKeys: [...d.dependencyRevisionKeys],
+    candleTimes: [...d.candleTimes],
+    occurrenceOpenUtcSec: d.occurrenceOpenUtcSec,
+    maxDependencyAvailableAtUtcSec: d.maxDependencyAvailableAtUtcSec,
+    geometry: d.geometry,
+    formationHint: d.publicationRole === "CURRENT_PROVISIONAL" ? "FORMING_OR_CANDIDATE" : null,
+  }));
+
   return {
     contractId: MIF_TYPED_CANDLESTICK_PATTERNS_EVIDENCE_CONTRACT_ID,
     contractVersion: MIF_TYPED_CANDLESTICK_PATTERNS_EVIDENCE_CONTRACT_VERSION,
     presence,
-    producerEngineId: assessment.engineId || MIF_CANDLESTICK_PATTERNS_ENGINE_ID,
-    producerEngineVersion: assessment.engineVersion || MIF_CANDLESTICK_PATTERNS_ENGINE_VERSION,
-    producerContractId: assessment.contractId || MIF_CANDLESTICK_PATTERNS_CONTRACT_ID,
-    producerContractVersion: assessment.contractVersion || MIF_CANDLESTICK_PATTERNS_CONTRACT_VERSION,
+    producerEngineId: assessment.engineId,
+    producerEngineVersion: assessment.engineVersion,
+    producerContractId: assessment.contractId,
+    producerContractVersion: assessment.contractVersion,
     ruleVersion: assessment.ruleVersion,
     assessmentId: assessment.assessmentId,
     inputIdentity: assessment.inputIdentity,
@@ -140,14 +229,18 @@ export function buildTypedCandlestickPatternsEvidence(
     currentPatternIds: [...assessment.currentPatternIds],
     historicalPatternIds: [...assessment.historicalPatternIds],
     overlappingPatternIds: [...assessment.overlappingPatternIds],
+    patternEvents,
     sourceObservationRevisionKey: assessment.sourceObservationRevisionKey,
     lastConfirmedClosedRevisionKey: assessment.lastConfirmedClosedRevisionKey,
     tipAvailableAtUtcSec: assessment.tipAvailableAtUtcSec,
+    currentFresh: assessment.currentFresh ?? null,
     geometryInterpretation: "GEOMETRY_ONLY",
     confirmedEligible: assessment.confirmedEligible,
     provisional: assessment.provisional,
     analyticalEligible,
+    currentEligible,
     withholdingReasons: [...assessment.withholdingReasons],
     limitations: [...assessment.limitations],
+    unsupportedProducer: false,
   };
 }

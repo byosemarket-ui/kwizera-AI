@@ -1112,43 +1112,49 @@ export function adaptCandlestickPatternsToEvidence(
   opts?: { analysisId?: string | null; runId?: string | null; snapshotId?: string | null },
 ): MifUnifiedMarketEvidence {
   const detections = assessment.detections ?? [];
+  // Prefer current roles only for directional aggregate — never promote historical as current.
   const primary =
     detections.find((d) => d.publicationRole === "CURRENT_CONFIRMED_CLOSED")
     ?? detections.find((d) => d.publicationRole === "CURRENT_PROVISIONAL")
-    ?? detections.find((d) => d.publicationRole === "HISTORICAL")
-    ?? detections[0]
     ?? null;
-  const legacyDirection = (primary as { direction?: string } | null)?.direction;
-  const geometryDirection = primary?.geometryDirection ?? legacyDirection;
+  const historicalOnly =
+    !primary && detections.some((d) => d.publicationRole === "HISTORICAL");
+  const geometryDirection = primary?.geometryDirection;
   const direction: MifEvidenceDirection =
-    geometryDirection === "BULLISH" || geometryDirection === "BEARISH"
+    primary
+    && (geometryDirection === "BULLISH" || geometryDirection === "BEARISH")
       ? geometryDirection
       : "NEUTRAL";
 
-  const endSec = primary?.candleTimes?.[primary.candleTimes.length - 1] ?? null;
-  const eventTime = endSec != null && Number.isFinite(endSec)
-    ? new Date(endSec * 1000).toISOString()
+  // Prefer comparable UTC occurrence when present; do not treat raw broker open as proven UTC.
+  const occurrenceUtc = primary?.occurrenceOpenUtcSec
+    ?? (historicalOnly
+      ? detections.find((d) => d.publicationRole === "HISTORICAL")?.occurrenceOpenUtcSec ?? null
+      : null);
+  const eventTime = occurrenceUtc != null && Number.isFinite(occurrenceUtc)
+    ? new Date(occurrenceUtc * 1000).toISOString()
     : null;
+
+  // Availability from actual required dependency revisions of the selected event.
   const availSec =
-    assessment.tipAvailableAtUtcSec != null
-    && Number.isFinite(assessment.tipAvailableAtUtcSec)
-    && assessment.tipAvailableAtUtcSec > 0
-      ? assessment.tipAvailableAtUtcSec
+    primary?.maxDependencyAvailableAtUtcSec != null
+    && Number.isFinite(primary.maxDependencyAvailableAtUtcSec)
+    && primary.maxDependencyAvailableAtUtcSec > 0
+      ? primary.maxDependencyAvailableAtUtcSec
       : null;
+  // Schema requires observedAt. Prefer dependency availability; else assessment generation
+  // with explicit UNKNOWN measurement — never fabricate from tip open or raw candleTimes.
   const observedAt = availSec != null
     ? new Date(availSec * 1000).toISOString()
-    : assessment.assessmentTimestamp && assessment.assessmentTimestamp !== "STRICT_CUTOFF_REQUIRED"
-      ? assessment.assessmentTimestamp
-      : assessment.assessmentGeneratedAt;
+    : assessment.assessmentGeneratedAt;
 
   let candleStatus: "CLOSED" | "FORMING" | "UNKNOWN" = "UNKNOWN";
   if (assessment.tipPublicationRole === "CURRENT_PROVISIONAL") candleStatus = "FORMING";
-  else if (
-    assessment.tipPublicationRole === "CURRENT_CONFIRMED_CLOSED"
-    || assessment.tipPublicationRole === "HISTORICAL"
-  ) {
-    candleStatus = "CLOSED";
-  }
+  else if (assessment.tipPublicationRole === "CURRENT_CONFIRMED_CLOSED") candleStatus = "CLOSED";
+  else if (historicalOnly) candleStatus = "CLOSED";
+
+  const eventIds = detections.map((d) => d.patternEventIdentity).join(",");
+  const depKeys = (primary?.dependencyRevisionKeys ?? []).join(",");
 
   return buildUnifiedEvidence({
     sourceEngine: assessment.engineId,
@@ -1165,6 +1171,9 @@ export function adaptCandlestickPatternsToEvidence(
       ...(assessment.limitations ?? []),
       "GEOMETRY_ONLY",
       `tipPublicationRole=${assessment.tipPublicationRole ?? "UNKNOWN"}`,
+      ...(availSec == null ? ["OBSERVATION_AVAILABILITY_UNKNOWN"] : []),
+      ...(occurrenceUtc == null && primary ? ["COMPARABLE_OCCURRENCE_UTC_UNKNOWN"] : []),
+      ...(historicalOnly ? ["HISTORICAL_ONLY_NO_CURRENT_DIRECTION"] : []),
     ],
     measurements: [
       { id: "status", name: "status", value: assessment.status, unit: null, note: null },
@@ -1174,6 +1183,13 @@ export function adaptCandlestickPatternsToEvidence(
         value: assessment.tipPublicationRole ?? null,
         unit: null,
         note: null,
+      },
+      {
+        id: "currentFresh",
+        name: "currentFresh",
+        value: assessment.currentFresh ?? null,
+        unit: null,
+        note: "null_when_context_absent",
       },
       {
         id: "currentPatternIds",
@@ -1188,6 +1204,27 @@ export function adaptCandlestickPatternsToEvidence(
         value: (assessment.historicalPatternIds ?? []).join(","),
         unit: null,
         note: "not_current",
+      },
+      {
+        id: "patternEventIdentities",
+        name: "patternEventIdentities",
+        value: eventIds,
+        unit: null,
+        note: "material_event_ids",
+      },
+      {
+        id: "primaryDependencyRevisionKeys",
+        name: "primaryDependencyRevisionKeys",
+        value: depKeys || null,
+        unit: null,
+        note: primary ? "primary_current_event" : "no_current_primary",
+      },
+      {
+        id: "maxDependencyAvailableAtUtcSec",
+        name: "maxDependencyAvailableAtUtcSec",
+        value: availSec,
+        unit: "unix_sec",
+        note: availSec == null ? "UNKNOWN" : "from_dependencies",
       },
       {
         id: "sourceObservationRevisionKey",
@@ -1209,6 +1246,13 @@ export function adaptCandlestickPatternsToEvidence(
         value: "GEOMETRY_ONLY",
         unit: null,
         note: "not_reversal_confirmation",
+      },
+      {
+        id: "assessmentGeneratedAt",
+        name: "assessmentGeneratedAt",
+        value: assessment.assessmentGeneratedAt,
+        unit: "iso8601",
+        note: "not_observation_availability",
       },
     ],
     score: {
@@ -1236,6 +1280,7 @@ export function adaptCandlestickPatternsToEvidence(
       consumedSeriesContentIdentity: assessment.consumedSeriesContentIdentity,
       currentPatternIds: assessment.currentPatternIds,
       tipRev: assessment.sourceObservationRevisionKey,
+      currentFresh: assessment.currentFresh,
     },
   });
 }

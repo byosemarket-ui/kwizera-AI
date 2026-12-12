@@ -4409,6 +4409,11 @@ export async function handleMt5HfmMifApi(
           requireAsOfApplicability: true,
           admissionMode: "strict",
           includeForming: false,
+          currentContext: pressureCurrentContext(
+            adaptHfmHistoricalBars(hist.bars, { symbol, timeframe: tf }).candles,
+            hist.freshness,
+            getHfmQuoteService().getQuote(symbol)?.status ?? null,
+          ),
         });
         const regime = assessMifMarketRegime({
           candles,

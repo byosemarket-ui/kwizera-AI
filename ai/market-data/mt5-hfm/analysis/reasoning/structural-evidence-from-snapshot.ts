@@ -316,6 +316,11 @@ export function buildTypedStructuralEvidenceFromChartsSnapshot(input: {
 
   let typedCandlestickPatterns: MifTypedCandlestickPatternsEvidence | null = null;
   try {
+    const seriesFreshnessCsp = input.snapshot.timeframes?.[preferred]?.freshness ?? null;
+    const quoteCsp = input.snapshot.quote;
+    const feedStatusCsp = quoteCsp?.marketSessionState === "MARKET_CLOSED"
+      ? "MARKET_CLOSED"
+      : (quoteCsp?.freshness ?? null);
     const csp = assessMifCandlestickPatterns({
       candles: [...candles],
       providerSymbol: String(input.snapshot.symbol || "").toUpperCase(),
@@ -325,6 +330,11 @@ export function buildTypedStructuralEvidenceFromChartsSnapshot(input: {
       requireAsOfApplicability: true,
       admissionMode: "strict",
       includeForming: false,
+      currentContext: pressureCurrentContext(
+        candles,
+        seriesFreshnessCsp,
+        feedStatusCsp,
+      ),
     });
     typedCandlestickPatterns = buildTypedCandlestickPatternsEvidence(csp);
     if (!typedCandlestickPatterns.confirmedEligible && csp.status !== "NO_MATCH") {

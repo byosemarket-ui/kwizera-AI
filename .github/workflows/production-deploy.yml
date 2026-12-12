@@ -148,6 +148,8 @@ jobs:
         run: >
           npx vitest run
           tests/unit/ai/market-data/mt5-hfm-phase8-step82-candlestick.test.ts
+          tests/unit/ai/market-data/mt5-hfm-phase8-step82-final-bounded-12tf.test.ts
+          tests/unit/ai/market-data/mt5-hfm-phase8-step82-final-bounded-http.test.ts
           tests/unit/ai/forex-patterns/forex-patterns-phase38c.test.ts
           tests/unit/ai/market-data/mt5-hfm-phase06-deep-technical-intelligence.test.ts
           tests/unit/ai/market-data/mt5-hfm-engine-evidence-delivery.test.ts

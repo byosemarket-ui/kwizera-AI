@@ -6,9 +6,7 @@
 import {
   bodyEngulfs,
   bodyMidpoint,
-  bodyRatio,
-  isZeroRange,
-  measureCandle,
+  tryMeasureCandle,
 } from "./geometry.js";
 import type { PatternCandle, PatternDirection, PatternRuleParams } from "./types.js";
 
@@ -32,16 +30,15 @@ function fmt(n: number): string {
 }
 
 export function matchDoji(candle: PatternCandle, params: PatternRuleParams): PatternMatch | null {
-  if (isZeroRange(candle, params)) return null;
-  const ratio = bodyRatio(candle, params);
-  if (ratio == null || ratio > params.dojiBodyMaxRatio) return null;
-  const g = measureCandle(candle, params);
+  const g = tryMeasureCandle(candle, params);
+  if (!g || g.bodyToRange == null) return null;
+  if (g.bodyToRange > params.dojiBodyMaxRatio) return null;
   return {
     patternId: "doji",
     patternName: "Doji",
     direction: "NEUTRAL",
     evidence: [
-      `body/range=${fmt(ratio)} <= dojiBodyMaxRatio=${params.dojiBodyMaxRatio}`,
+      `body/range=${fmt(g.bodyToRange)} <= dojiBodyMaxRatio=${params.dojiBodyMaxRatio}`,
       `range=${fmt(g.range)} > 0`,
     ],
     confirmationRequirement: "Candle must be closed for CONFIRMED status.",
@@ -52,12 +49,9 @@ export function matchDoji(candle: PatternCandle, params: PatternRuleParams): Pat
 }
 
 export function matchHammer(candle: PatternCandle, params: PatternRuleParams): PatternMatch | null {
-  if (isZeroRange(candle, params)) return null;
-  const g = measureCandle(candle, params);
-  // v1.1: zero-body must not satisfy wick×body thresholds vacuously as a directional hammer.
-  if (!(g.body > 0) || !(g.range > 0) || !Number.isFinite(g.body) || !Number.isFinite(g.range)) {
-    return null;
-  }
+  const g = tryMeasureCandle(candle, params);
+  // v1.2: invalid/non-finite geometry and zero-body excluded from directional hammer.
+  if (!g || !(g.body > 0) || !(g.range > 0)) return null;
   const ratio = g.body / g.range;
   if (!Number.isFinite(ratio) || ratio > params.hammerBodyMaxRatio) return null;
   if (g.lowerWick < params.hammerLowerWickMinRatio * g.body) return null;
@@ -85,12 +79,9 @@ export function matchHammer(candle: PatternCandle, params: PatternRuleParams): P
 }
 
 export function matchShootingStar(candle: PatternCandle, params: PatternRuleParams): PatternMatch | null {
-  if (isZeroRange(candle, params)) return null;
-  const g = measureCandle(candle, params);
-  // v1.1: zero-body must not vacuously match directional shooting-star geometry.
-  if (!(g.body > 0) || !(g.range > 0) || !Number.isFinite(g.body) || !Number.isFinite(g.range)) {
-    return null;
-  }
+  const g = tryMeasureCandle(candle, params);
+  // v1.2: invalid/non-finite geometry and zero-body excluded from directional shooting-star.
+  if (!g || !(g.body > 0) || !(g.range > 0)) return null;
   const ratio = g.body / g.range;
   if (!Number.isFinite(ratio) || ratio > params.shootingStarBodyMaxRatio) return null;
   if (g.upperWick < params.shootingStarUpperWickMinRatio * g.body) return null;
@@ -122,12 +113,12 @@ export function matchBullishEngulfing(
   current: PatternCandle,
   params: PatternRuleParams,
 ): PatternMatch | null {
-  if (isZeroRange(prior, params) || isZeroRange(current, params)) return null;
-  const g0 = measureCandle(prior, params);
-  const g1 = measureCandle(current, params);
-  if (!g0.isBearish || !g1.isBullish) return null;
+  const g0 = tryMeasureCandle(prior, params);
+  const g1 = tryMeasureCandle(current, params);
+  if (!g0 || !g1 || !g0.isBearish || !g1.isBullish) return null;
   const r0 = g0.body / g0.range;
   const r1 = g1.body / g1.range;
+  if (!Number.isFinite(r0) || !Number.isFinite(r1)) return null;
   if (r0 < params.engulfingMinBodyRatio || r1 < params.engulfingMinBodyRatio) return null;
   if (!bodyEngulfs(current, prior)) return null;
   return {
@@ -153,12 +144,12 @@ export function matchBearishEngulfing(
   current: PatternCandle,
   params: PatternRuleParams,
 ): PatternMatch | null {
-  if (isZeroRange(prior, params) || isZeroRange(current, params)) return null;
-  const g0 = measureCandle(prior, params);
-  const g1 = measureCandle(current, params);
-  if (!g0.isBullish || !g1.isBearish) return null;
+  const g0 = tryMeasureCandle(prior, params);
+  const g1 = tryMeasureCandle(current, params);
+  if (!g0 || !g1 || !g0.isBullish || !g1.isBearish) return null;
   const r0 = g0.body / g0.range;
   const r1 = g1.body / g1.range;
+  if (!Number.isFinite(r0) || !Number.isFinite(r1)) return null;
   if (r0 < params.engulfingMinBodyRatio || r1 < params.engulfingMinBodyRatio) return null;
   if (!bodyEngulfs(current, prior)) return null;
   return {
@@ -191,12 +182,12 @@ function softStarMiddleOk(
   third: PatternCandle,
   params: PatternRuleParams,
 ): { ok: boolean; evidence: string[] } {
-  if (isZeroRange(middle, params)) {
+  const gm = tryMeasureCandle(middle, params);
+  if (!gm || !(gm.range > 0)) {
     return { ok: false, evidence: [] };
   }
-  const gm = measureCandle(middle, params);
   const middleRatio = gm.body / gm.range;
-  if (middleRatio > params.starMiddleBodyMaxRatio) {
+  if (!Number.isFinite(middleRatio) || middleRatio > params.starMiddleBodyMaxRatio) {
     return { ok: false, evidence: [] };
   }
 
@@ -240,24 +231,17 @@ export function matchMorningStar(
   third: PatternCandle,
   params: PatternRuleParams,
 ): PatternMatch | null {
-  if (
-    isZeroRange(first, params)
-    || isZeroRange(middle, params)
-    || isZeroRange(third, params)
-  ) {
-    return null;
-  }
-  const g0 = measureCandle(first, params);
-  const g2 = measureCandle(third, params);
-  if (!g0.isBearish || !g2.isBullish) return null;
+  const g0 = tryMeasureCandle(first, params);
+  const g2 = tryMeasureCandle(third, params);
+  if (!g0 || !g2 || !g0.isBearish || !g2.isBullish) return null;
   const r0 = g0.body / g0.range;
-  if (r0 < params.engulfingMinBodyRatio) return null;
+  if (!Number.isFinite(r0) || r0 < params.engulfingMinBodyRatio) return null;
 
   const mid = softStarMiddleOk(first, middle, third, params);
   if (!mid.ok) return null;
 
   const midpoint = bodyMidpoint(first);
-  if (third.close < midpoint) return null;
+  if (midpoint == null || !Number.isFinite(third.close) || third.close < midpoint) return null;
 
   return {
     patternId: "morning_star",
@@ -287,24 +271,17 @@ export function matchEveningStar(
   third: PatternCandle,
   params: PatternRuleParams,
 ): PatternMatch | null {
-  if (
-    isZeroRange(first, params)
-    || isZeroRange(middle, params)
-    || isZeroRange(third, params)
-  ) {
-    return null;
-  }
-  const g0 = measureCandle(first, params);
-  const g2 = measureCandle(third, params);
-  if (!g0.isBullish || !g2.isBearish) return null;
+  const g0 = tryMeasureCandle(first, params);
+  const g2 = tryMeasureCandle(third, params);
+  if (!g0 || !g2 || !g0.isBullish || !g2.isBearish) return null;
   const r0 = g0.body / g0.range;
-  if (r0 < params.engulfingMinBodyRatio) return null;
+  if (!Number.isFinite(r0) || r0 < params.engulfingMinBodyRatio) return null;
 
   const mid = softStarMiddleOk(first, middle, third, params);
   if (!mid.ok) return null;
 
   const midpoint = bodyMidpoint(first);
-  if (third.close > midpoint) return null;
+  if (midpoint == null || !Number.isFinite(third.close) || third.close > midpoint) return null;
 
   return {
     patternId: "evening_star",

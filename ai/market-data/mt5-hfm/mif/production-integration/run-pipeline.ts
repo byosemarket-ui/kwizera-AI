@@ -306,6 +306,7 @@ function assessOneTf(input: {
     requireAsOfApplicability: true,
     admissionMode: "strict",
     includeForming: false,
+    currentContext: input.pressureCurrentContext,
   });
   const regime = assessMifMarketRegime({
     candles: [...input.candles],
@@ -1065,7 +1066,12 @@ export function runMifHfmOpportunityPipelineFromSeries(
           chartPatterns: b.chartPatterns,
           harmonic: b.harmonic,
           unified: b.unified,
-          candlestickPatternIds: b.candlestickPatterns.currentPatternIds,
+          // DTI current directional context: only confirmed-current A8 IDs (not historical/withheld).
+          candlestickPatternIds:
+            b.candlestickPatterns.confirmedEligible === true
+            && b.candlestickPatterns.currentFresh !== false
+              ? b.candlestickPatterns.currentPatternIds
+              : [],
         };
       }),
   });

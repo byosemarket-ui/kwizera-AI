@@ -267,6 +267,25 @@ describe("Phase 47A — XAU/USD contract metadata", () => {
     expect(spec.marginPerLotAccount).toBe(75);
   });
 
+  it("preserves incomplete PointSize+PipCost+mmrPerLot without BaseUnitSize (fail-closed)", () => {
+    // Original incomplete-metadata scenario: without BaseUnitSize the XAU ounce_contract
+    // multiplier cannot resolve — must not invent verified sizing (PR #18 integrity).
+    const incomplete = contractSpecFromForexConnectMetadata({
+      instrumentId: "XAU/USD",
+      metadata: {
+        pointSize: 0.01,
+        pipCost: 0.1,
+        mmrPerLot: 75,
+        MMR: 75,
+      },
+      instrumentTypeLabel: "Bullion",
+      quoteCurrency: "USD",
+    });
+    expect(incomplete.verified).toBe(false);
+    expect(incomplete.marginRate).toBeNull();
+    expect(incomplete.unavailableReason ?? "").toMatch(/incomplete|PointSize|BaseUnitSize|ContractMultiplier|never invented/i);
+  });
+
   it("wires sidecar TradingSettings fields and enrich metadata fetch", () => {
     const sidecar = read("services/forexconnect-sidecar/server.py");
     const provider = read("ai/market-data/forexconnect/provider.ts");
