@@ -2176,6 +2176,14 @@ export function buildProductionEvidenceRefs(
           null,
           "all_dependency_availability_required",
         ),
+        meas(
+          "maxDependencyAvailableAtUtcSec",
+          primaryCspDet?.availabilityComplete === true
+            ? (primaryCspDet?.maxDependencyAvailableAtUtcSec ?? null)
+            : null,
+          "unix_sec",
+          "null_when_availability_incomplete_never_assessment_or_open_time",
+        ),
         meas("evaluationScope", (csp as { evaluationScope?: string }).evaluationScope ?? null, null, null),
         meas("tipBody", tipGeom?.body ?? null, "price", null),
         meas("tipRange", tipGeom?.range ?? null, "price", null),

@@ -395,6 +395,16 @@ describe("P8-S82 final bounded MIF mocked HTTP with A8", () => {
     expect(cspSummary?.producerHints?.tipPublicationRole).toBe("CURRENT_CONFIRMED_CLOSED");
     expect(cspSummary?.producerHints?.evaluationScope).toBe("LIVE_CURRENT");
     expect(cspSummary?.producerHints?.availabilityComplete).toBe(true);
+    expect(cspSummary?.producerHints?.maxDependencyAvailableAtUtcSec).toBe(
+      tipDetection!.maxDependencyAvailableAtUtcSec,
+    );
+    expect(cspSummary?.producerHints?.maxDependencyAvailableAtUtcSec).not.toBeNull();
+    expect(cspSummary?.producerHints?.occurrenceOpenUtcSec).toBe(
+      tipDetection!.occurrenceOpenUtcSec,
+    );
+    expect(cspSummary?.producerHints?.occurrenceCloseUtcSec).toBe(
+      tipDetection!.occurrenceCloseUtcSec,
+    );
     expect(String(cspSummary?.producerHints?.patternEventIdentities ?? "")).toBe(
       tipDetection!.patternEventIdentity,
     );
@@ -409,6 +419,11 @@ describe("P8-S82 final bounded MIF mocked HTTP with A8", () => {
     expect(depGeomHints[1]?.body).toBe(tipDetection!.dependencyGeometries[1]!.body);
     expect(cspSummary?.producerHints?.tipBody).toEqual(tipDetection!.geometry!.body);
     expect(cspSummary?.producerHints?.tipRange).toEqual(tipDetection!.geometry!.range);
+    // Intercepted HTTP alone must carry exact selected-event availability + identities.
+    expect(httpText).toContain(String(tipDetection!.maxDependencyAvailableAtUtcSec));
+    expect(httpText).toContain(String(cspAssess!.assessmentId));
+    expect(httpText).toContain(String(cspAssess!.inputIdentity));
+    expect(httpText).toMatch(/CURRENT_CONFIRMED_CLOSED/);
 
     expect(
       validateAndGroundMifAiReasoningOutput(
@@ -682,24 +697,26 @@ describe("P8-S82 final bounded Charts multimodal mocked HTTP with A8", () => {
     expect(engineHttp).toBe(1);
     expect(interceptedBody).toMatch(/image_url/);
     expect(interceptedBody).toContain(prepared.typedCandlestickPatterns!.assessmentId!);
-    const typedTip =
-      prepared.typedCandlestickPatterns!.patternEvents.find(
-        (e) => e.patternId === "hammer" || e.publicationRole === "CURRENT_CONFIRMED_CLOSED",
-      ) ?? prepared.typedCandlestickPatterns!.patternEvents.at(-1);
-    expect(typedTip?.patternEventIdentity).toBeTruthy();
-    expect(typedTip?.publicationRole).toBe("CURRENT_CONFIRMED_CLOSED");
-    expect(typedTip?.dependencyGeometries?.length).toBe(typedTip?.dependencyRevisionKeys.length);
+    const typedTip = prepared.typedCandlestickPatterns!.patternEvents.find(
+      (e) => e.publicationRole === "CURRENT_CONFIRMED_CLOSED",
+    );
+    expect(typedTip, "positive fixture must expose CURRENT_CONFIRMED_CLOSED tip event").toBeTruthy();
+    expect(typedTip!.patternEventIdentity).toBeTruthy();
+    expect(typedTip!.dependencyGeometries.length).toBe(typedTip!.dependencyRevisionKeys.length);
+    expect(typedTip!.availabilityComplete).toBe(true);
+    expect(typedTip!.maxDependencyAvailableAtUtcSec).not.toBeNull();
     expect(interceptedBody).toContain(typedTip!.patternEventIdentity);
     for (const key of typedTip!.dependencyRevisionKeys) {
       expect(interceptedBody).toContain(key);
     }
     expect(interceptedBody).toContain(String(typedTip!.dependencyGeometries[0]!.body));
+    expect(interceptedBody).toContain(String(typedTip!.maxDependencyAvailableAtUtcSec));
     expect(interceptedBody).toMatch(/GEOMETRY_ONLY/);
     expect(interceptedBody).toMatch(/1\.2\.2/);
     expect(interceptedBody).toMatch(/CURRENT_CONFIRMED_CLOSED/);
 
     // Invalid mocked provider response through actual reasoning-engine rejection path.
-    // Engine may fusion-fallback after rejecting model schema — prove rejection lineage.
+    // Engine may apply documented fusion fallback after schema rejection — prove lineage.
     const badRaw = { schemaVersion: "wrong", placesOrders: true };
     expect(
       validateHfmReasoningModelResponse({
@@ -735,18 +752,26 @@ describe("P8-S82 final bounded Charts multimodal mocked HTTP with A8", () => {
     expect(invalidHttp).toBeGreaterThanOrEqual(1);
     const invalidBlob = JSON.stringify(invalidRecord);
     expect(invalidBlob).toMatch(
-      /MODEL_VALIDATION_FAILED|FUSION_FALLBACK_AFTER_MODEL_VALIDATION_FAILURE|schema|placesOrders|FAILED|validation/i,
+      /MODEL_VALIDATION_FAILED|FUSION_FALLBACK_AFTER_MODEL_VALIDATION_FAILURE/,
     );
 
+    // Denied admission: dedicated spy must observe zero OpenAI dispatch calls.
     __resetReasoningJobStateForTests();
-    engineHttp = 0;
+    let deniedHttp = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        deniedHttp += 1;
+        return new Response("should_not_dispatch", { status: 500 });
+      }),
+    );
     vi.spyOn(reasoningContextGate, "loadAndValidateHfmReasoningContext").mockResolvedValue({
       ok: false,
       code: "AI_NOT_APPROVED",
       message: "dataQuality BLOCKED / approvedForAiReasoning=false",
     } as never);
     const denied = await runHfmAiReasoning({ contextId: "snap-p82-deny" });
-    expect(engineHttp).toBe(0);
+    expect(deniedHttp).toBe(0);
     expect(String(denied.status)).toMatch(/FAIL|BLOCK|DENY|ERROR|REJECT/i);
   });
 });
