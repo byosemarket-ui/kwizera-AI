@@ -918,6 +918,10 @@ export function buildProductionEvidenceRefs(
               meas("swingLineage", input.chartPatterns!.swingLineage ?? null, null, null),
               meas("patternIdentity", first.patternIdentity ?? first.detectionIdentity, null, null),
               meas("correlationGroupId", first.correlationGroupId ?? null, null, null),
+              meas("geometryAvailableAtSec", first.geometryAvailableAtSec ?? null, null, null),
+              meas("necklinePrice", first.neckline?.priceAtEnd ?? first.neckline?.priceAtStart ?? null, null, null),
+              meas("necklineTimeSec", first.neckline?.timeSecEnd ?? first.neckline?.timeSecStart ?? null, null, null),
+              meas("pivotRoles", first.pivots.map((p) => p.role).join(","), null, null),
             );
           } else if (input.chartPatterns) {
             presence = "ABSENT";

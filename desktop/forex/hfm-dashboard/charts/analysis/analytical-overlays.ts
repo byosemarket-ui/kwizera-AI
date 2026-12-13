@@ -117,9 +117,9 @@ export function buildAnalyticalOverlays(input: {
     }
     const kindRaw = String(ev.kind ?? "").toUpperCase();
     let kind: HfmAnalyticalOverlayKind = "STRUCTURE";
-    if (/SUPPORT|LOW/.test(kindRaw)) kind = "SUPPORT";
-    else if (/RESIST|HIGH/.test(kindRaw)) kind = "RESISTANCE";
-    else if (/BOS|CHOCH|STRUCTURE/.test(kindRaw)) kind = "STRUCTURE";
+    if (/SUPPORT/.test(kindRaw) && !/NECKLINE/.test(kindRaw)) kind = "SUPPORT";
+    else if (/RESIST/.test(kindRaw)) kind = "RESISTANCE";
+    else if (/NECKLINE|TRIANGLE|PATTERN|BOS|CHOCH|STRUCTURE/.test(kindRaw)) kind = "STRUCTURE";
     else continue; // skip unrelated evidence kinds for overlays
     const key = `${kind}:${ev.price}`;
     if (seen.has(key)) continue;

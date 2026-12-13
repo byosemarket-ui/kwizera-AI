@@ -356,6 +356,9 @@ const CHART_PATTERN_WIRE_MEASUREMENT_IDS = new Set([
   "patternIdentity",
   "correlationGroupId",
   "geometryAvailableAtSec",
+  "necklinePrice",
+  "necklineTimeSec",
+  "pivotRoles",
 ]);
 
 const CSP_WIRE_MEASUREMENT_IDS = new Set([
