@@ -358,6 +358,7 @@ const CSP_WIRE_MEASUREMENT_IDS = new Set([
   "occurrenceOpenUtcSec",
   "occurrenceCloseUtcSec",
   "availabilityComplete",
+  "maxDependencyAvailableAtUtcSec",
   "tipBody",
   "tipRange",
   "tipLowerWick",
