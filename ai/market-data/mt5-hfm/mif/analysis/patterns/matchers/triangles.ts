@@ -50,18 +50,40 @@ function classifyTriangle(input: {
 
 export function matchTriangles(ctx: PatternMatcherContext): RawPatternCandidate[] {
   const swings = swingsForMatching(ctx.swings, ctx.policy, !ctx.allowConfirmed);
-  const highs = swings.filter((s) => s.kind === "HIGH");
-  const lows = swings.filter((s) => s.kind === "LOW");
+  // Keep a short post-structure candle window free of fit pivots so a later
+  // breakout extreme cannot rewrite the triangle boundary (ASC/DESC flatness).
+  // Matcher-only contexts may pass candles=[] — do not apply an index cutoff then.
+  const minPostBars = 2;
+  const maxFitIndex = ctx.candles.length > 0
+    ? Math.max(0, ctx.candles.length - 1 - minPostBars)
+    : Number.POSITIVE_INFINITY;
+  const highs = swings.filter((s) => s.kind === "HIGH" && s.index <= maxFitIndex);
+  const lows = swings.filter((s) => s.kind === "LOW" && s.index <= maxFitIndex);
   const minT = ctx.policy.triangleMinTouchesPerBoundary;
   if (highs.length < minT || lows.length < minT) return [];
 
-  const times = confirmedOnly(ctx.swings).map((s) => s.time);
+  // Flatness / convergence policy is defined per bar. Prefer the candle interval.
+  // Do not use raw swing-time medians: co-temporal HIGH+LOW fractals yield delta=0 and
+  // collapse barSec→1, which inflates flatTolPerSec and misclassifies ASC/DESC as SYM.
   let barSec = 3600;
-  if (times.length >= 2) {
-    const deltas: number[] = [];
-    for (let i = 1; i < times.length; i += 1) deltas.push(times[i]! - times[i - 1]!);
-    deltas.sort((a, b) => a - b);
-    barSec = Math.max(deltas[Math.floor(deltas.length / 2)] ?? 3600, 1);
+  if (ctx.candles.length >= 2) {
+    const candleDelta = ctx.candles[1]!.time - ctx.candles[0]!.time;
+    if (Number.isFinite(candleDelta) && candleDelta > 0) {
+      barSec = candleDelta;
+    }
+  } else {
+    const uniqueTimes = [
+      ...new Set(confirmedOnly(ctx.swings).map((s) => s.time)),
+    ].sort((a, b) => a - b);
+    if (uniqueTimes.length >= 2) {
+      const deltas: number[] = [];
+      for (let i = 1; i < uniqueTimes.length; i += 1) {
+        const d = uniqueTimes[i]! - uniqueTimes[i - 1]!;
+        if (d > 0) deltas.push(d);
+      }
+      deltas.sort((a, b) => a - b);
+      if (deltas.length > 0) barSec = Math.max(deltas[Math.floor(deltas.length / 2)]!, 1);
+    }
   }
   const flatTolPerSec = (ctx.policy.triangleFlatSlopeAtrMult * ctx.atr) / barSec;
   const minConvPerSec = ctx.policy.triangleMinConvergencePerBar / barSec;

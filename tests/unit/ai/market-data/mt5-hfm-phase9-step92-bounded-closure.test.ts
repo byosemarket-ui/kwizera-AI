@@ -159,20 +159,31 @@ function ihsRows(): Array<[number, number]> {
   ];
 }
 
-/** Fractal L=2/R=2: highs ~110, rising lows. */
+/**
+ * Integrated triangle fixtures (P09-F021): clean fractal L=2/R=2 pivots.
+ * Quiet band stays above final support and below resistance so only intended
+ * HIGH/LOW bars form fractals. Series ends at lastPivot+swingRight so trailing
+ * bars cannot pierce an extrapolated opposite boundary or add swings.
+ */
 function triangleRows(kind: "ASC" | "DESC" | "SYM"): Array<[number, number]> {
-  const n = 24;
-  const rows: Array<[number, number]> = Array.from({ length: n }, () => [109.15, 108.85] as [number, number]);
-  // Keep peak/trough deltas below DT/DB minRetrace (0.03) so triangle geometry is not shadowed.
-  const highs = kind === "ASC" ? [110.0, 110.0, 110.0] : kind === "DESC" ? [112.0, 111.2, 110.4] : [112.0, 111.0, 110.0];
-  const lows = kind === "DESC" ? [108.0, 108.0, 108.0] : kind === "ASC" ? [107.6, 108.1, 108.55] : [107.5, 108.2, 108.9];
-  const hiIdx = [5, 11, 17];
-  const loIdx = [8, 14, 20];
+  const hiIdx = [6, 14, 22];
+  const loIdx = [10, 18, 26];
+  const lastPivot = Math.max(hiIdx[hiIdx.length - 1]!, loIdx[loIdx.length - 1]!);
+  // Confirm last fractal (R=2) then pad equal quiet bars so fit cutoff (2 bars)
+  // still includes the last structural pivots and breakout can overwrite the pad.
+  const n = lastPivot + 2 + 1 + 2;
+  const quietH = 101.25;
+  const quietL = 100.85;
+  const rows: Array<[number, number]> = Array.from({ length: n }, () => [quietH, quietL] as [number, number]);
+  const highs =
+    kind === "ASC" ? [106.0, 106.0, 106.0] : kind === "DESC" ? [112.0, 108.0, 104.0] : [112.0, 108.0, 104.0];
+  const lows =
+    kind === "DESC" ? [99.5, 99.5, 99.5] : [96.0, 98.5, 100.5];
   hiIdx.forEach((idx, k) => {
-    rows[idx] = [highs[k]!, 108.7];
+    rows[idx] = [highs[k]!, 101.0];
   });
   loIdx.forEach((idx, k) => {
-    rows[idx] = [109.3, lows[k]!];
+    rows[idx] = [101.0, lows[k]!];
   });
   return rows;
 }
@@ -359,20 +370,28 @@ describe("BC3 OLS and seven-detector scale", () => {
       }
     }
   });
-  it("triangle fixtures emit integrated triangle family (ASC label remains F021)", () => {
-    const r = assess(familySeries("ASCENDING_TRIANGLE"));
-    expect(r.detections.some((d) => String(d.patternType).includes("TRIANGLE"))).toBe(true);
+  it("integrated ASC/DESC/SYM exact types at five price scales", () => {
+    const scales = [0.11015, 0.85, 1.10, 150, 2650];
+    const tris = ["ASCENDING_TRIANGLE", "DESCENDING_TRIANGLE", "SYMMETRICAL_TRIANGLE"] as const;
+    for (const type of tris) {
+      for (const scale of scales) {
+        const r = assess(familySeries(type, { scale }));
+        expect(
+          r.detections.some((d) => d.patternType === type),
+          `${type} scale=${scale} status=${r.status} types=${r.detections.map((d) => d.patternType).join(",")}`,
+        ).toBe(true);
+      }
+    }
   });
 });
 
 describe("BC4 7x12 integrated matrix", () => {
-  it("DT/DB/HS/IHS positive and negative on twelve spacings", () => {
-    const four = ["DOUBLE_TOP", "DOUBLE_BOTTOM", "HEAD_AND_SHOULDERS", "INVERSE_HEAD_AND_SHOULDERS"] as const;
+  it("seven detectors exact-type positive and negative on twelve spacings", () => {
     const flat = (tf: string, step: number) =>
       Array.from({ length: 22 }, (_, i) => candle(i, 101, 99, 100, "CLOSED", { tf, step }));
     for (const tf of ALL12) {
       const step = timeframeSeconds(tf)!;
-      for (const type of four) {
+      for (const type of SEVEN) {
         const pos = assess(familySeries(type, { tf, step }));
         expect(
           pos.detections.some((d) => d.patternType === type),
@@ -381,16 +400,6 @@ describe("BC4 7x12 integrated matrix", () => {
         const neg = assess(flat(tf, step));
         expect(neg.detections.some((d) => d.patternType === type), `NEG ${type} ${tf}`).toBe(false);
       }
-    }
-  });
-  it("integrated triangle fixtures emit triangle family on twelve spacings", () => {
-    for (const tf of ALL12) {
-      const step = timeframeSeconds(tf)!;
-      const r = assess(familySeries("SYMMETRICAL_TRIANGLE", { tf, step }));
-      expect(
-        r.detections.some((d) => String(d.patternType).includes("TRIANGLE")),
-        `TRI ${tf} types=${r.detections.map((d) => d.patternType).join(",")}`,
-      ).toBe(true);
     }
   });
 });
