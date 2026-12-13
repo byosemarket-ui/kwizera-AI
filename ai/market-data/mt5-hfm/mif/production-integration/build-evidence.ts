@@ -1838,7 +1838,7 @@ export function buildProductionEvidenceRefs(
           const currentOk = !!csp
             && (csp.currentPatternIds?.length ?? 0) > 0
             && csp.confirmedEligible === true
-            && csp.currentFresh !== false
+            && csp.currentFresh === true
             && (csp.tipPublicationRole === "CURRENT_CONFIRMED_CLOSED"
               || csp.tipPublicationRole === "CURRENT_PROVISIONAL");
           if (currentOk && csp) {
@@ -2089,12 +2089,36 @@ export function buildProductionEvidenceRefs(
   if (csp) {
     const hasCurrentConfirmed = (csp.currentPatternIds?.length ?? 0) > 0
       && csp.confirmedEligible === true
-      && csp.currentFresh !== false;
+      && csp.currentFresh === true;
     const hasHistorical = (csp.historicalPatternIds?.length ?? 0) > 0;
     // Do not treat nonempty withheld detections as favorable current PRESENT.
     const umePresence = hasCurrentConfirmed || hasHistorical ? "PRESENT" : "ABSENT";
     const umeCsp =
       input.umeCandlestickPatternsEvidence ?? projectUmeCandlestickPatternsEvidence(csp);
+    const tipOpenSec = input.primaryCandles[input.primaryCandles.length - 1]?.openTimeSec ?? null;
+    const primaryCspDet =
+      (csp.detections ?? []).find(
+        (d) => {
+          const times = d.candleTimes ?? [];
+          return (
+            tipOpenSec != null
+            && times.length > 0
+            && times[times.length - 1] === tipOpenSec
+            && (csp.currentPatternIds ?? []).includes(d.patternId)
+          );
+        },
+      )
+      ?? (csp.detections ?? []).find(
+        (d) =>
+          d.publicationRole === "CURRENT_CONFIRMED_CLOSED"
+          || d.publicationRole === "CURRENT_PROVISIONAL",
+      )
+      ?? (csp.detections ?? [])[0];
+    const tipGeom = primaryCspDet?.geometry ?? null;
+    const currentEligible =
+      hasCurrentConfirmed
+      && (csp.tipPublicationRole === "CURRENT_CONFIRMED_CLOSED"
+        || csp.tipPublicationRole === "CURRENT_PROVISIONAL");
     pushSupplemental({
       evidenceId: "ume.candlestick_patterns",
       family: "CANDLESTICK_PATTERN",
@@ -2110,6 +2134,29 @@ export function buildProductionEvidenceRefs(
       timeframeRole: "INTERMEDIATE_STRUCTURE",
       assessmentTimestamp: ts,
       candleState: closedOrTip,
+      measurements: [
+        meas("geometryInterpretation", "GEOMETRY_ONLY", null, "not_trade_signal"),
+        meas("confirmedEligible", csp.confirmedEligible === true, null, null),
+        meas("currentEligible", currentEligible, null, null),
+        meas("currentFresh", csp.currentFresh ?? null, null, "null_when_context_absent"),
+        meas("tipPublicationRole", csp.tipPublicationRole ?? null, null, null),
+        meas(
+          "patternEventIdentities",
+          primaryCspDet?.patternEventIdentity ?? (csp.detections ?? []).map((d) => d.patternEventIdentity).join(","),
+          null,
+          "material_event_ids",
+        ),
+        meas(
+          "primaryDependencyRevisionKeys",
+          (primaryCspDet?.dependencyRevisionKeys ?? []).join(","),
+          null,
+          "tip_ending_detection",
+        ),
+        meas("tipBody", tipGeom?.body ?? null, "price", null),
+        meas("tipRange", tipGeom?.range ?? null, "price", null),
+        meas("tipLowerWick", tipGeom?.lowerWick ?? null, "price", null),
+        meas("tipUpperWick", tipGeom?.upperWick ?? null, "price", null),
+      ],
       notes: [
         `geometryOnly=TRUE`,
         `notTradeSignal=TRUE`,

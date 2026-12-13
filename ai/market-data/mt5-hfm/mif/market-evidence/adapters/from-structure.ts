@@ -1117,8 +1117,11 @@ export function adaptCandlestickPatternsToEvidence(
     detections.find((d) => d.publicationRole === "CURRENT_CONFIRMED_CLOSED")
     ?? detections.find((d) => d.publicationRole === "CURRENT_PROVISIONAL")
     ?? null;
+  const historicalPrimary =
+    detections.find((d) => d.publicationRole === "HISTORICAL") ?? null;
   const historicalOnly =
-    !primary && detections.some((d) => d.publicationRole === "HISTORICAL");
+    !primary && historicalPrimary != null;
+  const selectedEvent = primary ?? historicalPrimary;
   const geometryDirection = primary?.geometryDirection;
   const direction: MifEvidenceDirection =
     primary
@@ -1128,22 +1131,23 @@ export function adaptCandlestickPatternsToEvidence(
 
   // Prefer comparable UTC occurrence when present; do not treat raw broker open as proven UTC.
   const occurrenceUtc = primary?.occurrenceOpenUtcSec
-    ?? (historicalOnly
-      ? detections.find((d) => d.publicationRole === "HISTORICAL")?.occurrenceOpenUtcSec ?? null
-      : null);
+    ?? (historicalOnly ? historicalPrimary?.occurrenceOpenUtcSec ?? null : null);
   const eventTime = occurrenceUtc != null && Number.isFinite(occurrenceUtc)
     ? new Date(occurrenceUtc * 1000).toISOString()
     : null;
 
   // Availability from actual required dependency revisions of the selected event.
+  const availComplete = selectedEvent?.availabilityComplete === true;
   const availSec =
-    primary?.maxDependencyAvailableAtUtcSec != null
-    && Number.isFinite(primary.maxDependencyAvailableAtUtcSec)
-    && primary.maxDependencyAvailableAtUtcSec > 0
-      ? primary.maxDependencyAvailableAtUtcSec
+    availComplete
+    && selectedEvent?.maxDependencyAvailableAtUtcSec != null
+    && Number.isFinite(selectedEvent.maxDependencyAvailableAtUtcSec)
+    && selectedEvent.maxDependencyAvailableAtUtcSec > 0
+      ? selectedEvent.maxDependencyAvailableAtUtcSec
       : null;
+  const observedAtUsesPublication = availSec == null;
   // Schema requires observedAt. Prefer dependency availability; else assessment generation
-  // with explicit UNKNOWN measurement — never fabricate from tip open or raw candleTimes.
+  // with explicit publication-semantics limitation — never fabricate from tip open.
   const observedAt = availSec != null
     ? new Date(availSec * 1000).toISOString()
     : assessment.assessmentGeneratedAt;
@@ -1171,7 +1175,9 @@ export function adaptCandlestickPatternsToEvidence(
       ...(assessment.limitations ?? []),
       "GEOMETRY_ONLY",
       `tipPublicationRole=${assessment.tipPublicationRole ?? "UNKNOWN"}`,
-      ...(availSec == null ? ["OBSERVATION_AVAILABILITY_UNKNOWN"] : []),
+      ...(observedAtUsesPublication
+        ? ["OBSERVED_AT_IS_PUBLICATION_TIME_NOT_OBSERVATION_AVAILABILITY"]
+        : []),
       ...(occurrenceUtc == null && primary ? ["COMPARABLE_OCCURRENCE_UTC_UNKNOWN"] : []),
       ...(historicalOnly ? ["HISTORICAL_ONLY_NO_CURRENT_DIRECTION"] : []),
     ],
@@ -1225,6 +1231,15 @@ export function adaptCandlestickPatternsToEvidence(
         value: availSec,
         unit: "unix_sec",
         note: availSec == null ? "UNKNOWN" : "from_dependencies",
+      },
+      {
+        id: "observedAtSemantics",
+        name: "observedAtSemantics",
+        value: observedAtUsesPublication ? "PUBLICATION_TIME" : "DEPENDENCY_AVAILABILITY",
+        unit: null,
+        note: observedAtUsesPublication
+          ? "observedAt_is_assessmentGeneratedAt"
+          : "observedAt_from_max_dependency_availability",
       },
       {
         id: "sourceObservationRevisionKey",

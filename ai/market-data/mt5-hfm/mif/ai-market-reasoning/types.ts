@@ -84,6 +84,8 @@ export interface MifAiReasoningContext {
     canonicalGraphIdentity?: string | null;
     consumedSeriesContentIdentity?: string | null;
     primaryAvailabilityStatus?: string | null;
+    /** Selected producer measurements for candlestick HTTP grounding (wire JSON). */
+    producerHints?: Record<string, unknown> | null;
   }[];
   candidates: readonly {
     candidateId: string;

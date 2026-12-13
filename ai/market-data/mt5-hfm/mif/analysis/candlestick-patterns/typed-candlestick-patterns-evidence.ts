@@ -1,7 +1,9 @@
 /**
- * Bounded typed A8 Candlestick Patterns evidence (Phase 8 Step 8.2 — 1.2.0).
+ * Bounded typed A8 Candlestick Patterns evidence (Phase 8 Step 8.2 — 1.2.1).
  * Rejects unsupported producer metadata — never fills with defaults.
  */
+import { RULE_VERSION } from "../../../../../forex-patterns/index.js";
+import { MIF_PROVIDER_ID } from "../../canonical/types.js";
 import type {
   MifCandlestickGeometryMeasurements,
   MifCandlestickPatternsAssessment,
@@ -16,7 +18,7 @@ import {
 
 export const MIF_TYPED_CANDLESTICK_PATTERNS_EVIDENCE_CONTRACT_ID =
   "kwizera.mif.typed-candlestick-patterns-evidence.v1" as const;
-export const MIF_TYPED_CANDLESTICK_PATTERNS_EVIDENCE_CONTRACT_VERSION = "1.2.0" as const;
+export const MIF_TYPED_CANDLESTICK_PATTERNS_EVIDENCE_CONTRACT_VERSION = "1.2.1" as const;
 
 export type MifTypedCandlestickPatternsPresence =
   | "PRESENT_CONFIRMED"
@@ -80,13 +82,12 @@ export interface MifTypedCandlestickPatternsEvidence {
 }
 
 function supportedProducer(a: MifCandlestickPatternsAssessment): boolean {
-  return a.providerId != null
+  return a.providerId === MIF_PROVIDER_ID
     && a.engineId === MIF_CANDLESTICK_PATTERNS_ENGINE_ID
     && a.engineVersion === MIF_CANDLESTICK_PATTERNS_ENGINE_VERSION
     && a.contractId === MIF_CANDLESTICK_PATTERNS_CONTRACT_ID
     && a.contractVersion === MIF_CANDLESTICK_PATTERNS_CONTRACT_VERSION
-    && typeof a.ruleVersion === "string"
-    && a.ruleVersion.length > 0;
+    && a.ruleVersion === RULE_VERSION;
 }
 
 function absent(
@@ -147,7 +148,17 @@ export function buildTypedCandlestickPatternsEvidence(
       producerContractId: assessment.contractId ?? null,
       producerContractVersion: assessment.contractVersion ?? null,
       ruleVersion: assessment.ruleVersion ?? null,
+      providerId: assessment.providerId ?? null,
+      providerSymbol: assessment.providerSymbol ?? null,
+      timeframe: assessment.timeframe ?? null,
       withholdingReasons: ["UNSUPPORTED_PRODUCER_METADATA"],
+      limitations: [
+        "Candlestick geometry — not a trade signal",
+        `UNSUPPORTED_PRODUCER_METADATA: provider=${assessment.providerId ?? "null"} `
+          + `engine=${assessment.engineId ?? "null"}@${assessment.engineVersion ?? "null"} `
+          + `contract=${assessment.contractId ?? "null"}@${assessment.contractVersion ?? "null"} `
+          + `rule=${assessment.ruleVersion ?? "null"} expectedRule=${RULE_VERSION}`,
+      ],
       unsupportedProducer: true,
     });
   }
@@ -188,7 +199,7 @@ export function buildTypedCandlestickPatternsEvidence(
 
   const currentEligible =
     assessment.confirmedEligible === true
-    && assessment.currentFresh !== false
+    && assessment.currentFresh === true
     && (presence === "PRESENT_CONFIRMED" || presence === "PRESENT_PROVISIONAL");
 
   const patternEvents: MifTypedCandlestickPatternEvent[] = (assessment.detections ?? []).map((d) => ({

@@ -148,6 +148,7 @@ export function buildMifAiReasoningContext(
     const availability =
       measurements.find((m) => m.id === "primaryAvailabilityStatus")?.value
       ?? null;
+    const producerHints = candlestickProducerHints(String(e.family), measurements);
     return {
       evidenceId: e.evidenceId,
       family: String(e.family),
@@ -171,6 +172,7 @@ export function buildMifAiReasoningContext(
         consumedSeries != null ? String(consumedSeries) : null,
       primaryAvailabilityStatus:
         availability != null ? String(availability) : null,
+      ...(producerHints ? { producerHints } : {}),
     };
   });
 
@@ -343,9 +345,38 @@ export function buildMifAiReasoningContext(
   };
 }
 
+const CSP_WIRE_MEASUREMENT_IDS = new Set([
+  "geometryInterpretation",
+  "confirmedEligible",
+  "currentEligible",
+  "currentFresh",
+  "tipPublicationRole",
+  "patternEventIdentities",
+  "primaryDependencyRevisionKeys",
+  "tipBody",
+  "tipRange",
+  "tipLowerWick",
+  "tipUpperWick",
+]);
+
+function candlestickProducerHints(
+  family: string,
+  measurements: readonly { id: string; value: unknown }[],
+): Record<string, unknown> | null {
+  if (family !== "CANDLESTICK_PATTERN" || !measurements.length) return null;
+  const hints: Record<string, unknown> = {};
+  for (const m of measurements) {
+    if (CSP_WIRE_MEASUREMENT_IDS.has(m.id)) {
+      hints[m.id] = m.value;
+    }
+  }
+  return Object.keys(hints).length > 0 ? hints : null;
+}
+
 export function isContextBlocked(ctx: MifAiReasoningContext): boolean {
   return (
     ctx.dataQualityStatus === "BLOCKED"
+    || ctx.dataQualityStatus === "DEGRADED"
     || ctx.dataQualityStatus === "MISSING"
     || String(ctx.analysisStatus).startsWith("FAILED")
     // Overflow of mandatory blockers / critical evidence → withhold dispatch.

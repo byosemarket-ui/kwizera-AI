@@ -1069,7 +1069,7 @@ export function runMifHfmOpportunityPipelineFromSeries(
           // DTI current directional context: only confirmed-current A8 IDs (not historical/withheld).
           candlestickPatternIds:
             b.candlestickPatterns.confirmedEligible === true
-            && b.candlestickPatterns.currentFresh !== false
+            && b.candlestickPatterns.currentFresh === true
               ? b.candlestickPatterns.currentPatternIds
               : [],
         };
