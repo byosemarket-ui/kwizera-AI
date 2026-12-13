@@ -1,5 +1,5 @@
 /**
- * Bounded typed A8 Candlestick Patterns evidence (Phase 8 Step 8.2 — 1.2.1).
+ * Bounded typed A8 Candlestick Patterns evidence (Phase 8 Step 8.2 — 1.2.2).
  * Rejects unsupported producer metadata — never fills with defaults.
  */
 import { RULE_VERSION } from "../../../../../forex-patterns/index.js";
@@ -18,7 +18,7 @@ import {
 
 export const MIF_TYPED_CANDLESTICK_PATTERNS_EVIDENCE_CONTRACT_ID =
   "kwizera.mif.typed-candlestick-patterns-evidence.v1" as const;
-export const MIF_TYPED_CANDLESTICK_PATTERNS_EVIDENCE_CONTRACT_VERSION = "1.2.1" as const;
+export const MIF_TYPED_CANDLESTICK_PATTERNS_EVIDENCE_CONTRACT_VERSION = "1.2.2" as const;
 
 export type MifTypedCandlestickPatternsPresence =
   | "PRESENT_CONFIRMED"
@@ -35,10 +35,19 @@ export interface MifTypedCandlestickPatternEvent {
   publicationRole: MifCandlestickPublicationRole;
   logicalOccurrenceIdentity: string;
   patternEventIdentity: string;
+  /** Ordered exact dependency revision keys (one per required candle). */
   dependencyRevisionKeys: string[];
   candleTimes: number[];
+  /** Comparable occurrence start (first required dependency). */
   occurrenceOpenUtcSec: number | null;
+  /** Comparable occurrence end when closure authority is established; else null. */
+  occurrenceCloseUtcSec: number | null;
+  /** True only when every dependency establishes revision availability. */
+  availabilityComplete: boolean;
   maxDependencyAvailableAtUtcSec: number | null;
+  /** One numerical geometry record per dependency revision (ordered). */
+  dependencyGeometries: MifCandlestickGeometryMeasurements[];
+  /** Ending-candle geometry (also last of dependencyGeometries when complete). */
   geometry: MifCandlestickGeometryMeasurements | null;
   formationHint: string | null;
 }
@@ -212,7 +221,12 @@ export function buildTypedCandlestickPatternsEvidence(
     dependencyRevisionKeys: [...d.dependencyRevisionKeys],
     candleTimes: [...d.candleTimes],
     occurrenceOpenUtcSec: d.occurrenceOpenUtcSec,
-    maxDependencyAvailableAtUtcSec: d.maxDependencyAvailableAtUtcSec,
+    occurrenceCloseUtcSec: d.occurrenceCloseUtcSec,
+    availabilityComplete: d.availabilityComplete === true,
+    maxDependencyAvailableAtUtcSec: d.availabilityComplete === true
+      ? d.maxDependencyAvailableAtUtcSec
+      : null,
+    dependencyGeometries: (d.dependencyGeometries ?? []).map((g) => ({ ...g })),
     geometry: d.geometry,
     formationHint: d.publicationRole === "CURRENT_PROVISIONAL" ? "FORMING_OR_CANDIDATE" : null,
   }));

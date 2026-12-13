@@ -611,10 +611,21 @@ export function admitFormingTipCandidate(input: {
     return { ok: false, reason: "PROVIDER_MISMATCH" };
   }
 
-  const openUtc = (candidate as { openTimeUtc?: number | null }).openTimeUtc;
-  if (typeof openUtc !== "number" || !Number.isFinite(openUtc)) {
-    return { ok: false, reason: "MISSING_OPEN_TIME_UTC" };
+  // Established comparable normalization — finite openTimeUtc alone is insufficient.
+  const candResolved = resolveComparableClose(candidate, timeframe);
+  if (
+    candResolved.comparableOpenUtcSec == null
+    || !Number.isFinite(candResolved.comparableOpenUtcSec)
+  ) {
+    return { ok: false, reason: "MISSING_COMPARABLE_OPEN_AUTHORITY" };
   }
+  if (
+    candResolved.reasonCodes.includes("CONTRADICTORY_RAW_AND_NORMALIZED_TIME")
+    || candResolved.reasonCodes.includes("CONTRADICTORY_NORMALIZATION")
+  ) {
+    return { ok: false, reason: "CONTRADICTORY_NORMALIZATION" };
+  }
+  const openUtc = candResolved.comparableOpenUtcSec;
   if (!(consumerAsOfSec > 0) || !Number.isFinite(consumerAsOfSec)) {
     return { ok: false, reason: "INVALID_CUTOFF" };
   }
@@ -622,16 +633,22 @@ export function admitFormingTipCandidate(input: {
     return { ok: false, reason: "FUTURE_OPEN" };
   }
 
-  const tipClosedOpenUtc =
-    typeof (tipClosed as { openTimeUtc?: number | null }).openTimeUtc === "number"
-    && Number.isFinite((tipClosed as { openTimeUtc: number }).openTimeUtc)
-      ? (tipClosed as { openTimeUtc: number }).openTimeUtc
-      : tipClosed.openTimeSec;
+  const tipClosedResolved = resolveComparableClose(tipClosed, timeframe);
+  const tipClosedOpenUtc = tipClosedResolved.comparableOpenUtcSec;
+  if (tipClosedOpenUtc == null || !Number.isFinite(tipClosedOpenUtc)) {
+    return { ok: false, reason: "CLOSED_TIP_MISSING_COMPARABLE_OPEN" };
+  }
   if (!(openUtc > tipClosedOpenUtc)) {
     return { ok: false, reason: "TIP_NOT_AFTER_CLOSED" };
   }
   if (!(candidate.openTimeSec > tipClosed.openTimeSec)) {
     return { ok: false, reason: "TIP_BROKER_OPEN_NOT_AFTER_CLOSED" };
+  }
+
+  // Applicable dependency continuity between last CLOSED tip and FORMING tip.
+  const cont = patternDependencyOpensContinuous([tipClosedOpenUtc, openUtc], timeframe);
+  if (!cont.ok) {
+    return { ok: false, reason: `DEPENDENCY_CONTINUITY_${cont.reason}` };
   }
 
   const avail = parseRevisionAvailableAtSec(candidate);
@@ -653,30 +670,54 @@ export function admitFormingTipCandidate(input: {
 
   const conflictAtOpen = (
     peers: readonly MifCanonicalCandle[],
-  ): boolean => {
+  ): { conflict: boolean; reason: string } => {
     for (const p of peers) {
       if (p.openTimeSec !== candidate.openTimeSec) continue;
       if (p === candidate) continue;
-      if (!sameOhlc(p, candidate)) return true;
+      // Contradictory CLOSED vs FORMING authority at the same open.
+      if (p.candleState === "CLOSED" && candidate.candleState === "FORMING") {
+        return { conflict: true, reason: "CONTRADICTORY_CLOSED_FORMING_SAME_OPEN" };
+      }
+      if (!sameOhlc(p, candidate)) {
+        return { conflict: true, reason: "CONFLICTING_SAME_OPEN_OHLC" };
+      }
+      const peerKey = computeObservationRevisionKey(toObsSlice(p));
+      if (peerKey && peerKey !== revKey) {
+        // Identical OHLC with conflicting availability or normalization lineage.
+        return { conflict: true, reason: "CONFLICTING_REVISION_AUTHORITY" };
+      }
     }
-    return false;
+    return { conflict: false, reason: "" };
   };
-  if (conflictAtOpen(admittedClosed)) {
-    return { ok: false, reason: "CONFLICTING_SAME_OPEN_IN_ADMITTED" };
+  const admittedConflict = conflictAtOpen(admittedClosed);
+  if (admittedConflict.conflict) {
+    return { ok: false, reason: admittedConflict.reason };
   }
 
   const inputPeers = input.allObservations ?? admittedClosed;
   const seenAtOpen = new Map<number, MifCanonicalCandle>();
   for (const p of inputPeers) {
     const prior = seenAtOpen.get(p.openTimeSec);
-    if (
-      prior
-      && prior !== p
-      && !sameOhlc(prior, p)
-      && (prior.candleState === "CLOSED" || prior.candleState === "FORMING")
-      && (p.candleState === "CLOSED" || p.candleState === "FORMING")
-    ) {
-      return { ok: false, reason: "CONFLICTING_SAME_OPEN_IN_INPUT" };
+    if (prior && prior !== p) {
+      if (
+        (prior.candleState === "CLOSED" || prior.candleState === "FORMING")
+        && (p.candleState === "CLOSED" || p.candleState === "FORMING")
+      ) {
+        if (!sameOhlc(prior, p)) {
+          return { ok: false, reason: "CONFLICTING_SAME_OPEN_IN_INPUT" };
+        }
+        const priorKey = computeObservationRevisionKey(toObsSlice(prior));
+        const curKey = computeObservationRevisionKey(toObsSlice(p));
+        if (priorKey && curKey && priorKey !== curKey) {
+          return { ok: false, reason: "CONFLICTING_REVISION_AUTHORITY" };
+        }
+        if (
+          prior.candleState !== p.candleState
+          && (prior.candleState === "CLOSED" || p.candleState === "CLOSED")
+        ) {
+          return { ok: false, reason: "CONTRADICTORY_CLOSED_FORMING_SAME_OPEN" };
+        }
+      }
     }
     seenAtOpen.set(p.openTimeSec, p);
   }

@@ -81,54 +81,80 @@ function parseMifContextFromChatUser(user: string): MifAiReasoningContext {
   return JSON.parse(jsonText) as MifAiReasoningContext;
 }
 
+function mkBar(
+  i: number,
+  ohlc: { open: number; high: number; low: number; close: number },
+): MifCanonicalCandle {
+  const t = T0 + i * STEP;
+  return baseCanonicalCandle({
+    providerSymbol: "XAUUSD",
+    timeframe: "H1",
+    openTimeSec: t,
+    closeTimeSec: t + STEP,
+    open: ohlc.open,
+    high: ohlc.high,
+    low: ohlc.low,
+    close: ohlc.close,
+    tickVolume: 100,
+    realVolume: null,
+    collapsedVolume: null,
+    volumeType: "tick",
+    spread: 2,
+    candleState: "CLOSED",
+    priceBasis: "bid",
+    timebase: "UTC",
+    timezoneOffsetSec: 0,
+    brokerTimestampSec: t,
+    receivedAt: null,
+    availableAt: new Date((t + STEP) * 1000).toISOString(),
+    availableAtUtcSec: t + STEP,
+    availabilityStatus: "KNOWN",
+    sourceDialect: "hfm.historical-bar",
+    sourceProvenance: "fixture",
+    sourceMode: "HISTORICAL",
+    sourceDataQuality: "ok",
+    validation: { status: "ok", errors: [], warnings: [] },
+    instrument: null,
+    openTimeUtc: t,
+    brokerUtcOffsetSec: 0,
+    timestampNormalizationStatus: "NORMALIZED",
+  });
+}
+
 function seriesWithHammerTip(n = 40): MifCanonicalCandle[] {
   const out: MifCanonicalCandle[] = [];
   for (let i = 0; i < n; i++) {
-    const t = T0 + i * STEP;
     const isTip = i === n - 1;
     const base = 2000 + i * 0.1;
     out.push(
-      baseCanonicalCandle({
-        providerSymbol: "XAUUSD",
-        timeframe: "H1",
-        openTimeSec: t,
-        closeTimeSec: t + STEP,
+      mkBar(i, {
         open: base,
         high: isTip ? base + 0.6 : base + 0.5,
         low: isTip ? base - 2 : base - 0.5,
         close: isTip ? base + 0.5 : base + 0.05,
-        tickVolume: 100,
-        realVolume: null,
-        collapsedVolume: null,
-        volumeType: "tick",
-        spread: 2,
-        candleState: "CLOSED",
-        priceBasis: "bid",
-        timebase: "UTC",
-        timezoneOffsetSec: 0,
-        brokerTimestampSec: t,
-        receivedAt: null,
-        availableAt: new Date((t + STEP) * 1000).toISOString(),
-        availableAtUtcSec: t + STEP,
-        availabilityStatus: "KNOWN",
-        sourceDialect: "hfm.historical-bar",
-        sourceProvenance: "fixture",
-        sourceMode: "HISTORICAL",
-        sourceDataQuality: "ok",
-        validation: { status: "ok", errors: [], warnings: [] },
-        instrument: null,
-        openTimeUtc: t,
-        brokerUtcOffsetSec: 0,
-        timestampNormalizationStatus: "NORMALIZED",
       }),
     );
   }
   return out;
 }
 
+/** Genuine two-candle bullish engulfing tip for multi-dependency HTTP proof. */
+function seriesWithEngulfingTip(n = 40): MifCanonicalCandle[] {
+  const out: MifCanonicalCandle[] = [];
+  for (let i = 0; i < n - 2; i++) {
+    const base = 2000 + i * 0.1;
+    out.push(mkBar(i, { open: base, high: base + 0.5, low: base - 0.5, close: base + 0.05 }));
+  }
+  const prior = n - 2;
+  const tip = n - 1;
+  out.push(mkBar(prior, { open: 2108, high: 2110, low: 2100, close: 2102 }));
+  out.push(mkBar(tip, { open: 2101, high: 2110, low: 2100, close: 2109 }));
+  return out;
+}
+
 describe("P8-S82 final bounded MIF mocked HTTP with A8", () => {
   it("one intercepted request includes A8 pattern event identity and geometry-only limits", async () => {
-    const candles = seriesWithHammerTip(50);
+    const candles = seriesWithEngulfingTip(50);
     const asOf = new Date((candles[candles.length - 1]!.availableAtUtcSec! + 60) * 1000).toISOString();
     const tipRevCandidate = `HFM_MT5|XAUUSD|H1|${candles[candles.length - 1]!.openTimeSec}|CLOSED`;
 
@@ -199,24 +225,27 @@ describe("P8-S82 final bounded MIF mocked HTTP with A8", () => {
         intendedRevision: tipRev,
       },
     });
-    expect(cspAssess?.currentPatternIds).toContain("hammer");
+    expect(cspAssess?.currentPatternIds).toContain("bullish_engulfing");
     expect(cspAssess?.currentFresh).toBe(true);
     expect(cspAssess?.confirmedEligible).toBe(true);
     expect(cspAssess?.tipPublicationRole).toBe("CURRENT_CONFIRMED_CLOSED");
+    expect(cspAssess?.evaluationScope).toBe("LIVE_CURRENT");
     const tipOpenSec = candles[candles.length - 1]!.openTimeSec;
     const tipDetection = cspAssess?.detections?.find(
       (d) =>
-        d.patternId === "hammer"
+        d.patternId === "bullish_engulfing"
         && d.candleTimes[d.candleTimes.length - 1] === tipOpenSec,
     );
     expect(tipDetection?.patternEventIdentity).toBeTruthy();
-    expect(tipDetection?.dependencyRevisionKeys.length).toBe(1);
+    expect(tipDetection?.dependencyRevisionKeys.length).toBe(2);
+    expect(tipDetection?.dependencyGeometries.length).toBe(2);
+    expect(tipDetection?.availabilityComplete).toBe(true);
     expect(tipDetection?.geometry?.range).toEqual(expect.any(Number));
     expect(tipDetection?.geometry?.body).toEqual(expect.any(Number));
 
     const cspRef = pipeline2.evidenceRefs?.find((e) => e.evidenceId === "ume.candlestick_patterns");
     expect(cspRef).toBeTruthy();
-    expect(cspRef?.sourceContractVersion).toBe("1.2.1");
+    expect(cspRef?.sourceContractVersion).toBe("1.2.2");
     expect(String(cspRef?.notes || "")).toMatch(/geometryOnly=TRUE/);
     expect(String(cspRef?.notes || "")).toMatch(/notTradeSignal=TRUE/);
 
@@ -336,16 +365,23 @@ describe("P8-S82 final bounded MIF mocked HTTP with A8", () => {
     expect(chatJson).toHaveBeenCalledTimes(1);
     expect(http).toBe(1);
     const user = String(chatJson.mock.calls[0]?.[0]?.user ?? "");
-    const wire = `${interceptedBody}\n${user}`;
-    expect(JSON.parse(interceptedBody).messages).toBeTruthy();
-    expect(wire).toMatch(/ume\.candlestick_patterns/);
-    expect(wire).toMatch(/geometryOnly=TRUE|GEOMETRY_ONLY/);
+    // Assert against intercepted serialized HTTP body alone (not local prompt concatenate).
+    const httpPayload = JSON.parse(interceptedBody) as {
+      messages?: Array<{ role?: string; content?: string }>;
+    };
+    expect(httpPayload.messages).toBeTruthy();
+    const httpText = JSON.stringify(httpPayload);
+    expect(httpText).toMatch(/ume\.candlestick_patterns/);
+    expect(httpText).toMatch(/geometryOnly=TRUE|GEOMETRY_ONLY/);
     expect(String(cspRef?.sourceAssessmentId ?? "")).toMatch(/^csp:/);
     expect(String(cspRef?.sourceInputIdentity ?? "")).toBeTruthy();
-    expect(wire).toContain(tipDetection!.patternEventIdentity);
-    expect(wire).toContain(tipDetection!.dependencyRevisionKeys[0]!);
-    expect(wire).toMatch(/confirmedEligible[=:](true|TRUE)/);
-    expect(wire).toMatch(/currentFresh[=:](true|TRUE)/);
+    expect(httpText).toContain(tipDetection!.patternEventIdentity);
+    expect(httpText).toContain(tipDetection!.dependencyRevisionKeys[0]!);
+    expect(httpText).toContain(tipDetection!.dependencyRevisionKeys[1]!);
+    expect(httpText).toMatch(/confirmedEligible[=:](true|TRUE)/);
+    expect(httpText).toMatch(/currentFresh[=:](true|TRUE)/);
+    expect(httpText).toContain(String(tipDetection!.dependencyGeometries[0]!.body));
+    expect(httpText).toContain(String(tipDetection!.dependencyGeometries[1]!.body));
 
     const wireCtx = parseMifContextFromChatUser(user);
     const cspSummary = wireCtx.evidenceSummaries.find(
@@ -357,12 +393,20 @@ describe("P8-S82 final bounded MIF mocked HTTP with A8", () => {
     expect(cspSummary?.producerHints?.currentEligible).toBe(true);
     expect(cspSummary?.producerHints?.currentFresh).toBe(true);
     expect(cspSummary?.producerHints?.tipPublicationRole).toBe("CURRENT_CONFIRMED_CLOSED");
+    expect(cspSummary?.producerHints?.evaluationScope).toBe("LIVE_CURRENT");
+    expect(cspSummary?.producerHints?.availabilityComplete).toBe(true);
     expect(String(cspSummary?.producerHints?.patternEventIdentities ?? "")).toBe(
       tipDetection!.patternEventIdentity,
     );
     expect(String(cspSummary?.producerHints?.primaryDependencyRevisionKeys ?? "")).toBe(
       tipDetection!.dependencyRevisionKeys.join(","),
     );
+    const depGeomHints = JSON.parse(
+      String(cspSummary?.producerHints?.dependencyGeometriesJson ?? "[]"),
+    ) as Array<{ body: number; range: number }>;
+    expect(depGeomHints.length).toBe(2);
+    expect(depGeomHints[0]?.body).toBe(tipDetection!.dependencyGeometries[0]!.body);
+    expect(depGeomHints[1]?.body).toBe(tipDetection!.dependencyGeometries[1]!.body);
     expect(cspSummary?.producerHints?.tipBody).toEqual(tipDetection!.geometry!.body);
     expect(cspSummary?.producerHints?.tipRange).toEqual(tipDetection!.geometry!.range);
 
@@ -508,9 +552,18 @@ describe("P8-S82 final bounded Charts multimodal mocked HTTP with A8", () => {
       pointInTimeMode: "live",
     });
     expect(prepared.typedCandlestickPatterns).toBeTruthy();
-    expect(prepared.typedCandlestickPatterns?.producerContractVersion).toBe("1.2.1");
+    expect(prepared.typedCandlestickPatterns?.producerContractVersion).toBe("1.2.2");
     expect(prepared.typedCandlestickPatterns?.geometryInterpretation).toBe("GEOMETRY_ONLY");
     expect(prepared.typedCandlestickPatterns?.assessmentId).toBeTruthy();
+    expect(prepared.typedCandlestickPatterns?.currentEligible).toBe(true);
+    expect(prepared.typedCandlestickPatterns?.currentFresh).toBe(true);
+    const tipEvt =
+      prepared.typedCandlestickPatterns?.patternEvents.find(
+        (e) => e.publicationRole === "CURRENT_CONFIRMED_CLOSED",
+      ) ?? null;
+    expect(tipEvt?.dependencyRevisionKeys.length).toBeGreaterThanOrEqual(1);
+    expect(tipEvt?.dependencyGeometries?.length).toBe(tipEvt?.dependencyRevisionKeys.length);
+    expect(tipEvt?.availabilityComplete).toBe(true);
 
     const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "hfm-p82-a8-"));
     process.env.KWIZERA_STORAGE_ROOT = tmp;
@@ -598,7 +651,7 @@ describe("P8-S82 final bounded Charts multimodal mocked HTTP with A8", () => {
         const assessmentId = prepared.typedCandlestickPatterns!.assessmentId;
         expect(interceptedBody).toContain(assessmentId);
         expect(interceptedBody).toMatch(
-          /typedCandlestickPatternsEvidence|typed-candlestick|candlestick.patterns|GEOMETRY_ONLY|patternEventIdentity|1\.2\.1/i,
+          /typedCandlestickPatternsEvidence|typed-candlestick|candlestick.patterns|GEOMETRY_ONLY|patternEventIdentity|1\.2\.2/i,
         );
         const dynamic = buildMockValidReasoningPayload({
           symbol: "XAUUSD",
@@ -634,13 +687,23 @@ describe("P8-S82 final bounded Charts multimodal mocked HTTP with A8", () => {
         (e) => e.patternId === "hammer" || e.publicationRole === "CURRENT_CONFIRMED_CLOSED",
       ) ?? prepared.typedCandlestickPatterns!.patternEvents.at(-1);
     expect(typedTip?.patternEventIdentity).toBeTruthy();
+    expect(typedTip?.publicationRole).toBe("CURRENT_CONFIRMED_CLOSED");
+    expect(typedTip?.dependencyGeometries?.length).toBe(typedTip?.dependencyRevisionKeys.length);
     expect(interceptedBody).toContain(typedTip!.patternEventIdentity);
+    for (const key of typedTip!.dependencyRevisionKeys) {
+      expect(interceptedBody).toContain(key);
+    }
+    expect(interceptedBody).toContain(String(typedTip!.dependencyGeometries[0]!.body));
     expect(interceptedBody).toMatch(/GEOMETRY_ONLY/);
-    expect(interceptedBody).toMatch(/1\.2\.1/);
+    expect(interceptedBody).toMatch(/1\.2\.2/);
+    expect(interceptedBody).toMatch(/CURRENT_CONFIRMED_CLOSED/);
 
+    // Invalid mocked provider response through actual reasoning-engine rejection path.
+    // Engine may fusion-fallback after rejecting model schema — prove rejection lineage.
+    const badRaw = { schemaVersion: "wrong", placesOrders: true };
     expect(
       validateHfmReasoningModelResponse({
-        raw: { schemaVersion: "wrong", placesOrders: true },
+        raw: badRaw,
         expected: {
           symbol: "XAUUSD",
           contextId: snapshotId,
@@ -652,6 +715,28 @@ describe("P8-S82 final bounded Charts multimodal mocked HTTP with A8", () => {
         grounding: null,
       }).ok,
     ).toBe(false);
+
+    __resetReasoningJobStateForTests();
+    let invalidHttp = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        invalidHttp += 1;
+        return new Response(
+          JSON.stringify({
+            choices: [{ message: { content: JSON.stringify(badRaw) } }],
+            usage: { prompt_tokens: 1, completion_tokens: 1 },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }),
+    );
+    const invalidRecord = await runHfmAiReasoning({ contextId: snapshotId });
+    expect(invalidHttp).toBeGreaterThanOrEqual(1);
+    const invalidBlob = JSON.stringify(invalidRecord);
+    expect(invalidBlob).toMatch(
+      /MODEL_VALIDATION_FAILED|FUSION_FALLBACK_AFTER_MODEL_VALIDATION_FAILURE|schema|placesOrders|FAILED|validation/i,
+    );
 
     __resetReasoningJobStateForTests();
     engineHttp = 0;
