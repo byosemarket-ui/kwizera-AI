@@ -192,10 +192,10 @@ function toPatternCandle(c: MifCanonicalCandle): PatternCandle {
 }
 
 describe("Phase 8 Step 8.2 — candlestick patterns A8", () => {
-  it("exposes RULE_VERSION candlestick-patterns-v1.2 and contract 1.2.1", () => {
+  it("exposes RULE_VERSION candlestick-patterns-v1.2 and contract 1.2.2", () => {
     expect(RULE_VERSION).toBe("candlestick-patterns-v1.2");
-    expect(MIF_CANDLESTICK_PATTERNS_CONTRACT_VERSION).toBe("1.2.1");
-    expect(MIF_TYPED_CANDLESTICK_PATTERNS_EVIDENCE_CONTRACT_VERSION).toBe("1.2.1");
+    expect(MIF_CANDLESTICK_PATTERNS_CONTRACT_VERSION).toBe("1.2.2");
+    expect(MIF_TYPED_CANDLESTICK_PATTERNS_EVIDENCE_CONTRACT_VERSION).toBe("1.2.2");
   });
 
   it("geometry oracle: hammer matches; zero-body hammer and shooting star rejected (v1.2)", () => {
@@ -228,6 +228,7 @@ describe("Phase 8 Step 8.2 — candlestick patterns A8", () => {
     const base = 2000 + tip * 0.1;
     series[tip] = candle(tip, base + 0.6, base - 2, base + 0.5, "CLOSED", base);
     const q = withQuality(series);
+    // As-of without live context: historical geometry, never live-current masquerade.
     const a = assessMifCandlestickPatterns({
       candles: series,
       providerSymbol: "XAUUSD",
@@ -239,14 +240,19 @@ describe("Phase 8 Step 8.2 — candlestick patterns A8", () => {
     });
     expect(a.providerId).toBe("HFM_MT5");
     expect(a.ruleVersion).toBe(RULE_VERSION);
-    expect(a.currentPatternIds).toContain("hammer");
-    expect(a.confirmedEligible).toBe(true);
-    expect(a.tipPublicationRole).toBe("CURRENT_CONFIRMED_CLOSED");
+    expect(a.evaluationScope).toBe("AS_OF_HISTORICAL");
+    expect(a.currentFresh).toBeNull();
+    expect(a.confirmedEligible).toBe(false);
+    expect(a.currentPatternIds).not.toContain("hammer");
+    expect(a.historicalPatternIds).toContain("hammer");
+    expect(a.tipPublicationRole).toBe("HISTORICAL");
+    expect(a.limitations.join(" ")).toMatch(/AS_OF_EVALUATION_NOT_LIVE_CURRENT/);
 
     const oracle = matchHammer(toPatternCandle(series[tip]!), DEFAULT_PATTERN_PARAMS);
     expect(oracle).not.toBeNull();
     const typed = buildTypedCandlestickPatternsEvidence(a);
-    expect(typed.presence).toBe("PRESENT_CONFIRMED");
+    expect(typed.presence).toBe("PRESENT_HISTORICAL");
+    expect(typed.currentEligible).toBe(false);
     expect(typed.analyticalEligible).toBe(true);
     expect(typed.geometryInterpretation).toBe("GEOMETRY_ONLY");
   });
@@ -395,7 +401,7 @@ describe("Phase 8 Step 8.2 — candlestick patterns A8", () => {
       assessmentTimestamp: ASSESSMENT_TS,
     });
     expect(built.typedCandlestickPatterns).toBeTruthy();
-    expect(built.typedCandlestickPatterns?.producerContractVersion).toBe("1.2.1");
+    expect(built.typedCandlestickPatterns?.producerContractVersion).toBe("1.2.2");
     expect(built.typedCandlestickPatterns?.ruleVersion).toBe(RULE_VERSION);
   });
 
@@ -498,7 +504,10 @@ describe("Phase 8 Step 8.2 — candlestick patterns A8", () => {
         expect(a.withholdingReasons.join(" "), tf).toMatch(/UNKNOWN_CONTINUITY/);
         expect(a.confirmedEligible, tf).toBe(false);
       } else {
-        expect(a.currentPatternIds, tf).toContain("hammer");
+        // As-of replay: tip hammer is historical, not live-current.
+        expect(a.historicalPatternIds, tf).toContain("hammer");
+        expect(a.currentPatternIds, tf).not.toContain("hammer");
+        expect(a.confirmedEligible, tf).toBe(false);
       }
     }
   });
@@ -531,8 +540,11 @@ describe("Phase 8 Step 8.2 — candlestick patterns A8", () => {
       admissionMode: "strict",
     });
     expect(a1.currentPatternIds).toEqual(a2.currentPatternIds);
+    expect(a1.historicalPatternIds).toEqual(a2.historicalPatternIds);
     expect(a1.sourceObservationRevisionKey).toBe(a2.sourceObservationRevisionKey);
-    expect(a1.currentPatternIds).toContain("hammer");
+    expect(a1.historicalPatternIds).toContain("hammer");
+    expect(a1.confirmedEligible).toBe(false);
+    expect(a1.evaluationScope).toBe("AS_OF_HISTORICAL");
   });
 
   it("invalid policy NaN is blocked", () => {
@@ -570,7 +582,10 @@ describe("Phase 8 Step 8.2 — candlestick patterns A8", () => {
     });
     expect(a.currentFresh).toBe(false);
     expect(a.confirmedEligible).toBe(false);
-    expect(a.tipPublicationRole).toBe("WITHHELD");
+    expect(a.currentPatternIds).toEqual([]);
+    // Tip geometry retained as historical — not live-current.
+    expect(a.tipPublicationRole).toBe("HISTORICAL");
+    expect(a.historicalPatternIds).toContain("hammer");
     expect(a.withholdingReasons).toContain("CURRENT_FRESHNESS_OR_REVISION_WITHHELD");
   });
 
@@ -588,8 +603,11 @@ describe("Phase 8 Step 8.2 — candlestick patterns A8", () => {
       admissionMode: "strict",
     });
     expect(a.currentFresh).toBeNull();
-    expect(a.currentPatternIds).toContain("hammer");
-    expect(a.confirmedEligible).toBe(true);
+    expect(a.evaluationScope).toBe("AS_OF_HISTORICAL");
+    expect(a.currentPatternIds).not.toContain("hammer");
+    expect(a.historicalPatternIds).toContain("hammer");
+    expect(a.confirmedEligible).toBe(false);
+    expect(a.tipPublicationRole).toBe("HISTORICAL");
   });
 
   it("LIVE currentContext with wrong revision withholds current freshness", () => {
@@ -614,7 +632,9 @@ describe("Phase 8 Step 8.2 — candlestick patterns A8", () => {
     });
     expect(a.currentFresh).toBe(false);
     expect(a.confirmedEligible).toBe(false);
-    expect(a.tipPublicationRole).toBe("WITHHELD");
+    expect(a.currentPatternIds).toEqual([]);
+    expect(a.tipPublicationRole).toBe("HISTORICAL");
+    expect(a.historicalPatternIds).toContain("hammer");
   });
 
   it("LIVE currentContext with matching revision confirms tip hammer", () => {
@@ -743,19 +763,36 @@ describe("Phase 8 Step 8.2 — candlestick patterns A8", () => {
   });
 
   it("FORMING tip with includeForming publishes CURRENT_PROVISIONAL geometry (not CLOSED)", () => {
-    const series = flatSeries(20);
-    const tip = series.length - 1;
-    const base = 2000 + tip * 0.1;
-    series[tip] = candle(tip, base + 0.6, base - 2, base + 0.5, "FORMING", base);
+    const closed = flatSeries(19);
+    const forming = hammerFormingAfter(closed);
+    const series = [...closed, forming];
+    const tipAvail = forming.availableAtUtcSec!;
+    const cutoff = new Date((tipAvail + 60) * 1000).toISOString();
+    const q = withQuality(series);
+    const preview = assessMifCandlestickPatterns({
+      candles: series,
+      providerSymbol: "XAUUSD",
+      timeframe: "H1",
+      quality: q,
+      assessmentTimestamp: cutoff,
+      admissionMode: "strict",
+      includeForming: true,
+    });
     const a = assessMifCandlestickPatterns({
       candles: series,
       providerSymbol: "XAUUSD",
       timeframe: "H1",
-      quality: withQuality(series),
-      assessmentTimestamp: ASSESSMENT_TS,
+      quality: q,
+      assessmentTimestamp: cutoff,
       admissionMode: "strict",
       includeForming: true,
+      currentContext: {
+        feedStatus: "LIVE",
+        seriesFreshness: "LIVE",
+        intendedRevision: preview.lastConfirmedClosedRevisionKey,
+      },
     });
+    expect(a.currentFresh).toBe(true);
     expect(a.tipPublicationRole).toBe("CURRENT_PROVISIONAL");
     expect(a.provisional).toBe(true);
     expect(a.confirmedEligible).toBe(false);
@@ -791,7 +828,7 @@ describe("Phase 8 Step 8.2 — candlestick patterns A8", () => {
       }],
     });
     const ref = result.evidenceRefs?.find((r) => r.evidenceId === "ume.candlestick_patterns");
-    expect(ref?.notes).toMatch(/tipRole=WITHHELD/);
+    expect(ref?.notes).toMatch(/tipRole=(?:WITHHELD|HISTORICAL)/);
     expect(ref?.notes).toMatch(/confirmedEligible=false/);
     // Current tip must not publish confirmed-current pattern IDs under MARKET_CLOSED.
     expect(ref?.notes).toMatch(/currentPatternIds=(?:;|$)/);
@@ -815,15 +852,31 @@ describe("Phase 8 Step 8.2 — candlestick patterns A8", () => {
       const forming = hammerFormingAfter(closed);
       const series = [...closed, forming];
       const cutoff = new Date((forming.availableAtUtcSec! + 5) * 1000).toISOString();
-      const a = assessMifCandlestickPatterns({
+      const q = withQuality(series);
+      const preview = assessMifCandlestickPatterns({
         candles: series,
         providerSymbol: "XAUUSD",
         timeframe: "H1",
-        quality: withQuality(series),
+        quality: q,
         assessmentTimestamp: cutoff,
         admissionMode: "strict",
         includeForming: true,
       });
+      const a = assessMifCandlestickPatterns({
+        candles: series,
+        providerSymbol: "XAUUSD",
+        timeframe: "H1",
+        quality: q,
+        assessmentTimestamp: cutoff,
+        admissionMode: "strict",
+        includeForming: true,
+        currentContext: {
+          feedStatus: "LIVE",
+          seriesFreshness: "LIVE",
+          intendedRevision: preview.lastConfirmedClosedRevisionKey,
+        },
+      });
+      expect(a.currentFresh).toBe(true);
       expect(a.tipPublicationRole).toBe("CURRENT_PROVISIONAL");
       expect(a.provisional).toBe(true);
       expect(a.currentPatternIds).toContain("hammer");
@@ -861,7 +914,9 @@ describe("Phase 8 Step 8.2 — candlestick patterns A8", () => {
         includeForming: true,
       });
       expect(after.currentPatternIds).toEqual(baseline.currentPatternIds);
+      expect(after.historicalPatternIds).toEqual(baseline.historicalPatternIds);
       expect(after.tipPublicationRole).toBe(baseline.tipPublicationRole);
+      expect(baseline.historicalPatternIds).toContain("hammer");
     });
 
     it("FORMING with availability after cutoff is withheld", () => {
@@ -920,7 +975,60 @@ describe("Phase 8 Step 8.2 — candlestick patterns A8", () => {
       });
       expect(admission.ok).toBe(false);
       if (!admission.ok) {
-        expect(admission.reason).toMatch(/CONFLICTING_SAME_OPEN/);
+        expect(admission.reason).toMatch(/CONFLICTING_SAME_OPEN|CONFLICTING_REVISION_AUTHORITY/);
+      }
+    });
+
+    it("same-OHLC conflicting revision authority withholds forming tip", () => {
+      const closed = flatSeries(16);
+      const tipClosed = closed[closed.length - 1]!;
+      const forming = hammerFormingAfter(closed);
+      const peer = {
+        ...forming,
+        availableAtUtcSec: forming.availableAtUtcSec! + 120,
+        availableAt: new Date((forming.availableAtUtcSec! + 120) * 1000).toISOString(),
+      };
+      const admission = admitFormingTipCandidate({
+        candidate: forming,
+        tipClosed,
+        admittedClosed: closed.filter((c) => c.candleState === "CLOSED"),
+        allObservations: [...closed, forming, peer],
+        providerId: MIF_PROVIDER_ID,
+        providerSymbol: "XAUUSD",
+        timeframe: "H1",
+        consumerAsOfSec: Math.floor(Date.parse(ASSESSMENT_TS) / 1000),
+      });
+      expect(admission.ok).toBe(false);
+      if (!admission.ok) {
+        expect(admission.reason).toBe("CONFLICTING_REVISION_AUTHORITY");
+      }
+    });
+
+    it("contradictory normalization lineage withholds forming tip", () => {
+      const closed = flatSeries(16);
+      const tipClosed = closed[closed.length - 1]!;
+      const baseForming = hammerFormingAfter(closed);
+      // Skew openTimeUtc far from openTimeSec while claiming NORMALIZED+offset → contradictory.
+      const forming = hammerFormingAfter(closed, {
+        openTimeUtc: baseForming.openTimeSec + 50_000,
+        brokerUtcOffsetSec: 7200,
+        timestampNormalizationStatus: "NORMALIZED",
+      });
+      const admission = admitFormingTipCandidate({
+        candidate: forming,
+        tipClosed,
+        admittedClosed: closed.filter((c) => c.candleState === "CLOSED"),
+        allObservations: [...closed, forming],
+        providerId: MIF_PROVIDER_ID,
+        providerSymbol: "XAUUSD",
+        timeframe: "H1",
+        consumerAsOfSec: Math.floor(Date.parse(ASSESSMENT_TS) / 1000),
+      });
+      expect(admission.ok).toBe(false);
+      if (!admission.ok) {
+        expect(admission.reason).toMatch(
+          /CONTRADICTORY_NORMALIZATION|MISSING_COMPARABLE_OPEN|DEPENDENCY_CONTINUITY/,
+        );
       }
     });
 
@@ -937,7 +1045,10 @@ describe("Phase 8 Step 8.2 — candlestick patterns A8", () => {
         admissionMode: "strict",
         includeForming: true,
       });
-      expect(a.withholdingReasons.join(" ")).toMatch(/FORMING_TIP_WITHHELD:MISSING_OPEN_TIME_UTC/);
+      expect(a.tipPublicationRole).not.toBe("CURRENT_PROVISIONAL");
+      expect(a.withholdingReasons.join(" ")).toMatch(
+        /FORMING_TIP_WITHHELD:(?:MISSING_OPEN_TIME_UTC|MISSING_COMPARABLE_OPEN_AUTHORITY)|MISSING_OPEN_TIME_UTC|MISSING_COMPARABLE_OPEN/,
+      );
     });
 
     it("invalid forming geometry is withheld", () => {
@@ -1001,7 +1112,9 @@ describe("Phase 8 Step 8.2 — candlestick patterns A8", () => {
         admissionMode: "strict",
       });
     };
-    expect(mk(true).currentPatternIds).toContain("bullish_engulfing");
+    expect(mk(true).historicalPatternIds).toContain("bullish_engulfing");
+    expect(mk(true).currentPatternIds).not.toContain("bullish_engulfing");
+    expect(mk(false).historicalPatternIds).not.toContain("bullish_engulfing");
     expect(mk(false).currentPatternIds).not.toContain("bullish_engulfing");
   });
 });

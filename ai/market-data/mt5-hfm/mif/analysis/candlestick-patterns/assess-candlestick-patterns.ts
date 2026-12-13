@@ -1,6 +1,6 @@
 /**
- * Phase 8 — assessMifCandlestickPatterns (1.2.1).
- * Strict admission + current freshness + per-pattern continuity + material identity.
+ * Phase 8 — assessMifCandlestickPatterns (1.2.2).
+ * Strict admission + positive live freshness + historical as-of scope + material identity.
  */
 import { createHash } from "node:crypto";
 import {
@@ -21,7 +21,10 @@ import {
   type MifQualityGateSource,
 } from "../quality/assessment-quality-gate.js";
 import { qualityAssessmentSeriesMatches } from "../quality/quality-series-bind.js";
-import { resolveComparableClose } from "../market-structure/evidence-availability.js";
+import {
+  parseRevisionAvailableAtSec,
+  resolveComparableClose,
+} from "../market-structure/evidence-availability.js";
 import {
   admitFormingTipCandidate,
   admitNumericalObservations,
@@ -55,6 +58,12 @@ export type MifCandlestickPublicationRole =
   | "HISTORICAL"
   | "WITHHELD"
   | "NO_MATCH";
+
+/** Explicit evaluation scope — historical as-of must not masquerade as live-current. */
+export type MifCandlestickEvaluationScope =
+  | "LIVE_CURRENT"
+  | "AS_OF_HISTORICAL"
+  | "UNSPECIFIED";
 
 export interface MifCandlestickGeometryMeasurements {
   open: number;
@@ -115,9 +124,12 @@ export interface MifCandlestickPatternsAssessment {
   assessmentTimestamp: string;
   assessmentGeneratedAt: string;
   consumerAsOfSec: number | null;
+  /** LIVE_CURRENT requires positive freshness; AS_OF_HISTORICAL never publishes CURRENT_* roles. */
+  evaluationScope: MifCandlestickEvaluationScope;
   admissionMode: NumericalAdmissionMode;
   status: MifCandlestickPatternsStatus;
   tipPublicationRole: MifCandlestickPublicationRole;
+  /** Live-current confirmed tip only — never true for as-of/historical evaluation. */
   confirmedEligible: boolean;
   currentFresh: boolean | null;
   provisional: boolean;
@@ -196,8 +208,8 @@ function openUtcOf(c: MifCanonicalCandle): number | null {
 }
 
 function availUtcOf(c: MifCanonicalCandle): number | null {
-  const v = c.availableAtUtcSec;
-  return typeof v === "number" && Number.isFinite(v) && v > 0 ? v : null;
+  // Shared revision-availability parser — supports ISO-only and numeric authority.
+  return parseRevisionAvailableAtSec(c);
 }
 
 function toPatternCandles(candles: readonly MifCanonicalCandle[]): PatternCandle[] {
@@ -289,6 +301,11 @@ export function assessMifCandlestickPatterns(
     "Historical geometry may remain available under MARKET_CLOSED without current qualification",
   ];
   const formingWithholdNotes: string[] = [];
+  const earlyEvaluationScope: MifCandlestickEvaluationScope = input.currentContext
+    ? "LIVE_CURRENT"
+    : consumerAsOfSec != null && Number.isFinite(consumerAsOfSec)
+      ? "AS_OF_HISTORICAL"
+      : "UNSPECIFIED";
 
   const empty = (
     status: MifCandlestickPatternsStatus,
@@ -336,6 +353,7 @@ export function assessMifCandlestickPatterns(
       assessmentTimestamp: assessmentTimestamp || "STRICT_CUTOFF_REQUIRED",
       assessmentGeneratedAt,
       consumerAsOfSec,
+      evaluationScope: earlyEvaluationScope,
       admissionMode,
       status,
       tipPublicationRole: "WITHHELD",
@@ -352,7 +370,9 @@ export function assessMifCandlestickPatterns(
       overlappingPatternIds: [],
       qualityRef,
       withholdingReasons: extras?.withholdingReasons ?? [reason],
-      limitations,
+      limitations: earlyEvaluationScope === "AS_OF_HISTORICAL"
+        ? [...limitations, "AS_OF_EVALUATION_NOT_LIVE_CURRENT"]
+        : limitations,
       diagnosticsSummary: reason,
       placesOrders: false,
       mutatesBroker: false,
@@ -482,18 +502,26 @@ export function assessMifCandlestickPatterns(
     )
     : null;
 
-  // Quality + admission + optional live freshness for *current* confirmation.
-  // Historical geometry may still be published with HISTORICAL role when freshness withholds.
+  // Quality + admission gate for publishing geometry (historical or live).
+  // Live-current confirmation additionally requires positive currentFresh === true.
   const qualityAllows = gate.allowsConfirmedAnchors === true
     && gate.qualityStatus !== "DEGRADED"
     && (admissionMode !== "strict" || admission.strictConfirmedEligible === true);
   const asOfHistoricalEvaluation =
     !input.currentContext && consumerAsOfSec != null && Number.isFinite(consumerAsOfSec);
+  const evaluationScope: MifCandlestickEvaluationScope = input.currentContext
+    ? "LIVE_CURRENT"
+    : asOfHistoricalEvaluation
+      ? "AS_OF_HISTORICAL"
+      : "UNSPECIFIED";
   if (asOfHistoricalEvaluation) {
     limitations.push("AS_OF_EVALUATION_NOT_LIVE_CURRENT");
   }
-  const mayConfirmCurrent = qualityAllows
-    && (currentFresh === true || asOfHistoricalEvaluation);
+  // Missing live freshness must never authorize current-live publication.
+  const mayConfirmLiveCurrent = qualityAllows && currentFresh === true;
+  // Historical/as-of geometry may publish under HISTORICAL role without a live quote.
+  const mayPublishHistorical = qualityAllows
+    && (asOfHistoricalEvaluation || evaluationScope === "LIVE_CURRENT" || evaluationScope === "UNSPECIFIED");
 
   const raw = detectCandlestickPatterns({
     provider: "HFM_MT5",
@@ -557,20 +585,28 @@ export function assessMifCandlestickPatterns(
       publicationRole = "WITHHELD";
       if (status === "CONFIRMED") status = "CANDIDATE";
     } else if (endsAtIntended && endingIsForming && includeForming) {
-      publicationRole = mayConfirmCurrent ? "CURRENT_PROVISIONAL" : "WITHHELD";
+      // Provisional current is live-only — as-of must not invent CURRENT_PROVISIONAL.
+      publicationRole = mayConfirmLiveCurrent ? "CURRENT_PROVISIONAL" : "WITHHELD";
       status = "CANDIDATE";
     } else if (endsAtIntended && endingIsClosed) {
-      if (!mayConfirmCurrent) {
-        publicationRole = "WITHHELD";
-        if (status === "CONFIRMED") status = "CANDIDATE";
-      } else if (status === "CANDIDATE") {
-        publicationRole = "CURRENT_PROVISIONAL";
+      if (mayConfirmLiveCurrent) {
+        publicationRole = status === "CANDIDATE"
+          ? "CURRENT_PROVISIONAL"
+          : "CURRENT_CONFIRMED_CLOSED";
+      } else if (mayPublishHistorical && asOfHistoricalEvaluation) {
+        // Explicit as-of scope: tip geometry is historical, never live-current.
+        publicationRole = "HISTORICAL";
+        if (status === "CONFIRMED") status = "CONFIRMED";
+      } else if (mayPublishHistorical && !input.currentContext) {
+        publicationRole = "HISTORICAL";
       } else {
-        publicationRole = "CURRENT_CONFIRMED_CLOSED";
+        // Live context present but freshness withheld — keep as historical geometry.
+        publicationRole = mayPublishHistorical ? "HISTORICAL" : "WITHHELD";
+        if (status === "CONFIRMED" && publicationRole === "WITHHELD") status = "CANDIDATE";
       }
     } else if (endingIsClosed) {
-      // Independently applicable historical geometry (even when current is withheld).
-      publicationRole = qualityAllows ? "HISTORICAL" : "WITHHELD";
+      // Independently applicable historical geometry (even when live current is withheld).
+      publicationRole = mayPublishHistorical ? "HISTORICAL" : "WITHHELD";
     } else {
       publicationRole = "WITHHELD";
     }
@@ -580,12 +616,19 @@ export function assessMifCandlestickPatterns(
     const maxDepAvail = availabilityComplete
       ? Math.max(...(depAvailList as number[]))
       : null;
-    const occurrenceOpenUtc = openUtcOf(ending);
+    // Occurrence interval: first required dependency open → ending close (when authority exists).
+    const firstDep = deps[0]!;
+    const firstOpenResolved = resolveComparableClose(firstDep, timeframe);
+    const occurrenceOpenUtc =
+      firstOpenResolved.comparableOpenUtcSec
+      ?? openUtcOf(firstDep);
     const lastClose = resolveComparableClose(ending, timeframe);
     const occurrenceCloseUtc =
-      lastClose.kind === "AUTHORITATIVE_CLOSE" && lastClose.closeSec != null
-        ? (lastClose.comparableCloseUtcSec ?? lastClose.closeSec)
-        : null;
+      lastClose.kind === "AUTHORITATIVE_CLOSE" && lastClose.comparableCloseUtcSec != null
+        ? lastClose.comparableCloseUtcSec
+        : lastClose.kind === "AUTHORITATIVE_CLOSE" && lastClose.closeSec != null
+          ? lastClose.closeSec
+          : null;
     const dependencyGeometries = deps.map((c) =>
       endingGeometry(c, policyTry.params),
     ).filter((g): g is MifCandlestickGeometryMeasurements => g != null);
@@ -654,7 +697,8 @@ export function assessMifCandlestickPatterns(
     .filter((ids) => ids.length > 1)
     .flat();
 
-  const confirmedEligible = mayConfirmCurrent
+  // Live-current confirmation only — as-of/historical never sets confirmedEligible.
+  const confirmedEligible = mayConfirmLiveCurrent
     && currentDetections.some((x) => x.publicationRole === "CURRENT_CONFIRMED_CLOSED");
 
   let status: MifCandlestickPatternsStatus;
@@ -670,16 +714,32 @@ export function assessMifCandlestickPatterns(
     status = "VALID";
   }
 
-  // Tip role describes the *intended current* tip — historical-only must not replace NO_MATCH.
+  // Tip role: live-current roles only when mayConfirmLiveCurrent; else HISTORICAL/WITHHELD/NO_MATCH.
   let tipPublicationRole: MifCandlestickPublicationRole = "NO_MATCH";
-  if (!qualityAllows || !mayConfirmCurrent) {
+  const tipEndingDetections = detections.filter(
+    (x) => x.candleTimes.length > 0
+      && x.candleTimes[x.candleTimes.length - 1] === intendedCurrentOpen,
+  );
+  if (!qualityAllows) {
     tipPublicationRole = "WITHHELD";
-  } else if (currentDetections.some((x) => x.publicationRole === "CURRENT_PROVISIONAL")) {
-    tipPublicationRole = "CURRENT_PROVISIONAL";
-  } else if (currentDetections.some((x) => x.publicationRole === "CURRENT_CONFIRMED_CLOSED")) {
-    tipPublicationRole = "CURRENT_CONFIRMED_CLOSED";
-  } else {
+  } else if (mayConfirmLiveCurrent) {
+    if (currentDetections.some((x) => x.publicationRole === "CURRENT_PROVISIONAL")) {
+      tipPublicationRole = "CURRENT_PROVISIONAL";
+    } else if (currentDetections.some((x) => x.publicationRole === "CURRENT_CONFIRMED_CLOSED")) {
+      tipPublicationRole = "CURRENT_CONFIRMED_CLOSED";
+    } else {
+      tipPublicationRole = "NO_MATCH";
+    }
+  } else if (tipEndingDetections.some((x) => x.publicationRole === "HISTORICAL")) {
+    tipPublicationRole = "HISTORICAL";
+  } else if (input.currentContext && currentFresh !== true) {
+    tipPublicationRole = "WITHHELD";
+  } else if (asOfHistoricalEvaluation && tipEndingDetections.length === 0) {
     tipPublicationRole = "NO_MATCH";
+  } else if (asOfHistoricalEvaluation) {
+    tipPublicationRole = "HISTORICAL";
+  } else {
+    tipPublicationRole = "WITHHELD";
   }
 
   const rawKeys = (input.candles ?? [])
@@ -741,6 +801,7 @@ export function assessMifCandlestickPatterns(
     assessmentTimestamp: assessmentTimestamp || assessmentGeneratedAt,
     assessmentGeneratedAt,
     consumerAsOfSec,
+    evaluationScope,
     admissionMode,
     status,
     tipPublicationRole,

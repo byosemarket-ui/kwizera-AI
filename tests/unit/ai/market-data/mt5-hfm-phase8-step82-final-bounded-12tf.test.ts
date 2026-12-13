@@ -11,6 +11,7 @@ import {
   type MifCanonicalCandle,
   type MifCandlestickGeometryMeasurements,
 } from "../../../../ai/market-data/mt5-hfm/mif/index.js";
+import { computeObservationRevisionKey } from "../../../../ai/market-data/mt5-hfm/mif/analysis/observation-identity.js";
 
 const T0 = 1_700_000_000;
 const TFS = ["M1", "M3", "M5", "M15", "M30", "H1", "H2", "H4", "H6", "H12", "D1", "W1"] as const;
@@ -359,12 +360,42 @@ describe("P8-S82 final bounded 12TF seven-detector matrix", () => {
         expect(a.withholdingReasons.join(" "), `${tf}/${c.id}`).toMatch(/UNKNOWN_CONTINUITY/);
         if (c.depCount > 1) {
           expect(a.currentPatternIds, `${tf}/${c.id}`).not.toContain(c.id);
+          expect(a.historicalPatternIds, `${tf}/${c.id}`).not.toContain(c.id);
         }
       } else {
-        expect(a.currentPatternIds, `${tf}/${c.id}`).toContain(c.id);
+        // As-of without live context: tip geometry is historical, not live-current.
+        expect(a.evaluationScope, `${tf}/${c.id}`).toBe("AS_OF_HISTORICAL");
+        expect(a.confirmedEligible, `${tf}/${c.id}`).toBe(false);
+        expect(a.currentPatternIds, `${tf}/${c.id}`).not.toContain(c.id);
+        expect(a.historicalPatternIds, `${tf}/${c.id}`).toContain(c.id);
         const ev = detectionAtTipOpen(a, c.id, tipOpen);
         expect(ev, `${tf}/${c.id} tip-ending detection`).toBeTruthy();
+        expect(ev!.publicationRole, `${tf}/${c.id}`).toBe("HISTORICAL");
         expect(ev!.dependencyRevisionKeys.length, `${tf}/${c.id}`).toBe(c.depCount);
+        expect(ev!.dependencyGeometries.length, `${tf}/${c.id}`).toBe(c.depCount);
+        // Exact canonical revision equality — one key per dependency candle, ordered.
+        for (let i = 0; i < c.depCount; i++) {
+          const depCandle = series[tip - (c.depCount - 1 - i)]!;
+          const expectedKey = computeObservationRevisionKey({
+            time: depCandle.openTimeSec,
+            open: depCandle.open,
+            high: depCandle.high,
+            low: depCandle.low,
+            close: depCandle.close,
+            candleState: depCandle.candleState,
+            availableAtUtcSec: depCandle.availableAtUtcSec ?? null,
+            availableAt: depCandle.availableAt ?? null,
+            openTimeUtc: (depCandle as { openTimeUtc?: number | null }).openTimeUtc ?? null,
+            brokerUtcOffsetSec: (depCandle as { brokerUtcOffsetSec?: number | null }).brokerUtcOffsetSec ?? null,
+            timestampNormalizationStatus:
+              (depCandle as { timestampNormalizationStatus?: string | null }).timestampNormalizationStatus
+              ?? null,
+            timebase: depCandle.timebase ?? null,
+            providerSymbol: depCandle.providerSymbol ?? null,
+            timeframe: depCandle.timeframe ?? null,
+          });
+          expect(ev!.dependencyRevisionKeys[i], `${tf}/${c.id}/dep${i}`).toBe(expectedKey);
+        }
         expect(ev?.patternEventIdentity, `${tf}/${c.id}`).toBeTruthy();
         const tipOhlc = Array.isArray(fixture) ? fixture[fixture.length - 1]! : fixture;
         const oracleTip = oracleGeometry(tipOhlc.open, tipOhlc.high, tipOhlc.low, tipOhlc.close);
@@ -395,7 +426,8 @@ describe("P8-S82 final bounded 12TF seven-detector matrix", () => {
       assessmentTimestamp: cutoff,
       admissionMode: "strict",
     });
-    expect(full.currentPatternIds).toContain("morning_star");
+    expect(full.historicalPatternIds).toContain("morning_star");
+    expect(full.currentPatternIds).not.toContain("morning_star");
 
     const removed = [...series];
     removed.splice(tip - 1, 1);
@@ -408,6 +440,7 @@ describe("P8-S82 final bounded 12TF seven-detector matrix", () => {
       assessmentTimestamp: cut2,
       admissionMode: "strict",
     });
+    expect(after.historicalPatternIds).not.toContain("morning_star");
     expect(after.currentPatternIds).not.toContain("morning_star");
   });
 

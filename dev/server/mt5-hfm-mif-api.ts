@@ -4453,7 +4453,11 @@ export async function handleMt5HfmMifApi(
           chartPatterns,
           harmonic,
           unified,
-          candlestickPatternIds: candlestick.patternIds,
+          candlestickPatternIds:
+            candlestick.confirmedEligible === true
+            && candlestick.currentFresh === true
+              ? candlestick.currentPatternIds
+              : [],
         });
         mtfSources.push({
           timeframe: tf,
