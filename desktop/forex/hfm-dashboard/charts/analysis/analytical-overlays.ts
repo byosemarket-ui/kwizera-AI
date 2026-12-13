@@ -44,6 +44,7 @@ function kindFromLabel(label: string): HfmAnalyticalOverlayKind {
   if (u.includes("INVALID")) return "INVALIDATION";
   if (u.includes("SUPPORT")) return "SUPPORT";
   if (u.includes("RESIST")) return "RESISTANCE";
+  if (u.includes("NECKLINE") || u.includes("TRIANGLE") || u.includes("PATTERN")) return "STRUCTURE";
   if (u.includes("BOS") || u.includes("CHOCH") || u.includes("STRUCTURE")) return "STRUCTURE";
   return "ENTRY";
 }

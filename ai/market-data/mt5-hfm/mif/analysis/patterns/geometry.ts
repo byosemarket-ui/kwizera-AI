@@ -4,33 +4,53 @@
 import type { StructureCandle, StructureSwing } from "../../../../../forex-structure/types.js";
 import type { MifChartPatternBoundary, MifChartPatternPolicy } from "./types.js";
 
+/** Numeric guard for relative percentages — not a price-unit floor and not tick size. */
+export const RELATIVE_PRICE_EPS = 1e-12;
+
+export function relativePriceScale(mid: number): number | null {
+  if (!Number.isFinite(mid)) return null;
+  const scale = Math.abs(mid);
+  if (!(scale > 0) || scale < RELATIVE_PRICE_EPS) return null;
+  return scale;
+}
+
 export function priceMid(a: number, b: number): number {
   return (a + b) / 2;
 }
 
 export function equalityTol(policy: MifChartPatternPolicy, mid: number, atr: number): number {
-  return Math.max(policy.peakEqualityTolRel * Math.max(Math.abs(mid), 1), policy.peakEqualityTolAtrMult * atr);
+  const scale = relativePriceScale(mid) ?? RELATIVE_PRICE_EPS;
+  return Math.max(policy.peakEqualityTolRel * scale, policy.peakEqualityTolAtrMult * atr);
 }
 
 export function prominenceTol(policy: MifChartPatternPolicy, mid: number, atr: number): number {
+  const scale = relativePriceScale(mid) ?? RELATIVE_PRICE_EPS;
   return Math.max(
-    policy.minHeadProminenceRel * Math.max(Math.abs(mid), 1),
+    policy.minHeadProminenceRel * scale,
     policy.minHeadProminenceAtrMult * atr,
   );
 }
 
 export function symmetryTol(policy: MifChartPatternPolicy, mid: number, atr: number): number {
+  const scale = relativePriceScale(mid) ?? RELATIVE_PRICE_EPS;
   return Math.max(
-    policy.shoulderSymmetryTolRel * Math.max(Math.abs(mid), 1),
+    policy.shoulderSymmetryTolRel * scale,
     policy.shoulderSymmetryTolAtrMult * atr,
   );
 }
 
 export function breakoutBuffer(policy: MifChartPatternPolicy, mid: number, atr: number): number {
+  const scale = relativePriceScale(mid) ?? RELATIVE_PRICE_EPS;
   return Math.max(
-    policy.breakoutBufferRel * Math.max(Math.abs(mid), 1),
+    policy.breakoutBufferRel * scale,
     policy.breakoutBufferAtrMult * atr,
   );
+}
+
+export function relativeDepth(numerator: number, mid: number): number | null {
+  const scale = relativePriceScale(mid);
+  if (scale == null || !Number.isFinite(numerator)) return null;
+  return numerator / scale;
 }
 
 export function pricesEqualWithin(a: number, b: number, tol: number): boolean {
@@ -63,36 +83,69 @@ export function swingsForMatching(
   return confirmedOnly(swings);
 }
 
-/** Pivot-only ordinary least-squares line: price = intercept + slope * timeSec. */
+export type PivotLineFitKind = "sloped" | "horizontal";
+
+export interface PivotLineFit {
+  slopePerSec: number;
+  intercept: number;
+  meanAbsResidual: number;
+  referenceTime: number;
+  referencePrice: number;
+  fitKind: PivotLineFitKind;
+}
+
+const CENTERED_DENOM_EPS = 1e-18;
+const HORIZONTAL_PRICE_EPS = 1e-12;
+
+/** Centered OLS: price = referencePrice + slope * (t − referenceTime). Intercept kept for price = intercept + slope * t. */
 export function fitPivotLine(
   points: Array<{ timeSec: number; price: number }>,
-): { slopePerSec: number; intercept: number; meanAbsResidual: number } | null {
+): PivotLineFit | null {
   if (points.length < 2) return null;
-  const n = points.length;
-  let sumT = 0;
-  let sumP = 0;
-  let sumTT = 0;
-  let sumTP = 0;
   for (const p of points) {
-    sumT += p.timeSec;
-    sumP += p.price;
-    sumTT += p.timeSec * p.timeSec;
-    sumTP += p.timeSec * p.price;
+    if (!Number.isFinite(p.timeSec) || !Number.isFinite(p.price)) return null;
   }
-  const denom = n * sumTT - sumT * sumT;
-  if (Math.abs(denom) < 1e-18) {
-    const intercept = sumP / n;
-    let resid = 0;
-    for (const p of points) resid += Math.abs(p.price - intercept);
-    return { slopePerSec: 0, intercept, meanAbsResidual: resid / n };
+  const n = points.length;
+  const meanT = points.reduce((a, p) => a + p.timeSec, 0) / n;
+  const meanP = points.reduce((a, p) => a + p.price, 0) / n;
+  let den = 0;
+  let num = 0;
+  for (const p of points) {
+    const dt = p.timeSec - meanT;
+    den += dt * dt;
+    num += dt * (p.price - meanP);
   }
-  const slopePerSec = (n * sumTP - sumT * sumP) / denom;
-  const intercept = (sumP - slopePerSec * sumT) / n;
+  const uniqueTimes = new Set(points.map((p) => p.timeSec)).size;
+  if (uniqueTimes < 2 || den < CENTERED_DENOM_EPS) {
+    const pricesEqual = points.every((p) => Math.abs(p.price - meanP) <= HORIZONTAL_PRICE_EPS);
+    // Identical timestamps / near-zero spread: do not invent a valid horizontal from invalid slope geometry.
+    if (!pricesEqual || uniqueTimes < 2) return null;
+    return {
+      slopePerSec: 0,
+      intercept: meanP,
+      meanAbsResidual: 0,
+      referenceTime: meanT,
+      referencePrice: meanP,
+      fitKind: "horizontal",
+    };
+  }
+  const slopePerSec = num / den;
+  if (!Number.isFinite(slopePerSec)) return null;
+  const intercept = meanP - slopePerSec * meanT;
   let resid = 0;
   for (const p of points) {
-    resid += Math.abs(p.price - (intercept + slopePerSec * p.timeSec));
+    resid += Math.abs(p.price - (meanP + slopePerSec * (p.timeSec - meanT)));
   }
-  return { slopePerSec, intercept, meanAbsResidual: resid / n };
+  const fitKind: PivotLineFitKind =
+    Math.abs(slopePerSec) < 1e-18 ? "horizontal" : "sloped";
+  return {
+    slopePerSec,
+    intercept,
+    meanAbsResidual: resid / n,
+    referenceTime: meanT,
+    referencePrice: meanP,
+    fitKind,
+  };
 }
 
 export function linePriceAt(
@@ -103,19 +156,48 @@ export function linePriceAt(
   return intercept + slopePerSec * timeSec;
 }
 
+export function linePriceFromReference(
+  fit: Pick<PivotLineFit, "slopePerSec" | "referenceTime" | "referencePrice">,
+  timeSec: number,
+): number {
+  return fit.referencePrice + fit.slopePerSec * (timeSec - fit.referenceTime);
+}
+
 export function boundaryFromFit(
   label: string,
   points: Array<{ timeSec: number; price: number }>,
-  fit: { slopePerSec: number; intercept: number },
+  fit: { slopePerSec: number; intercept: number; referenceTime?: number; referencePrice?: number; fitKind?: PivotLineFitKind },
 ): MifChartPatternBoundary {
   const t0 = points[0]!.timeSec;
   const t1 = points[points.length - 1]!.timeSec;
-  const horizontal = Math.abs(fit.slopePerSec) < 1e-18;
+  const p0 =
+    fit.referenceTime != null && fit.referencePrice != null
+      ? linePriceFromReference(
+          {
+            slopePerSec: fit.slopePerSec,
+            referenceTime: fit.referenceTime,
+            referencePrice: fit.referencePrice,
+          },
+          t0,
+        )
+      : linePriceAt(fit.slopePerSec, fit.intercept, t0);
+  const p1 =
+    fit.referenceTime != null && fit.referencePrice != null
+      ? linePriceFromReference(
+          {
+            slopePerSec: fit.slopePerSec,
+            referenceTime: fit.referenceTime,
+            referencePrice: fit.referencePrice,
+          },
+          t1,
+        )
+      : linePriceAt(fit.slopePerSec, fit.intercept, t1);
+  const horizontal = fit.fitKind === "horizontal" || Math.abs(fit.slopePerSec) < 1e-18;
   return {
     kind: horizontal ? "horizontal" : "sloped",
-    priceAtStart: linePriceAt(fit.slopePerSec, fit.intercept, t0),
+    priceAtStart: p0,
     timeSecStart: t0,
-    priceAtEnd: linePriceAt(fit.slopePerSec, fit.intercept, t1),
+    priceAtEnd: p1,
     timeSecEnd: t1,
     slopePerSec: fit.slopePerSec,
     label,

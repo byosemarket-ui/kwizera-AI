@@ -4429,7 +4429,20 @@ export async function handleMt5HfmMifApi(
           candles, providerSymbol: symbol, timeframe: tf, quality, assessmentTimestamp,
         });
         const chartPatterns = assessMifChartPatterns({
-          candles, providerSymbol: symbol, timeframe: tf, quality, assessmentTimestamp,
+          candles,
+          providerSymbol: symbol,
+          timeframe: tf,
+          quality,
+          assessmentTimestamp,
+          admissionMode: "strict",
+          requireAsOfApplicability: true,
+          requireCanonicalGraph: true,
+          marketStructure,
+          currentContext: pressureCurrentContext(
+            candles,
+            hist.freshness,
+            getHfmQuoteService().getQuote(symbol)?.status ?? null,
+          ),
         });
         const harmonic = assessMifHarmonicPatterns({
           candles, providerSymbol: symbol, timeframe: tf, quality, assessmentTimestamp,

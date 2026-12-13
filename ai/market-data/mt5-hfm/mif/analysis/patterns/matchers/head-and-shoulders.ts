@@ -13,7 +13,7 @@ import {
   symmetryTol,
 } from "../geometry.js";
 import type { PatternMatcherContext, RawPatternCandidate } from "./types.js";
-import { swingToPivot } from "./types.js";
+import { maxGeometryAvailableAtSec, swingToPivot } from "./types.js";
 
 function alternatingWindows(
   swings: readonly StructureSwing[],
@@ -100,6 +100,7 @@ export function matchHeadAndShoulders(ctx: PatternMatcherContext): RawPatternCan
       breakBoundary: neckline,
       breakoutDirection: "BEARISH",
       afterPivotTimeSec: rs.time,
+      geometryAvailableAtSec: maxGeometryAvailableAtSec(w, ctx.candles),
       midPrice: midShoulders,
       geometryValid: true,
       structureInvalidated: false,
@@ -180,6 +181,7 @@ export function matchInverseHeadAndShoulders(ctx: PatternMatcherContext): RawPat
       breakBoundary: neckline,
       breakoutDirection: "BULLISH",
       afterPivotTimeSec: rs.time,
+      geometryAvailableAtSec: maxGeometryAvailableAtSec(w, ctx.candles),
       midPrice: midShoulders,
       geometryValid: true,
       structureInvalidated: false,

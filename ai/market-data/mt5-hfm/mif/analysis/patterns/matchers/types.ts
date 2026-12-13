@@ -28,6 +28,7 @@ export interface RawPatternCandidate {
   breakBoundary: MifChartPatternBoundary;
   breakoutDirection: MifChartPatternBreakoutDirection;
   afterPivotTimeSec: number;
+  geometryAvailableAtSec?: number | null;
   midPrice: number;
   geometryValid: boolean;
   structureInvalidated: boolean;
@@ -49,5 +50,35 @@ export function swingToPivot(
     timeSec: s.time,
     index: s.index,
     status: s.status === "CONFIRMED" ? "CONFIRMED" : "PROVISIONAL",
+    confirmedAtIndex: s.confirmedAtIndex ?? null,
+    confirmedAtOpenTimeSec: s.confirmedAtTime ?? null,
   };
+}
+
+export function swingGeometryAvailableAtSec(
+  s: StructureSwing,
+  candles?: readonly StructureCandle[],
+): number {
+  if (s.status === "CONFIRMED" && s.confirmedAtIndex != null && candles) {
+    const confirmBar = candles[s.confirmedAtIndex];
+    const close =
+      confirmBar?.closeTimeSec
+      ?? confirmBar?.comparableCloseSec
+      ?? null;
+    if (typeof close === "number" && Number.isFinite(close)) return close;
+  }
+  if (s.status === "CONFIRMED" && typeof s.confirmedAtTime === "number" && Number.isFinite(s.confirmedAtTime)) {
+    return s.confirmedAtTime;
+  }
+  if (typeof s.evidenceUsableTime === "number" && Number.isFinite(s.evidenceUsableTime)) {
+    return s.evidenceUsableTime;
+  }
+  return s.time;
+}
+
+export function maxGeometryAvailableAtSec(
+  swings: readonly StructureSwing[],
+  candles?: readonly StructureCandle[],
+): number {
+  return swings.reduce((m, s) => Math.max(m, swingGeometryAvailableAtSec(s, candles)), 0);
 }

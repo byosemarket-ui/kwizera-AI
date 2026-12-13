@@ -16,6 +16,7 @@ import type { MifBuyerSellerPressureAssessment } from "../analysis/buyer-seller-
 import type { MifDeepTechnicalIntelligenceAssessment } from "../analysis/deep-technical-intelligence/types.js";
 import type { MifCandlestickPatternsAssessment } from "../analysis/candlestick-patterns/assess-candlestick-patterns.js";
 import { adaptCandlestickPatternsToEvidence } from "../market-evidence/adapters/from-structure.js";
+import { adaptChartPatternsToEvidence } from "../market-evidence/adapters/from-technical.js";
 import type { MifUnifiedMarketEvidence } from "../market-evidence/types.js";
 import type { MifMtfRelationshipsAssessment } from "../analysis/mtf-relationships/types.js";
 import type { MifChartPatternAssessment } from "../analysis/patterns/types.js";
@@ -538,6 +539,7 @@ export interface BuildProductionEvidenceInput {
   candlestickPatterns?: MifCandlestickPatternsAssessment | null;
   /** Pre-projected UMEP candlestick item (optional; otherwise built from assessment). */
   umeCandlestickPatternsEvidence?: MifUnifiedMarketEvidence | null;
+  umeChartPatternsEvidence?: MifUnifiedMarketEvidence[] | null;
   primaryCandles: readonly MifCanonicalCandle[];
 }
 
@@ -552,6 +554,19 @@ export function projectUmeCandlestickPatternsEvidence(
     return adaptCandlestickPatternsToEvidence(assessment);
   } catch {
     return null;
+  }
+}
+
+/** Phase 9 — project A9 chart-pattern assessment into UMEP (production path). */
+export function projectUmeChartPatternsEvidence(
+  assessment: MifChartPatternAssessment | null | undefined,
+): MifUnifiedMarketEvidence[] {
+  if (!assessment) return [];
+  if (!assessment.providerSymbol || !assessment.timeframe) return [];
+  try {
+    return adaptChartPatternsToEvidence(assessment);
+  } catch {
+    return [];
   }
 }
 
@@ -878,12 +893,32 @@ export function buildProductionEvidenceRefs(
             sourcePolicyVersion = input.chartPatterns!.policyVersion;
             sourceAssessmentId = input.chartPatterns!.assessmentId;
             sourceInputIdentity = input.chartPatterns!.inputIdentity;
-            const first = input.chartPatterns!.detections[0]!;
+            const first = input.chartPatterns!.detections.find((d) => d.lifecycle === "CONFIRMED")
+              ?? input.chartPatterns!.detections[0]!;
             notes = [
               `patternType=${first.patternType}`,
               `lifecycle=${first.lifecycle}`,
+              `confirmDir=${first.confirmation.direction}`,
+              `confirmMet=${first.confirmation.met}`,
+              `scope=${input.chartPatterns!.evaluationScope ?? "UNSPECIFIED"}`,
+              `lineage=${input.chartPatterns!.swingLineage ?? "INDEPENDENT_GEOMETRY"}`,
               `count=${input.chartPatterns!.detections.length}`,
-            ].join("; ");
+              first.neckline
+                ? `neckline=${first.neckline.priceAtEnd}@${first.neckline.timeSecEnd}`
+                : null,
+              first.geometryAvailableAtSec != null
+                ? `geometryAvailableAtSec=${first.geometryAvailableAtSec}`
+                : null,
+            ].filter(Boolean).join("; ");
+            measurements.push(
+              meas("patternType", first.patternType, null, null),
+              meas("lifecycle", first.lifecycle, null, null),
+              meas("confirmationDirection", first.confirmation.direction, null, null),
+              meas("evaluationScope", input.chartPatterns!.evaluationScope ?? null, null, null),
+              meas("swingLineage", input.chartPatterns!.swingLineage ?? null, null, null),
+              meas("patternIdentity", first.patternIdentity ?? first.detectionIdentity, null, null),
+              meas("correlationGroupId", first.correlationGroupId ?? null, null, null),
+            );
           } else if (input.chartPatterns) {
             presence = "ABSENT";
             qualityStatus = geoQ;
@@ -2214,6 +2249,45 @@ export function buildProductionEvidenceRefs(
           ? `umeEvidenceId=${umeCsp.evidenceId}; sourceFingerprint=${umeCsp.provenance?.sourceFingerprint ?? "null"}`
           : "umeEvidenceId=null",
       ].filter(Boolean).join("; "),
+    });
+  }
+
+  const pat = input.chartPatterns;
+  if (pat) {
+    const umePat = input.umeChartPatternsEvidence ?? projectUmeChartPatternsEvidence(pat);
+    const firstConfirmed = pat.detections.find((d) => d.lifecycle === "CONFIRMED") ?? pat.detections[0];
+    pushSupplemental({
+      evidenceId: "ume.chart_patterns",
+      family: "GEOMETRIC_PATTERN",
+      presence: pat.detections.length > 0 ? "PRESENT" : "ABSENT",
+      qualityStatus: mapAssessmentStatus(pat.status),
+      sourceEngine: pat.engineId,
+      sourceContractId: pat.contractId,
+      sourceContractVersion: pat.contractVersion,
+      sourcePolicyVersion: pat.policyVersion,
+      sourceAssessmentId: pat.assessmentId,
+      sourceInputIdentity: pat.inputIdentity,
+      timeframe: tf,
+      timeframeRole: "INTERMEDIATE_STRUCTURE",
+      assessmentTimestamp: ts,
+      candleState: closedOrTip,
+      measurements: [
+        meas("patternType", firstConfirmed?.patternType ?? null, null, null),
+        meas("lifecycle", firstConfirmed?.lifecycle ?? null, null, null),
+        meas("confirmationDirection", firstConfirmed?.confirmation.direction ?? null, null, null),
+        meas("evaluationScope", pat.evaluationScope ?? null, null, null),
+        meas("swingLineage", pat.swingLineage ?? null, null, null),
+        meas("patternIdentity", firstConfirmed?.patternIdentity ?? firstConfirmed?.detectionIdentity ?? null, null, null),
+        meas("correlationGroupId", firstConfirmed?.correlationGroupId ?? null, null, null),
+        meas("geometryAvailableAtSec", firstConfirmed?.geometryAvailableAtSec ?? null, null, null),
+        meas("umeRowCount", umePat.length, null, null),
+      ],
+      notes: [
+        `engine=${pat.engineId}@${pat.engineVersion}`,
+        `scope=${pat.evaluationScope ?? "UNSPECIFIED"}`,
+        `lineage=${pat.swingLineage ?? "INDEPENDENT_GEOMETRY"}`,
+        `umeRows=${umePat.length}`,
+      ].join("; "),
     });
   }
 

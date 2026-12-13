@@ -10,10 +10,11 @@ import {
   horizontalBoundary,
   priceMid,
   pricesEqualWithin,
+  relativeDepth,
   swingsForMatching,
 } from "../geometry.js";
 import type { PatternMatcherContext, RawPatternCandidate } from "./types.js";
-import { swingToPivot } from "./types.js";
+import { maxGeometryAvailableAtSec, swingToPivot } from "./types.js";
 
 function interveningExtremum(
   swings: readonly StructureSwing[],
@@ -48,8 +49,8 @@ export function matchDoubleTops(ctx: PatternMatcherContext): RawPatternCandidate
       const trough = interveningExtremum(swings, h1, h2, "LOW");
       if (!trough) continue;
       const mid = priceMid(h1.price, h2.price);
-      const depth = (mid - trough.price) / Math.max(Math.abs(mid), 1);
-      if (!(depth >= ctx.policy.minRetraceOfSpan)) continue;
+      const depth = relativeDepth(mid - trough.price, mid);
+      if (depth == null || !(depth >= ctx.policy.minRetraceOfSpan)) continue;
 
       const neckline = horizontalBoundary(
         "double-top-neckline",
@@ -71,6 +72,7 @@ export function matchDoubleTops(ctx: PatternMatcherContext): RawPatternCandidate
         breakBoundary: neckline,
         breakoutDirection: "BEARISH",
         afterPivotTimeSec: h2.time,
+        geometryAvailableAtSec: maxGeometryAvailableAtSec([h1, trough, h2], ctx.candles),
         midPrice: mid,
         geometryValid: true,
         structureInvalidated: false,
@@ -104,8 +106,8 @@ export function matchDoubleBottoms(ctx: PatternMatcherContext): RawPatternCandid
       if (!pricesEqualWithin(l1.price, l2.price, tol)) continue;
       const peak = interveningExtremum(swings, l1, l2, "HIGH");
       if (!peak) continue;
-      const depth = (peak.price - mid) / Math.max(Math.abs(mid), 1);
-      if (!(depth >= ctx.policy.minRetraceOfSpan)) continue;
+      const depth = relativeDepth(peak.price - mid, mid);
+      if (depth == null || !(depth >= ctx.policy.minRetraceOfSpan)) continue;
 
       const neckline = horizontalBoundary(
         "double-bottom-neckline",
@@ -127,6 +129,7 @@ export function matchDoubleBottoms(ctx: PatternMatcherContext): RawPatternCandid
         breakBoundary: neckline,
         breakoutDirection: "BULLISH",
         afterPivotTimeSec: l2.time,
+        geometryAvailableAtSec: maxGeometryAvailableAtSec([l1, peak, l2], ctx.candles),
         midPrice: mid,
         geometryValid: true,
         structureInvalidated: false,
