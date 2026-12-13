@@ -54,6 +54,7 @@ import { assessProbabilityIntelligenceBatch } from "../probability-intelligence/
 import {
   buildProductionEvidenceRefs,
   projectUmeCandlestickPatternsEvidence,
+  projectUmeChartPatternsEvidence,
 } from "./build-evidence.js";
 import {
   isSupportedProductionTimeframe,
@@ -331,6 +332,11 @@ function assessOneTf(input: {
     timeframe: input.timeframe,
     quality,
     assessmentTimestamp: input.assessmentTimestamp,
+    admissionMode: "strict",
+    requireAsOfApplicability: true,
+    requireCanonicalGraph: true,
+    marketStructure,
+    currentContext: input.pressureCurrentContext,
   });
   const harmonic = assessMifHarmonicPatterns({
     candles: [...input.candles],
@@ -1079,6 +1085,9 @@ export function runMifHfmOpportunityPipelineFromSeries(
   const umeCandlestickPatternsEvidence = projectUmeCandlestickPatternsEvidence(
     primaryBundle.candlestickPatterns,
   );
+  const umeChartPatternsEvidence = projectUmeChartPatternsEvidence(
+    primaryBundle.chartPatterns,
+  );
   const evidence = buildProductionEvidenceRefs({
     primaryTimeframe: evidencePrimaryTf,
     assessmentTimestamp,
@@ -1099,6 +1108,7 @@ export function runMifHfmOpportunityPipelineFromSeries(
     deepTechnicalIntelligence,
     candlestickPatterns: primaryBundle.candlestickPatterns,
     umeCandlestickPatternsEvidence,
+    umeChartPatternsEvidence,
     primaryCandles,
   });
 

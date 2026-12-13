@@ -97,7 +97,7 @@ describe("Phase 5C Step2 — integration & safety", () => {
     expect(har.contractVersion).toBe("1.0.0");
     expect(har.policyId).toBe("mif-hfm-harmonic-patterns");
     expect(reg.contractId).toBe(MIF_MARKET_REGIME_CONTRACT_ID);
-    expect(reg.contractVersion).toBe("1.0.0");
+    expect(reg.contractVersion).toBe("1.1.0");
     expect(reg.policyId).toBe("mif-hfm-market-regime");
     expect(har.providerId).toBe("HFM_MT5");
     expect(reg.providerId).toBe("HFM_MT5");

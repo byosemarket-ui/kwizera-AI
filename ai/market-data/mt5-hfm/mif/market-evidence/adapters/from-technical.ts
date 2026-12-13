@@ -42,9 +42,8 @@ function patternTypeFallbackDirection(patternType: MifChartPatternType): MifEvid
 function resolveChartPatternDirection(
   det: MifChartPatternAssessment["detections"][number],
 ): MifEvidenceDirection {
-  const fromConfirm = mapChartBreakoutDirection(det.confirmation.direction);
-  if (fromConfirm !== "NEUTRAL") return fromConfirm;
-  return patternTypeFallbackDirection(det.patternType);
+  if (det.lifecycle !== "CONFIRMED" || det.confirmation.met !== true) return "NEUTRAL";
+  return mapChartBreakoutDirection(det.confirmation.direction);
 }
 
 export function adaptFibonacciToEvidence(
@@ -184,8 +183,16 @@ export function adaptChartPatternsToEvidence(
       timeframe: assessment.timeframe,
       instrument: assessment.instrument,
       direction,
-      eventTime: assessment.assessmentTimestamp,
-      observedAt: assessment.assessmentTimestamp,
+      eventTime:
+        det.confirmation.candleOpenTimeSec != null
+          ? new Date(det.confirmation.candleOpenTimeSec * 1000).toISOString()
+          : det.pivots.length
+            ? new Date(det.pivots[det.pivots.length - 1]!.timeSec * 1000).toISOString()
+            : assessment.assessmentTimestamp,
+      observedAt:
+        det.geometryAvailableAtSec != null
+          ? new Date(det.geometryAvailableAtSec * 1000).toISOString()
+          : assessment.assessmentTimestamp,
       candleStatus: det.confirmation.candleState,
       warnings: [...assessment.warningCodes, ...assessment.blockingCodes].slice(0, 40).map(String),
       limitations: ["Chart pattern geometry — not execution approval"],
@@ -204,6 +211,27 @@ export function adaptChartPatternsToEvidence(
           id: "confirmationMet",
           name: "confirmationMet",
           value: det.confirmation.met,
+          unit: null,
+          note: null,
+        },
+        {
+          id: "correlationGroupId",
+          name: "correlationGroupId",
+          value: det.correlationGroupId ?? null,
+          unit: null,
+          note: null,
+        },
+        {
+          id: "evaluationScope",
+          name: "evaluationScope",
+          value: assessment.evaluationScope ?? null,
+          unit: null,
+          note: null,
+        },
+        {
+          id: "patternIdentity",
+          name: "patternIdentity",
+          value: det.patternIdentity ?? det.detectionIdentity,
           unit: null,
           note: null,
         },

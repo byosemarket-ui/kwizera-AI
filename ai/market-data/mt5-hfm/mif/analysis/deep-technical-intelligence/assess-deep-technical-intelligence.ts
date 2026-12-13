@@ -79,10 +79,28 @@ function patternDirFromChart(
   const pats = chart.detections ?? [];
   const confirmed = pats.filter((p) => {
     const life = String(p.lifecycle || "").toUpperCase();
-    return life === "CONFIRMED" || life === "FORMING" || life === "CANDIDATE";
+    return life === "CONFIRMED" && p.confirmation?.met === true;
   });
-  const bulls = confirmed.filter((p) => String(p.direction).toUpperCase() === "BULLISH").length;
-  const bears = confirmed.filter((p) => String(p.direction).toUpperCase() === "BEARISH").length;
+  const dirOf = (p: (typeof pats)[number]): string => {
+    const d = String(p.confirmation?.direction || "").toUpperCase();
+    if (d === "BULLISH" || d === "BEARISH") return d;
+    return "";
+  };
+  const uniqueGroups = new Set<string>();
+  const bulls = confirmed.filter((p) => {
+    const group = p.correlationGroupId ?? p.detectionIdentity;
+    if (uniqueGroups.has(`B:${group}`)) return false;
+    if (dirOf(p) !== "BULLISH") return false;
+    uniqueGroups.add(`B:${group}`);
+    return true;
+  }).length;
+  const bears = confirmed.filter((p) => {
+    const group = p.correlationGroupId ?? p.detectionIdentity;
+    if (uniqueGroups.has(`S:${group}`)) return false;
+    if (dirOf(p) !== "BEARISH") return false;
+    uniqueGroups.add(`S:${group}`);
+    return true;
+  }).length;
   if (bulls > 0 && bears > 0 && bulls === bears) return "MIXED";
   if (bulls > bears) return "BULLISH";
   if (bears > bulls) return "BEARISH";

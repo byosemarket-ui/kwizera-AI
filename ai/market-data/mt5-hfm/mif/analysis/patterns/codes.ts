@@ -13,6 +13,10 @@ export const MIF_PAT_NO_CANDIDATES = "NO_CANDIDATES" as const;
 export const MIF_PAT_ATR_UNAVAILABLE = "ATR_UNAVAILABLE" as const;
 export const MIF_PAT_GEOMETRY_REJECTED = "GEOMETRY_REJECTED" as const;
 export const MIF_PAT_OK = "OK" as const;
+export const MIF_PAT_DETACHED_QUALITY = "DETACHED_QUALITY" as const;
+export const MIF_PAT_ADMISSION_BLOCKED = "ADMISSION_BLOCKED" as const;
+export const MIF_PAT_GRAPH_INAPPLICABLE = "GRAPH_INAPPLICABLE" as const;
+export const MIF_PAT_STRICT_CUTOFF_REQUIRED = "STRICT_CUTOFF_REQUIRED" as const;
 
 export type MifChartPatternReasonCode =
   | typeof MIF_PAT_POLICY_UNAVAILABLE
@@ -25,4 +29,8 @@ export type MifChartPatternReasonCode =
   | typeof MIF_PAT_NO_CANDIDATES
   | typeof MIF_PAT_ATR_UNAVAILABLE
   | typeof MIF_PAT_GEOMETRY_REJECTED
-  | typeof MIF_PAT_OK;
+  | typeof MIF_PAT_OK
+  | typeof MIF_PAT_DETACHED_QUALITY
+  | typeof MIF_PAT_ADMISSION_BLOCKED
+  | typeof MIF_PAT_GRAPH_INAPPLICABLE
+  | typeof MIF_PAT_STRICT_CUTOFF_REQUIRED;

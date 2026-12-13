@@ -18,7 +18,34 @@ function candleSlice(c: MifCanonicalCandle): Record<string, unknown> {
     low: c.low,
     close: c.close,
     candleState: c.candleState,
+    sourceRevision: (c as { sourceRevision?: string | null }).sourceRevision ?? null,
   };
+}
+
+export function computePatternIdentity(input: {
+  patternType: string;
+  pivots: Array<{ swingId: string; role: string; price: number; timeSec: number }>;
+  policyId: string;
+  policyVersion: string;
+  engineVersion: string;
+}): string {
+  return createHash("sha256").update(stableSerialize({
+    patternType: input.patternType,
+    pivots: input.pivots.map((p) => ({
+      swingId: p.swingId,
+      role: p.role,
+      price: p.price,
+      timeSec: p.timeSec,
+    })),
+    policyId: input.policyId,
+    policyVersion: input.policyVersion,
+    engineVersion: input.engineVersion,
+  }), "utf8").digest("hex");
+}
+
+export function computeCorrelationGroupId(swingIds: readonly string[]): string {
+  const ids = [...new Set(swingIds)].slice().sort();
+  return createHash("sha256").update(ids.join("|"), "utf8").digest("hex").slice(0, 16);
 }
 
 export function computeDetectionIdentity(input: {
@@ -29,6 +56,8 @@ export function computeDetectionIdentity(input: {
   policyVersion: string;
   engineVersion: string;
   confirmationCandleOpenTimeSec: number | null;
+  patternIdentity?: string;
+  revisionKeys?: readonly string[] | null;
 }): string {
   const payload = {
     patternType: input.patternType,
@@ -43,6 +72,8 @@ export function computeDetectionIdentity(input: {
     policyVersion: input.policyVersion,
     engineVersion: input.engineVersion,
     confirmationCandleOpenTimeSec: input.confirmationCandleOpenTimeSec,
+    patternIdentity: input.patternIdentity ?? null,
+    revisionKeys: input.revisionKeys ?? null,
   };
   return createHash("sha256").update(stableSerialize(payload), "utf8").digest("hex");
 }

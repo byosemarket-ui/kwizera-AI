@@ -35,6 +35,10 @@ export type MifChartPatternAssessmentStatus =
 
 export type MifChartPatternBreakoutDirection = "BULLISH" | "BEARISH" | "NONE";
 
+export type MifChartPatternEvaluationScope = "LIVE_CURRENT" | "AS_OF_HISTORICAL" | "UNSPECIFIED";
+
+export type MifChartPatternSwingLineage = "A1_CANONICAL_GRAPH" | "INDEPENDENT_GEOMETRY";
+
 export interface MifChartPatternPolicy {
   policyId: string;
   policyVersion: string;
@@ -87,6 +91,8 @@ export interface MifChartPatternPivotRef {
   timeSec: number;
   index: number;
   status: "CONFIRMED" | "PROVISIONAL";
+  confirmedAtIndex?: number | null;
+  confirmedAtOpenTimeSec?: number | null;
 }
 
 export interface MifChartPatternBoundary {
@@ -118,6 +124,9 @@ export interface MifChartPatternConfirmationEvidence {
   candleState: "CLOSED" | "FORMING" | null;
   boundaryPriceAtBreak: number | null;
   bufferUsed: number | null;
+  /** Wick beyond boundary without close confirmation — never upgrades lifecycle. */
+  wickPenetrated?: boolean;
+  wickExtreme?: number | null;
 }
 
 export interface MifChartPatternRetestEvidence {
@@ -140,6 +149,13 @@ export interface MifChartPatternDetection {
   invalidationCriteria: string;
   failureCriteria: string;
   detectionIdentity: string;
+  /** Stable pattern identity excluding lifecycle / confirmation event. */
+  patternIdentity?: string;
+  geometryAvailableAtSec?: number | null;
+  correlationGroupId?: string | null;
+  geometricHypothesisDirection?: MifChartPatternBreakoutDirection;
+  structureInvalidated?: boolean;
+  analyticalConfidenceIsNotWinProbability?: true;
 }
 
 export interface MifChartPatternFinding {
@@ -191,4 +207,12 @@ export interface MifChartPatternAssessment extends MifSafetyFlags {
   diagnosticsSummary: string;
   doesNotApproveAiReasoning: true;
   analyticalPatternInformationOnly: true;
+  evaluationScope?: MifChartPatternEvaluationScope;
+  admissionMode?: "strict" | "compatibility";
+  consumerAsOfSec?: number | null;
+  currentFresh?: boolean | null;
+  swingLineage?: MifChartPatternSwingLineage;
+  graphIdentity?: string | null;
+  withholdingReasons?: string[];
+  analyticalConfidenceIsNotWinProbability?: true;
 }

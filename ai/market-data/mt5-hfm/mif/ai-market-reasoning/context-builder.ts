@@ -148,7 +148,9 @@ export function buildMifAiReasoningContext(
     const availability =
       measurements.find((m) => m.id === "primaryAvailabilityStatus")?.value
       ?? null;
-    const producerHints = candlestickProducerHints(String(e.family), measurements);
+    const producerHints =
+      candlestickProducerHints(String(e.family), measurements)
+      ?? chartPatternProducerHints(String(e.family), measurements);
     return {
       evidenceId: e.evidenceId,
       family: String(e.family),
@@ -345,6 +347,20 @@ export function buildMifAiReasoningContext(
   };
 }
 
+const CHART_PATTERN_WIRE_MEASUREMENT_IDS = new Set([
+  "patternType",
+  "lifecycle",
+  "confirmationDirection",
+  "evaluationScope",
+  "swingLineage",
+  "patternIdentity",
+  "correlationGroupId",
+  "geometryAvailableAtSec",
+  "necklinePrice",
+  "necklineTimeSec",
+  "pivotRoles",
+]);
+
 const CSP_WIRE_MEASUREMENT_IDS = new Set([
   "geometryInterpretation",
   "confirmedEligible",
@@ -364,6 +380,19 @@ const CSP_WIRE_MEASUREMENT_IDS = new Set([
   "tipLowerWick",
   "tipUpperWick",
 ]);
+
+function chartPatternProducerHints(
+  family: string,
+  measurements: readonly { id: string; value: unknown }[],
+): Record<string, unknown> | null {
+  if (family !== "GEOMETRIC_PATTERN" && family !== "CHART_PATTERN") return null;
+  if (!measurements.length) return null;
+  const hints: Record<string, unknown> = {};
+  for (const m of measurements) {
+    if (CHART_PATTERN_WIRE_MEASUREMENT_IDS.has(m.id)) hints[m.id] = m.value;
+  }
+  return Object.keys(hints).length > 0 ? hints : null;
+}
 
 function candlestickProducerHints(
   family: string,

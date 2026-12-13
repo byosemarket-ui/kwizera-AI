@@ -4,7 +4,7 @@
  */
 import { DEFAULT_STRUCTURE_PARAMS, mergeStructureParams } from "../../../../../forex-structure/params.js";
 import { detectSwings } from "../../../../../forex-structure/swings.js";
-import type { StructureRuleParams } from "../../../../../forex-structure/types.js";
+import type { StructureRuleParams, StructureSwing } from "../../../../../forex-structure/types.js";
 import type { MifCanonicalCandle } from "../../canonical/candle.js";
 import type { MifCanonicalInstrument } from "../../canonical/instrument.js";
 import { MIF_PROVIDER_ID } from "../../canonical/types.js";
@@ -12,9 +12,17 @@ import type { MifStep1DataIntegrityAssessment } from "../../quality/types.js";
 import type { MifUnifiedQualityAssessment } from "../../quality/unified/types.js";
 import { mifCandlesToStructureCandles } from "../adapter/mif-to-structure-candle.js";
 import {
+  admitNumericalObservations,
+  parseConsumerAsOfSec,
+  type NumericalAdmissionMode,
+} from "../numerical-admission.js";
+import {
   evaluateMifAnalyticalQualityGate,
   type MifQualityGateSource,
 } from "../quality/assessment-quality-gate.js";
+import { qualityAssessmentSeriesMatches } from "../quality/quality-series-bind.js";
+import type { MifMarketStructureAssessment } from "../market-structure/types.js";
+import { validateCanonicalSwingGraphForConsumer } from "../market-structure/swing-graph.js";
 import { resolvePatternAtr } from "./atr.js";
 import {
   MIF_PAT_ADAPTER_BLOCKED,
@@ -27,6 +35,10 @@ import {
   MIF_PAT_QUALITY_BLOCKED,
   MIF_PAT_QUALITY_DISALLOWS_CONFIRMED,
   MIF_PAT_QUALITY_MISSING,
+  MIF_PAT_DETACHED_QUALITY,
+  MIF_PAT_ADMISSION_BLOCKED,
+  MIF_PAT_GRAPH_INAPPLICABLE,
+  MIF_PAT_STRICT_CUTOFF_REQUIRED,
   type MifChartPatternReasonCode,
 } from "./codes.js";
 import {
@@ -52,14 +64,18 @@ import {
 import {
   compareRawCandidates,
   computeChartPatternsInputIdentity,
+  computeCorrelationGroupId,
   computeDetectionIdentity,
+  computePatternIdentity,
 } from "./stable-identity.js";
 import type {
   MifChartPatternAssessment,
   MifChartPatternAssessmentStatus,
   MifChartPatternDetection,
+  MifChartPatternEvaluationScope,
   MifChartPatternFinding,
   MifChartPatternPolicy,
+  MifChartPatternSwingLineage,
 } from "./types.js";
 
 export interface AssessMifChartPatternsInput {
@@ -78,6 +94,11 @@ export interface AssessMifChartPatternsInput {
   structureParams?: Partial<StructureRuleParams>;
   assessmentTimestamp?: string;
   assessmentId?: string;
+  admissionMode?: NumericalAdmissionMode;
+  requireAsOfApplicability?: boolean;
+  currentContext?: { currentFresh?: boolean | null } | null;
+  requireCanonicalGraph?: boolean;
+  marketStructure?: MifMarketStructureAssessment | null;
 }
 
 function resolvePolicy(input: AssessMifChartPatternsInput): {
@@ -135,6 +156,13 @@ function buildAssessment(input: {
   candles: readonly MifCanonicalCandle[];
   assessmentTimestamp: string;
   assessmentId?: string;
+  evaluationScope?: MifChartPatternEvaluationScope;
+  admissionMode?: NumericalAdmissionMode;
+  consumerAsOfSec?: number | null;
+  currentFresh?: boolean | null;
+  swingLineage?: MifChartPatternSwingLineage;
+  graphIdentity?: string | null;
+  withholdingReasons?: string[];
 }): MifChartPatternAssessment {
   const policyForIdentity = input.policy ?? MIF_POLICY_HFM_CHART_PATTERNS;
   const inputIdentity = computeChartPatternsInputIdentity({
@@ -179,7 +207,41 @@ function buildAssessment(input: {
     acceptsForExecution: false,
     doesNotApproveAiReasoning: true,
     analyticalPatternInformationOnly: true,
+    evaluationScope: input.evaluationScope ?? "UNSPECIFIED",
+    admissionMode: input.admissionMode ?? "compatibility",
+    consumerAsOfSec: input.consumerAsOfSec ?? null,
+    currentFresh: input.currentFresh ?? null,
+    swingLineage: input.swingLineage ?? "INDEPENDENT_GEOMETRY",
+    graphIdentity: input.graphIdentity ?? null,
+    withholdingReasons: input.withholdingReasons ?? [],
+    analyticalConfidenceIsNotWinProbability: true,
   };
+}
+
+function graphSwingsToStructure(swings: readonly {
+  swingId: string;
+  kind: "HIGH" | "LOW";
+  status: string;
+  price: number;
+  openTimeSec: number;
+  candleIndex: number;
+  confirmedAtIndex: number | null;
+  confirmedAtOpenTimeSec: number | null;
+  evidence?: readonly string[];
+  evidenceUsableTime?: number | null;
+}[]): StructureSwing[] {
+  return swings.map((s) => ({
+    id: s.swingId,
+    kind: s.kind,
+    price: s.price,
+    time: s.openTimeSec,
+    index: s.candleIndex,
+    status: s.status === "CONFIRMED" ? "CONFIRMED" : "PROVISIONAL",
+    confirmedAtIndex: s.confirmedAtIndex,
+    confirmedAtTime: s.confirmedAtOpenTimeSec,
+    evidence: [...(s.evidence ?? ["canonical-graph"])],
+    evidenceUsableTime: s.evidenceUsableTime ?? s.confirmedAtOpenTimeSec,
+  }));
 }
 
 function finalizeCandidate(
@@ -189,6 +251,7 @@ function finalizeCandidate(
   candles: Parameters<typeof evaluateBreakoutAndLifecycle>[0]["candles"],
   allowConfirmed: boolean,
   qualityGateScore: number,
+  revisionKeys: readonly string[],
 ): MifChartPatternDetection {
   const life = evaluateBreakoutAndLifecycle({
     geometryValid: raw.geometryValid,
@@ -199,16 +262,31 @@ function finalizeCandidate(
     breakBoundary: raw.breakBoundary,
     breakoutDirection: raw.breakoutDirection,
     afterPivotTimeSec: raw.afterPivotTimeSec,
+    geometryAvailableAtSec: raw.geometryAvailableAtSec ?? raw.afterPivotTimeSec,
     candles,
     allowConfirmed,
+    patternType: raw.patternType,
+    pivots: raw.pivots,
+    oppositeBoundary:
+      raw.breakBoundary === raw.upperBoundary ? raw.lowerBoundary
+        : raw.breakBoundary === raw.lowerBoundary ? raw.upperBoundary
+          : null,
   });
-  const breakoutClarity = life.confirmation.met ? 1 : life.lifecycle === "FORMING" ? 0.35 : 0;
+  const breakoutClarity = life.confirmation.met && life.lifecycle === "CONFIRMED" ? 1
+    : life.lifecycle === "FORMING" ? 0.35 : 0;
   const confidenceComponents = confidenceComposite({
     geometryFit: raw.geometryFit,
     depthOrProminence: raw.depthOrProminence,
     symmetryOrTouches: raw.symmetryOrTouches,
     qualityGate: qualityGateScore,
     breakoutClarity,
+  });
+  const patternIdentity = computePatternIdentity({
+    patternType: raw.patternType,
+    pivots: raw.pivots,
+    policyId: policy.policyId,
+    policyVersion: policy.policyVersion,
+    engineVersion: MIF_CHART_PATTERNS_ENGINE_VERSION,
   });
   const detectionIdentity = computeDetectionIdentity({
     patternType: raw.patternType,
@@ -218,6 +296,8 @@ function finalizeCandidate(
     policyVersion: policy.policyVersion,
     engineVersion: MIF_CHART_PATTERNS_ENGINE_VERSION,
     confirmationCandleOpenTimeSec: life.confirmation.candleOpenTimeSec,
+    patternIdentity,
+    revisionKeys,
   });
   return {
     patternType: raw.patternType,
@@ -226,15 +306,23 @@ function finalizeCandidate(
     neckline: raw.neckline,
     upperBoundary: raw.upperBoundary,
     lowerBoundary: raw.lowerBoundary,
-    measurements: raw.measurements,
+    measurements: {
+      ...raw.measurements,
+      geometryAvailableAtSec: raw.geometryAvailableAtSec ?? raw.afterPivotTimeSec,
+    },
     confidenceComponents,
     confirmation: life.confirmation,
     retest: life.retest,
     invalidationCriteria:
-      "Required pivot geometry no longer holds (prominence/equality/boundary assumptions violated).",
+      "Evaluated: CLOSED close through peaks/troughs/head or the opposite triangle boundary after geometry availability.",
     failureCriteria:
       `After CLOSED breakout, a CLOSED close back through the boundary within ${policy.failureWindowBars} bars.`,
     detectionIdentity,
+    patternIdentity,
+    geometryAvailableAtSec: raw.geometryAvailableAtSec ?? raw.afterPivotTimeSec,
+    geometricHypothesisDirection: raw.breakoutDirection,
+    structureInvalidated: raw.structureInvalidated || life.lifecycle === "INVALIDATED",
+    analyticalConfidenceIsNotWinProbability: true,
   };
 }
 
@@ -244,9 +332,25 @@ function finalizeCandidate(
 export function assessMifChartPatterns(input: AssessMifChartPatternsInput): MifChartPatternAssessment {
   const providerSymbol = String(input.providerSymbol || "").trim().toUpperCase();
   const timeframe = String(input.timeframe || "").trim();
-  const assessmentTimestamp = input.assessmentTimestamp ?? new Date().toISOString();
+  const admissionMode: NumericalAdmissionMode =
+    input.admissionMode ?? (input.requireAsOfApplicability ? "strict" : "compatibility");
+  const assessmentTimestamp = input.assessmentTimestamp ?? (admissionMode === "strict" ? "" : new Date().toISOString());
+  const consumerAsOfSec = parseConsumerAsOfSec(assessmentTimestamp || null);
+  const currentFresh = input.currentContext?.currentFresh ?? null;
+  const evaluationScope: MifChartPatternEvaluationScope =
+    input.currentContext && currentFresh === true
+      ? "LIVE_CURRENT"
+      : consumerAsOfSec != null && Number.isFinite(consumerAsOfSec)
+        ? "AS_OF_HISTORICAL"
+        : "UNSPECIFIED";
   const instrument = input.instrument ?? null;
   const candles = input.candles ?? [];
+  const extraMeta = {
+    evaluationScope,
+    admissionMode,
+    consumerAsOfSec,
+    currentFresh,
+  };
 
   const { policy, findings: policyFindings } = resolvePolicy(input);
   if (!policy) {
@@ -269,8 +373,40 @@ export function assessMifChartPatterns(input: AssessMifChartPatternsInput): MifC
         atrPeriod: 14,
       }),
       candles,
-      assessmentTimestamp,
+      assessmentTimestamp: assessmentTimestamp || "STRICT_CUTOFF_REQUIRED",
       assessmentId: input.assessmentId,
+      ...extraMeta,
+    });
+  }
+
+  if (admissionMode === "strict" && !input.assessmentTimestamp) {
+    return buildAssessment({
+      providerSymbol,
+      timeframe,
+      instrument,
+      policy,
+      status: "INSUFFICIENT_DATA",
+      findings: [{
+        code: MIF_PAT_STRICT_CUTOFF_REQUIRED,
+        severity: "blocking",
+        message: "strict admission requires explicit assessmentTimestamp cutoff",
+      }],
+      qualityRef: { sourceKind: null, status: "MISSING", inputIdentity: null, assessmentId: null },
+      detections: [],
+      diagnostics: buildPatternDiagnostics({
+        reason: "strict cutoff required",
+        confirmedSwingCount: 0,
+        provisionalSwingCount: 0,
+        detections: [],
+        atrMethodId: policy.atrMethodId,
+        atrValue: null,
+        atrPeriod: policy.atrPeriod,
+      }),
+      candles,
+      assessmentTimestamp: "STRICT_CUTOFF_REQUIRED",
+      assessmentId: input.assessmentId,
+      ...extraMeta,
+      withholdingReasons: ["STRICT_REQUIRES_EXPLICIT_CUTOFF"],
     });
   }
 
@@ -379,8 +515,91 @@ export function assessMifChartPatterns(input: AssessMifChartPatternsInput): MifC
     });
   }
 
-  const adapted = mifCandlesToStructureCandles({
+  if (
+    !qualityAssessmentSeriesMatches(
+      input.quality,
+      candles,
+      providerSymbol,
+      timeframe,
+    )
+  ) {
+    findings.push({
+      code: MIF_PAT_DETACHED_QUALITY,
+      severity: "blocking",
+      message: "quality series mismatch — detached quality rejected",
+    });
+    return buildAssessment({
+      providerSymbol,
+      timeframe,
+      instrument,
+      policy,
+      status: "INSUFFICIENT_DATA",
+      findings,
+      qualityRef,
+      detections: [],
+      diagnostics: buildPatternDiagnostics({
+        reason: "detached quality rejected",
+        confirmedSwingCount: 0,
+        provisionalSwingCount: 0,
+        detections: [],
+        atrMethodId: policy.atrMethodId,
+        atrValue: null,
+        atrPeriod: policy.atrPeriod,
+      }),
+      candles,
+      assessmentTimestamp,
+      assessmentId: input.assessmentId,
+      ...extraMeta,
+      withholdingReasons: ["DETACHED_QUALITY"],
+    });
+  }
+
+  const admission = admitNumericalObservations({
     candles,
+    timeframe,
+    consumerAsOfSec,
+    mode: admissionMode,
+    providerId: MIF_PROVIDER_ID,
+    providerSymbol,
+    enforceSeriesIntegrity: true,
+    requireContinuity: admissionMode === "strict",
+    requiredClosedDepth: Math.max(policy.atrPeriod + 2, 8),
+  });
+  if (admissionMode === "strict" && (admission.blocking || admission.admitted.length === 0)) {
+    findings.push({
+      code: MIF_PAT_ADMISSION_BLOCKED,
+      severity: "blocking",
+      message: admission.withholdingReasons.join(",") || "strict numerical admission withheld series",
+    });
+    return buildAssessment({
+      providerSymbol,
+      timeframe,
+      instrument,
+      policy,
+      status: "INSUFFICIENT_DATA",
+      findings,
+      qualityRef,
+      detections: [],
+      diagnostics: buildPatternDiagnostics({
+        reason: "admission withheld",
+        confirmedSwingCount: 0,
+        provisionalSwingCount: 0,
+        detections: [],
+        atrMethodId: policy.atrMethodId,
+        atrValue: null,
+        atrPeriod: policy.atrPeriod,
+      }),
+      candles,
+      assessmentTimestamp,
+      assessmentId: input.assessmentId,
+      ...extraMeta,
+      withholdingReasons: [...admission.withholdingReasons],
+    });
+  }
+  const workingCandles = admission.admitted.length > 0 ? admission.admitted : candles;
+
+  const adapted = mifCandlesToStructureCandles({
+    candles: workingCandles,
     providerSymbol,
     timeframe,
     includeForming: false,
@@ -451,12 +670,67 @@ export function assessMifChartPatterns(input: AssessMifChartPatternsInput): MifC
   }
 
   const params = mergeStructureParams(input.structureParams ?? DEFAULT_STRUCTURE_PARAMS);
-  const swings = detectSwings(
-    adapted.structureCandles,
-    adapted.closedCount,
-    params,
-    false,
-  );
+  let swingLineage: MifChartPatternSwingLineage = "INDEPENDENT_GEOMETRY";
+  let graphIdentity: string | null = null;
+  let swings: StructureSwing[];
+  if (input.requireCanonicalGraph) {
+    const graph = input.marketStructure?.canonicalSwingGraph ?? null;
+    const graphValidation = validateCanonicalSwingGraphForConsumer({
+      graph,
+      providerSymbol,
+      timeframe,
+      closedCount: adapted.closedCount,
+      candles: workingCandles,
+      structureParams: params,
+      qualityInputIdentity: qualityRef.inputIdentity,
+      requireQualityEligible: true,
+      requireTrustedSemantic: true,
+      consumerAsOfSec,
+      requireAsOfApplicability: input.requireAsOfApplicability === true || admissionMode === "strict",
+    });
+    if (!graphValidation.ok) {
+      findings.push({
+        code: MIF_PAT_GRAPH_INAPPLICABLE,
+        severity: "blocking",
+        message: graphValidation.reason,
+      });
+      return buildAssessment({
+        providerSymbol,
+        timeframe,
+        instrument,
+        policy,
+        status: "BLOCKED",
+        findings,
+        qualityRef,
+        detections: [],
+        diagnostics: buildPatternDiagnostics({
+          reason: graphValidation.reason,
+          confirmedSwingCount: 0,
+          provisionalSwingCount: 0,
+          detections: [],
+          atrMethodId: policy.atrMethodId,
+          atrValue: atrRes.atr,
+          atrPeriod: policy.atrPeriod,
+        }),
+        candles: workingCandles,
+        assessmentTimestamp,
+        assessmentId: input.assessmentId,
+        ...extraMeta,
+        swingLineage: "INDEPENDENT_GEOMETRY",
+        withholdingReasons: [graphValidation.reason],
+      });
+    }
+    swingLineage = "A1_CANONICAL_GRAPH";
+    graphIdentity = graphValidation.graph.graphIdentity;
+    swings = graphSwingsToStructure(graphValidation.graph.swings);
+  } else {
+    swings = detectSwings(
+      adapted.structureCandles,
+      adapted.closedCount,
+      params,
+      false,
+    );
+  }
   const confirmedSwingCount = swings.filter((s) => s.status === "CONFIRMED").length;
   const provisionalSwingCount = swings.filter((s) => s.status === "PROVISIONAL").length;
 
@@ -512,6 +786,8 @@ export function assessMifChartPatterns(input: AssessMifChartPatternsInput): MifC
   ];
   raw.sort(compareRawCandidates);
 
+  const revisionKeys = workingCandles
+    .map((c) => String((c as { sourceRevision?: string | null }).sourceRevision ?? c.openTimeSec));
   const detections = raw
     .slice(0, policy.maxDetections)
     .map((r) =>
@@ -522,8 +798,21 @@ export function assessMifChartPatterns(input: AssessMifChartPatternsInput): MifC
         adapted.structureCandles,
         allowConfirmed,
         qualityGateScore,
+        revisionKeys,
       )
     );
+  for (let i = 0; i < detections.length; i += 1) {
+    const a = detections[i]!;
+    const aIds = new Set(a.pivots.map((p) => p.swingId));
+    for (let j = i + 1; j < detections.length; j += 1) {
+      const b = detections[j]!;
+      const shared = b.pivots.filter((p) => aIds.has(p.swingId)).map((p) => p.swingId);
+      if (shared.length === 0) continue;
+      const gid = computeCorrelationGroupId([...aIds, ...b.pivots.map((p) => p.swingId)]);
+      a.correlationGroupId = a.correlationGroupId ?? gid;
+      b.correlationGroupId = b.correlationGroupId ?? gid;
+    }
+  }
 
   // If quality forbids confirmed, force any CONFIRMED down is already handled in lifecycle.
   if (!allowConfirmed && allowForming) {
@@ -577,9 +866,13 @@ export function assessMifChartPatterns(input: AssessMifChartPatternsInput): MifC
       atrValue: atrRes.atr,
       atrPeriod: policy.atrPeriod,
     }),
-    candles,
+    candles: workingCandles,
     assessmentTimestamp,
     assessmentId: input.assessmentId,
+    ...extraMeta,
+    swingLineage,
+    graphIdentity,
+    withholdingReasons: [...admission.withholdingReasons],
   });
 }
 

@@ -14,8 +14,10 @@ import type {
   MifChartPatternBreakoutDirection,
   MifChartPatternConfirmationEvidence,
   MifChartPatternLifecycle,
+  MifChartPatternPivotRef,
   MifChartPatternPolicy,
   MifChartPatternRetestEvidence,
+  MifChartPatternType,
 } from "./types.js";
 
 export interface LifecycleInput {
@@ -27,11 +29,51 @@ export interface LifecycleInput {
   /** Boundary used for breakout (neckline or triangle side). */
   breakBoundary: MifChartPatternBoundary | null;
   breakoutDirection: MifChartPatternBreakoutDirection;
-  /** Last pattern pivot time — breakout candles must be strictly after. */
+  /** Last pattern pivot occurrence time — historical observation bound. */
   afterPivotTimeSec: number;
+  /**
+   * Earliest time the required pivots are confirmed/available.
+   * Closed breakout before this instant may be historical observation only — not actionable CONFIRMED.
+   */
+  geometryAvailableAtSec?: number | null;
   candles: readonly StructureCandle[];
   /** When false, CONFIRMED is unavailable (quality / provisional). */
   allowConfirmed: boolean;
+  patternType?: MifChartPatternType;
+  pivots?: readonly MifChartPatternPivotRef[];
+  oppositeBoundary?: MifChartPatternBoundary | null;
+}
+
+function isStructurallyInvalidated(input: LifecycleInput, buf: number, availableAt: number): boolean {
+  const after = closedCandlesAfter(input.candles, input.afterPivotTimeSec).filter((c) => isClosedCandle(c));
+  const type = input.patternType;
+  const pivots = input.pivots ?? [];
+  for (const c of after) {
+    const closeAuthority = c.closeTimeSec ?? c.comparableCloseSec ?? c.time;
+    if (c.time < availableAt || closeAuthority <= availableAt) continue;
+    if (type === "DOUBLE_TOP") {
+      const peak = Math.max(...pivots.filter((p) => p.kind === "HIGH").map((p) => p.price), -Infinity);
+      if (Number.isFinite(peak) && c.close > peak + buf) return true;
+    }
+    if (type === "DOUBLE_BOTTOM") {
+      const trough = Math.min(...pivots.filter((p) => p.kind === "LOW").map((p) => p.price), Infinity);
+      if (Number.isFinite(trough) && c.close < trough - buf) return true;
+    }
+    if (type === "HEAD_AND_SHOULDERS") {
+      const head = pivots.find((p) => p.role.includes("HEAD"))?.price;
+      if (typeof head === "number" && c.close > head + buf) return true;
+    }
+    if (type === "INVERSE_HEAD_AND_SHOULDERS") {
+      const head = pivots.find((p) => p.role.includes("HEAD"))?.price;
+      if (typeof head === "number" && c.close < head - buf) return true;
+    }
+    if (input.oppositeBoundary) {
+      const level = boundaryPrice(input.oppositeBoundary, c.time);
+      if (input.breakoutDirection === "BULLISH" && c.close < level - buf) return true;
+      if (input.breakoutDirection === "BEARISH" && c.close > level + buf) return true;
+    }
+  }
+  return false;
 }
 
 function boundaryPrice(b: MifChartPatternBoundary, timeSec: number): number {
@@ -81,32 +123,57 @@ export function evaluateBreakoutAndLifecycle(
   }
 
   const buf = breakoutBuffer(input.policy, input.midPrice, input.atr);
+  const availableAt = input.geometryAvailableAtSec ?? input.afterPivotTimeSec;
   const after = closedCandlesAfter(input.candles, input.afterPivotTimeSec);
   let breakCandle: StructureCandle | null = null;
   let boundaryAtBreak: number | null = null;
+  let wickPenetrated = false;
+  let wickExtreme: number | null = null;
 
   for (const c of after) {
     if (!isClosedCandle(c)) continue; // FORMING never confirms
     const level = boundaryPrice(input.breakBoundary, c.time);
+    const bearishWick = input.breakoutDirection === "BEARISH" && c.low < level - buf;
+    const bullishWick = input.breakoutDirection === "BULLISH" && c.high > level + buf;
+    if (bearishWick || bullishWick) {
+      wickPenetrated = true;
+      wickExtreme = input.breakoutDirection === "BEARISH" ? c.low : c.high;
+    }
     const bearishOk =
       input.breakoutDirection === "BEARISH" && c.close < level - buf;
     const bullishOk =
       input.breakoutDirection === "BULLISH" && c.close > level + buf;
-    if (bearishOk || bullishOk) {
-      breakCandle = c;
-      boundaryAtBreak = level;
-      break;
-    }
+    if (!(bearishOk || bullishOk)) continue;
+    const closeAuthority = c.closeTimeSec ?? c.comparableCloseSec ?? c.time;
+    // Historical / simultaneous-with-pivot-confirmation closes are observation only.
+    if (c.time < availableAt || closeAuthority <= availableAt) continue;
+    breakCandle = c;
+    boundaryAtBreak = level;
+    break;
   }
 
   if (!breakCandle) {
-    // Advisory: forming tip beyond boundary does not confirm.
+    if (isStructurallyInvalidated(input, buf, availableAt)) {
+      return {
+        lifecycle: "INVALIDATED",
+        confirmation: {
+          ...emptyConfirm,
+          direction: "NONE",
+          bufferUsed: buf,
+          wickPenetrated,
+          wickExtreme,
+        },
+        retest: emptyRetest,
+      };
+    }
     return {
       lifecycle: "FORMING",
       confirmation: {
         ...emptyConfirm,
-        direction: input.breakoutDirection,
+        direction: "NONE",
         bufferUsed: buf,
+        wickPenetrated,
+        wickExtreme,
       },
       retest: emptyRetest,
     };
@@ -120,6 +187,8 @@ export function evaluateBreakoutAndLifecycle(
     candleState: "CLOSED",
     boundaryPriceAtBreak: boundaryAtBreak,
     bufferUsed: buf,
+    wickPenetrated,
+    wickExtreme,
   };
 
   // Failure: within failureWindowBars after break, closed close back through boundary.

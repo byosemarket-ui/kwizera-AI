@@ -450,12 +450,18 @@ function evaluatePatternCompletion(context: MifOpportunityDetectionContext): {
     };
   }
 
-  const actionable = patterns.find((p) =>
+  const rank = (s: CompletionState): number => {
+    if (s === "CONFIRMED") return 0;
+    if (s === "COMPLETION_REACHED") return 1;
+    if (s === "APPROACHING_COMPLETION") return 2;
+    return 9;
+  };
+  const ordered = [...patterns].sort((a, b) => rank(a.completionState) - rank(b.completionState));
+  const actionable = ordered.find((p) =>
     p.completionState === "CONFIRMED"
     || p.completionState === "COMPLETION_REACHED"
     || p.completionState === "APPROACHING_COMPLETION"
-    || p.completionState === "FORMING"
-  ) ?? patterns[0]!;
+  ) ?? ordered.find((p) => p.completionState === "FORMING") ?? patterns[0]!;
 
   // Missing pattern identity.
   if (!actionable.patternType && !actionable.patternId) {
