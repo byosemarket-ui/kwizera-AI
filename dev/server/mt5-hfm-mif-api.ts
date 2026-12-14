@@ -103,8 +103,8 @@ import {
   evaluateStoredMifClaimGate,
   mifAnalyticalRefusalBody,
   type MifHttpAnalyticalGate,
-  type MifHttpBarEvidence,
 } from "../../ai/market-data/mt5-hfm/engine4/enforce/mif-http-gate.js";
+import { historicalBarsAsEvidence } from "../../ai/market-data/mt5-hfm/engine4/enforce/mif-http-bar-evidence-adapter.js";
 import {
   buildFundamentalsStatusPublic,
   buildHfmFundamentalsPackageForSnapshot,
@@ -364,24 +364,6 @@ function sendMifPolicyRefusal(
   gate: MifHttpAnalyticalGate,
 ): void {
   sendJson(res, 422, mifAnalyticalRefusalBody(gate));
-}
-
-function historicalBarsAsEvidence(
-  bars: ReadonlyArray<{
-    time?: number | null;
-    open?: number | null;
-    high?: number | null;
-    low?: number | null;
-    close?: number | null;
-  }>,
-): MifHttpBarEvidence[] {
-  return bars.map((b) => ({
-    time: b.time,
-    open: b.open,
-    high: b.high,
-    low: b.low,
-    close: b.close,
-  }));
 }
 
 function refuseClaim(
@@ -2034,18 +2016,32 @@ export async function handleMt5HfmMifApi(
       series: [
         {
           timeframe: liveTf,
-          bars: bars.map((b) => {
-            const row = b as Record<string, unknown>;
-            return {
-              time: Number(row.time),
-              open: Number(row.open),
-              high: Number(row.high),
-              low: Number(row.low),
-              close: Number(row.close),
-              closed: row.isClosed === false ? false : null,
-              candleState: typeof row.candleState === "string" ? row.candleState : null,
-            };
-          }),
+          bars: historicalBarsAsEvidence(
+            bars.map((b) => {
+              const row = b as Record<string, unknown>;
+              return {
+                time: Number(row.time),
+                open: Number(row.open),
+                high: Number(row.high),
+                low: Number(row.low),
+                close: Number(row.close),
+                closed: row.isClosed === false ? false : row.isClosed === true ? true : null,
+                candleState: typeof row.candleState === "string" ? row.candleState : null,
+                openTimeUtc: typeof row.openTimeUtc === "number" ? row.openTimeUtc : null,
+                brokerOpenTime: typeof row.brokerOpenTime === "number" ? row.brokerOpenTime : null,
+                brokerUtcOffsetSec:
+                  typeof row.brokerUtcOffsetSec === "number" ? row.brokerUtcOffsetSec : null,
+                timestampNormalizationStatus:
+                  typeof row.timestampNormalizationStatus === "string"
+                    ? row.timestampNormalizationStatus
+                    : null,
+                availableAtUtcSec:
+                  typeof row.availableAtUtcSec === "number" ? row.availableAtUtcSec : null,
+                availableAt: row.availableAt ?? null,
+                receivedAt: row.receivedAt ?? null,
+              };
+            }),
+          ),
         },
       ],
       evidenceKind: "live",

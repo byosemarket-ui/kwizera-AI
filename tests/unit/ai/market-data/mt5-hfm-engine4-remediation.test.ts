@@ -19,9 +19,24 @@ import { analyticalPanelFromResponse } from "../../../../desktop/forex/hfm-dashb
 const ON = { [E4_POLICY_ENFORCEMENT_ENV_KEY]: "1" };
 const OFF = { [E4_POLICY_ENFORCEMENT_ENV_KEY]: "0" };
 const ERR = { [E4_POLICY_ENFORCEMENT_ENV_KEY]: "maybe" };
+/** After H1 close of open=1_700_003_600 so confirmed_closed eligibility can succeed. */
+const NOW_AFTER_CLOSED_H1_MS = (1_700_003_600 + 3600 + 60) * 1000;
 
 function closedBar(time: number) {
-  return { time, open: 1.1, high: 1.2, low: 1.0, close: 1.15, closed: true as const };
+  // P09-F022 — Engine 4 confirmed_closed requires comparable UTC provenance (never OHLC-only).
+  return {
+    time,
+    open: 1.1,
+    high: 1.2,
+    low: 1.0,
+    close: 1.15,
+    closed: true as const,
+    openTimeUtc: time,
+    brokerOpenTime: time,
+    brokerUtcOffsetSec: 0,
+    timestampNormalizationStatus: "NORMALIZED" as const,
+    availableAtUtcSec: time + 60,
+  };
 }
 
 describe("enforcementActive reporting", () => {
@@ -137,7 +152,7 @@ describe("forming candle claims", () => {
 });
 
 describe("MIF HTTP analytical gate", () => {
-  const nowMs = 1_700_000_000_000;
+  const nowMs = NOW_AFTER_CLOSED_H1_MS;
 
   it("allows mif_normal for valid closed historical bars", () => {
     const gate = evaluateMifHttpAnalyticalGate({
@@ -233,7 +248,17 @@ describe("MIF HTTP analytical gate", () => {
         timeframe: "M15",
         bars: [
           closedBar(open),
-          { time: open + 900, open: 1.1, high: 1.2, low: 1.0, close: 1.16 },
+          {
+            time: open + 900,
+            open: 1.1,
+            high: 1.2,
+            low: 1.0,
+            close: 1.16,
+            openTimeUtc: open + 900,
+            brokerOpenTime: open + 900,
+            brokerUtcOffsetSec: 0,
+            timestampNormalizationStatus: "NORMALIZED" as const,
+          },
         ],
       }],
       evidenceKind: "live",
@@ -253,7 +278,17 @@ describe("MIF HTTP analytical gate", () => {
       timeframes: ["M15"],
       series: [{
         timeframe: "M15",
-        bars: [{ time: open, open: 1.1, high: 1.2, low: 1.0, close: 1.16 }],
+        bars: [{
+          time: open,
+          open: 1.1,
+          high: 1.2,
+          low: 1.0,
+          close: 1.16,
+          openTimeUtc: open,
+          brokerOpenTime: open,
+          brokerUtcOffsetSec: 0,
+          timestampNormalizationStatus: "NORMALIZED" as const,
+        }],
       }],
       evidenceKind: "live",
       nowMs: (open + 60) * 1000,
@@ -270,7 +305,7 @@ describe("MIF HTTP analytical gate", () => {
       series: [{ timeframe: "H1", bars: [closedBar(1_700_000_000)] }],
       evidenceKind: "historical",
       expectedSnapshotHash: "0".repeat(64),
-      nowMs,
+      nowMs: NOW_AFTER_CLOSED_H1_MS,
       env: ON,
     });
     expect(gate.outcome.allowed).toBe(false);
@@ -284,7 +319,7 @@ describe("MIF HTTP analytical gate", () => {
       series: [{ timeframe: "H1", bars: [closedBar(1_700_000_000)] }],
       evidenceKind: "historical",
       mifNativeStatus: "BLOCKED",
-      nowMs,
+      nowMs: NOW_AFTER_CLOSED_H1_MS,
       env: ON,
     });
     expect(gate.outcome.decision).toBe("BLOCKED");

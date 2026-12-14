@@ -6,6 +6,7 @@ import { getHfmQuoteService } from "../../quote-service.js";
  */
 import { randomUUID } from "node:crypto";
 import { evaluateMifHttpAnalyticalGate } from "../../engine4/enforce/mif-http-gate.js";
+import { historicalBarsAsEvidence } from "../../engine4/enforce/mif-http-bar-evidence-adapter.js";
 import type { HfmHistoricalBar } from "../../historical-engine.js";
 import { adaptHfmHistoricalBars } from "../adapters/historical-adapter.js";
 import { MIF_PROVIDER_ID } from "../canonical/types.js";
@@ -1647,13 +1648,7 @@ export async function runMifHfmOpportunityPipelineLive(
     timeframes,
     series: series.map((s) => ({
       timeframe: s.timeframe,
-      bars: s.bars.map((b) => ({
-        time: b.time,
-        open: b.open,
-        high: b.high,
-        low: b.low,
-        close: b.close,
-      })),
+      bars: historicalBarsAsEvidence(s.bars),
       freshness: s.freshness,
     })),
     evidenceKind: "live",
