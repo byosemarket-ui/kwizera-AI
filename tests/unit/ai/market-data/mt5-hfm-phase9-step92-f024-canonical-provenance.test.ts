@@ -124,12 +124,44 @@ describe("P09-F024 adapter preserves Engine 3 provenance", () => {
     expect(r.ok).toBe(true);
     if (!r.ok) return;
     expect(r.value.closeTimeSec).toBe(flatBar(0).time + 3600);
-    expect(asProv(r.value).availableAtUtcSec).toBeTruthy();
+    // Revision availability = comparable UTC close, not batch timestampObservedAt.
+    expect(asProv(r.value).availableAtUtcSec).toBe(T0 + 3600);
     expect(r.value.availabilityStatus).toBe("KNOWN");
+    expect(r.value.receivedAt).toBeTruthy();
     const cmp = resolveComparableClose(r.value, "H1");
     expect(cmp.kind).toBe("AUTHORITATIVE_CLOSE");
     expect(cmp.comparableOpenUtcSec).toBe(T0);
     expect(cmp.comparableCloseUtcSec).toBe(T0 + 3600);
+  });
+
+  it("2b. shared batch retrievedAt must not become revision availableAt (FUTURE_AVAILABILITY residual)", () => {
+    const fetchAt = T0 + 100 * 3600;
+    const bars = Array.from({ length: 20 }, (_, i) =>
+      flatBar(i, { timestampObservedAt: new Date(fetchAt * 1000).toISOString() }),
+    );
+    const adapted = adaptHfmHistoricalBars(bars, {
+      symbol: "EURUSD",
+      timeframe: "H1",
+      nowUtcSec: fetchAt,
+    });
+    for (let i = 0; i < adapted.candles.length; i++) {
+      const c = adapted.candles[i]!;
+      expect(asProv(c).availableAtUtcSec).toBe(T0 + i * 3600 + 3600);
+      expect(asProv(c).availableAtUtcSec).not.toBe(fetchAt);
+      expect(c.receivedAt).toBe(new Date(fetchAt * 1000).toISOString());
+    }
+    // DTI captures assessmentTimestamp before fetch completes — cutoff precedes retrievedAt.
+    const asOfBeforeFetch = fetchAt - 60;
+    const adm = admitNumericalObservations({
+      candles: adapted.candles,
+      mode: "strict",
+      consumerAsOfSec: asOfBeforeFetch,
+      timeframe: "H1",
+      providerSymbol: "EURUSD",
+    });
+    expect(adm.admitted.length).toBeGreaterThan(0);
+    expect(adm.withholdingReasons ?? []).not.toContain("FUTURE_AVAILABILITY");
+    expect(adm.withholdingReasons ?? []).not.toContain("MISSING_OPEN_TIME_UTC");
   });
 
   it("3. missing UTC provenance fails closed (no fabricated openTimeUtc)", () => {
@@ -209,7 +241,7 @@ describe("P09-F024 adapter preserves Engine 3 provenance", () => {
     expect(adm.withholdingReasons.some((r) => r === "FUTURE_OPEN" || r === "FUTURE_CLOSE")).toBe(true);
   });
 
-  it("7. revised observation identity differs when availability lineage changes", () => {
+  it("7. revised observation identity: batch retrievedAt is receivedAt only; material OHLC revision differs", () => {
     const a = adaptHfmHistoricalBar({
       bar: flatBar(0, { timestampObservedAt: "2023-11-14T22:00:05.000Z" }),
       symbol: "EURUSD",
@@ -224,9 +256,24 @@ describe("P09-F024 adapter preserves Engine 3 provenance", () => {
     });
     expect(a.ok && b.ok).toBe(true);
     if (!(a.ok && b.ok)) return;
-    expect(asProv(a.value).availableAtUtcSec).not.toBe(asProv(b.value).availableAtUtcSec);
+    // Shared Engine-3 fetch stamp must not rewrite CLOSED revision availability.
+    expect(asProv(a.value).availableAtUtcSec).toBe(T0 + 3600);
+    expect(asProv(b.value).availableAtUtcSec).toBe(T0 + 3600);
+    expect(a.value.receivedAt).toBe("2023-11-14T22:00:05.000Z");
+    expect(b.value.receivedAt).toBe("2023-11-14T23:00:05.000Z");
     expect(a.value.open).toBe(b.value.open);
     expect(a.value.openTimeSec).toBe(b.value.openTimeSec);
+
+    const revised = adaptHfmHistoricalBar({
+      bar: flatBar(0, { close: 1.107, timestampObservedAt: "2023-11-14T23:00:05.000Z" }),
+      symbol: "EURUSD",
+      timeframe: "H1",
+      nowUtcSec: T0 + 50 * 3600,
+    });
+    expect(revised.ok).toBe(true);
+    if (!revised.ok) return;
+    expect(revised.value.close).not.toBe(a.value.close);
+    expect(asProv(revised.value).availableAtUtcSec).toBe(T0 + 3600);
   });
 
   it("8. detached / degraded quality withholds A9 (not false NO_MATCH)", () => {
