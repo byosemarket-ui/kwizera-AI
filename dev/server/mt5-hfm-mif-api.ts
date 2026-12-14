@@ -4117,7 +4117,13 @@ export async function handleMt5HfmMifApi(
       typeof body.candleLimit === "number" && Number.isFinite(body.candleLimit)
         ? Math.min(500, Math.max(20, Math.floor(body.candleLimit)))
         : 120;
-    const assessmentTimestamp = new Date().toISOString();
+    // P09-F025: live cutoff after async fetch; explicit assessmentTimestamp/asOfUtc preserved.
+    const explicitAssessmentTimestamp =
+      typeof body.assessmentTimestamp === "string" && body.assessmentTimestamp.trim()
+        ? body.assessmentTimestamp.trim()
+        : typeof body.asOfUtc === "string" && body.asOfUtc.trim()
+          ? body.asOfUtc.trim()
+          : null;
     const assessments = [];
     const errors: string[] = [];
     const pressureTfs = timeframes.slice(0, 6);
@@ -4138,6 +4144,7 @@ export async function handleMt5HfmMifApi(
         errors.push(`${tf}:${err instanceof Error ? err.message : String(err)}`);
       }
     }
+    const assessmentTimestamp = explicitAssessmentTimestamp ?? new Date().toISOString();
     const pressureGate = evaluateMifHttpAnalyticalGate({
       symbol,
       timeframes: pressureTfs,
@@ -4293,7 +4300,14 @@ export async function handleMt5HfmMifApi(
       typeof body.candleLimit === "number" && Number.isFinite(body.candleLimit)
         ? Math.min(500, Math.max(20, Math.floor(body.candleLimit)))
         : 120;
-    const assessmentTimestamp = new Date().toISOString();
+    // P09-F025: do not capture live assessment cutoff before async HFM fetch.
+    // Explicit body.assessmentTimestamp / asOfUtc remain historical as-of (not advanced).
+    const explicitAssessmentTimestamp =
+      typeof body.assessmentTimestamp === "string" && body.assessmentTimestamp.trim()
+        ? body.assessmentTimestamp.trim()
+        : typeof body.asOfUtc === "string" && body.asOfUtc.trim()
+          ? body.asOfUtc.trim()
+          : null;
     const bundles = [];
     const mtfSources = [];
     const errors: string[] = [];
@@ -4315,6 +4329,7 @@ export async function handleMt5HfmMifApi(
         errors.push(`${tf}:${err instanceof Error ? err.message : String(err)}`);
       }
     }
+    const assessmentTimestamp = explicitAssessmentTimestamp ?? new Date().toISOString();
     const technicalGate = evaluateMifHttpAnalyticalGate({
       symbol,
       timeframes: technicalTfs,
