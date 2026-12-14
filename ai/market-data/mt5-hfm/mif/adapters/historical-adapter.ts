@@ -1,10 +1,14 @@
 /**
  * Phase 5B.1 — HfmHistoricalBar → MifCanonicalCandle (closed only when proven).
+ * P09-F024 — preserve Engine 3 timestamp provenance onto the canonical candle so
+ * strict numerical admission (openTimeUtc / AUTHORITATIVE_CLOSE / revision availability)
+ * can consume the same NORMALIZED observation Engine 4 already admitted.
  */
 import type { HfmHistoricalBar } from "../../historical-engine.js";
 import {
   baseCanonicalCandle,
   classifyVolumeType,
+  deriveCloseTimeSec,
   isFiniteOhlc,
   resolveTimeframeDurationSec,
   type MifCanonicalCandle,
@@ -25,7 +29,25 @@ export interface AdaptHfmHistoricalBarInput {
   nowUtcSec?: number | null;
 }
 
+/** Additive Engine-3 provenance fields consumed by strict numerical admission. */
+export type MifHistoricalCanonicalCandle = MifCanonicalCandle & {
+  openTimeUtc?: number | null;
+  brokerUtcOffsetSec?: number | null;
+  timestampNormalizationStatus?: string | null;
+  availableAtUtcSec?: number | null;
+};
+
 const TRUSTED_NORMALIZATION = new Set(["NORMALIZED", "PARTIAL", "TRUSTED"]);
+
+function finitePositiveSec(n: unknown): number | null {
+  return typeof n === "number" && Number.isFinite(n) && n > 0 ? Math.trunc(n) : null;
+}
+
+function parseObservedAtUtcSec(iso: string | null | undefined): number | null {
+  if (typeof iso !== "string" || !iso.trim()) return null;
+  const ms = Date.parse(iso);
+  return Number.isFinite(ms) ? Math.floor(ms / 1000) : null;
+}
 
 export function deriveHistoricalBarCandleState(input: {
   bar: HfmHistoricalBar;
@@ -36,10 +58,7 @@ export function deriveHistoricalBarCandleState(input: {
   const { bar, timeframe, validationStatus, nowUtcSec } = input;
   if (validationStatus === "rejected") return "INVALID";
   const norm = String(bar.timestampNormalizationStatus ?? "").trim().toUpperCase();
-  const openUtc =
-    typeof bar.openTimeUtc === "number" && Number.isFinite(bar.openTimeUtc) && bar.openTimeUtc > 0
-      ? Math.trunc(bar.openTimeUtc)
-      : null;
+  const openUtc = finitePositiveSec(bar.openTimeUtc);
   const trustedOffset =
     typeof bar.brokerUtcOffsetSec === "number" &&
     Number.isFinite(bar.brokerUtcOffsetSec) &&
@@ -113,16 +132,52 @@ export function adaptHfmHistoricalBar(
       ? ["historical_bar_close_unproven_without_trusted_utc"]
       : [];
 
-  // Nominal open+duration is not broker-session closure proof and must not be
-  // stamped as an authoritative closeTimeSec (would become AUTHORITATIVE_CLOSE
-  // under UTC timebase). Leave closeTimeSec unset; consumers use
-  // resolveComparableClose → NOMINAL_DURATION_ESTIMATE when needed.
-  // Likewise, CLOSED candleState alone does not prove revision availability.
+  // Preserve genuine Engine 3 comparable-UTC open when present. Never invent UTC
+  // from bare broker `time` without trusted offset/normalization (deriveHistoricalBarCandleState
+  // already refuses UNKNOWN in that case).
+  const openTimeUtc = finitePositiveSec(bar.openTimeUtc);
+  // Offset may be 0 (already UTC); do not treat 0 as missing.
+  const brokerUtcOffsetSec =
+    typeof bar.brokerUtcOffsetSec === "number" && Number.isFinite(bar.brokerUtcOffsetSec)
+      ? Math.trunc(bar.brokerUtcOffsetSec)
+      : null;
+  const timestampNormalizationStatus =
+    typeof bar.timestampNormalizationStatus === "string" && bar.timestampNormalizationStatus.trim()
+      ? bar.timestampNormalizationStatus.trim().toUpperCase()
+      : null;
+
+  // Exclusive close bound from known fixed duration (same helper as Charts→MIF
+  // series-from-snapshot / unified historical). MN1 / unknown → null (fail closed).
+  // With preserved openTimeUtc + NORMALIZED, resolveComparableClose classifies this
+  // as AUTHORITATIVE_CLOSE in the comparable-UTC domain — required by strict admission.
+  const closeTimeSec = deriveCloseTimeSec(openTimeSec, timeframe);
+
+  // Revision availability: prefer genuine observation instant; otherwise, once CLOSED
+  // with a known exclusive close bound and comparable UTC open, the CLOSED observation
+  // is knowable at comparable UTC close (Charts→MIF series-from-snapshot fallback).
+  const observedAt = typeof bar.timestampObservedAt === "string" && bar.timestampObservedAt.trim()
+    ? bar.timestampObservedAt.trim()
+    : null;
+  const observedAtUtcSec = parseObservedAtUtcSec(observedAt);
+  let availableAtUtcSec: number | null = observedAtUtcSec;
+  if (
+    availableAtUtcSec == null
+    && candleState === "CLOSED"
+    && openTimeUtc != null
+    && closeTimeSec != null
+  ) {
+    availableAtUtcSec = openTimeUtc + (closeTimeSec - openTimeSec);
+  }
+  const availableAt =
+    observedAt
+    ?? (availableAtUtcSec != null ? new Date(availableAtUtcSec * 1000).toISOString() : null);
+  const availabilityStatus = availableAt != null ? "KNOWN" : "UNKNOWN";
+
   const candle = baseCanonicalCandle({
     providerSymbol: symbol,
     timeframe,
     openTimeSec,
-    closeTimeSec: null,
+    closeTimeSec,
     open: bar.open,
     high: bar.high,
     low: bar.low,
@@ -134,18 +189,12 @@ export function adaptHfmHistoricalBar(
     spread: typeof bar.spread === "number" && Number.isFinite(bar.spread) ? bar.spread : null,
     candleState,
     priceBasis: "unspecified",
-    timebase:
-      typeof bar.openTimeUtc === "number" && Number.isFinite(bar.openTimeUtc)
-        ? "UTC"
-        : "BROKER_SERVER",
-    timezoneOffsetSec:
-      typeof bar.brokerUtcOffsetSec === "number" && Number.isFinite(bar.brokerUtcOffsetSec)
-        ? bar.brokerUtcOffsetSec
-        : null,
+    timebase: openTimeUtc != null ? "UTC" : "BROKER_SERVER",
+    timezoneOffsetSec: brokerUtcOffsetSec,
     brokerTimestampSec: bar.brokerOpenTime ?? openTimeSec,
-    receivedAt: bar.timestampObservedAt ?? null,
-    availableAt: null,
-    availabilityStatus: "UNKNOWN",
+    receivedAt: observedAt,
+    availableAt,
+    availabilityStatus,
     sourceDialect: "hfm.historical-bar",
     sourceProvenance: bar.provenance,
     sourceMode: "HISTORICAL",
@@ -161,9 +210,14 @@ export function adaptHfmHistoricalBar(
       warnings,
     },
     instrument,
-  });
+    // P09-F024 — additive provenance (same fields Charts→MIF already stamps).
+    openTimeUtc,
+    brokerUtcOffsetSec,
+    timestampNormalizationStatus,
+    availableAtUtcSec,
+  } as Parameters<typeof baseCanonicalCandle>[0]);
 
-  return mifOk(candle);
+  return mifOk(candle as MifHistoricalCanonicalCandle);
 }
 
 export function adaptHfmHistoricalBars(
