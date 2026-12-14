@@ -107,8 +107,12 @@ describe("Phase 5D.5 — adapter / mapping", () => {
     expect(failures).toHaveLength(0);
     expect(candles).toHaveLength(5);
     expect(candles.every((c) => c.candleState === "CLOSED")).toBe(true);
-    // closeTimeSec remains non-fabricated (null); consumers use comparable close.
-    expect(candles.every((c) => c.closeTimeSec === null)).toBe(true);
+    // P09-F024 — with Engine 3 openTimeUtc, exclusive close is preserved for
+    // AUTHORITATIVE_CLOSE / strict numerical admission (not left null).
+    expect(candles.every((c) => c.closeTimeSec === (c.openTimeSec + 3600))).toBe(true);
+    expect(
+      candles.every((c) => typeof (c as { openTimeUtc?: number | null }).openTimeUtc === "number"),
+    ).toBe(true);
     expect(candles.every((c) => c.providerSymbol === "XAUUSD")).toBe(true);
   });
 

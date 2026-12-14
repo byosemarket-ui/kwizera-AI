@@ -475,9 +475,9 @@ describe("P02-DEP-TIME historical adapter authority", () => {
     expect((c as { openTimeUtc?: number | null }).openTimeUtc).toBeNull();
     expect(c.availabilityStatus).toBe("UNKNOWN");
     expect(c.availableAt).toBeNull();
+    expect(c.closeTimeSec).toBeNull();
     const resolved = resolveComparableClose(c, "H1");
-    // Exclusive close may be stamped from fixed duration, but without UTC authority
-    // comparable close must not become AUTHORITATIVE_CLOSE.
+    // Without UTC open, exclusive close is not stamped and AUTHORITATIVE_CLOSE is refused.
     expect(resolved.kind).not.toBe("AUTHORITATIVE_CLOSE");
   });
 });

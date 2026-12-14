@@ -146,11 +146,14 @@ export function adaptHfmHistoricalBar(
       ? bar.timestampNormalizationStatus.trim().toUpperCase()
       : null;
 
-  // Exclusive close bound from known fixed duration (same helper as Charts→MIF
-  // series-from-snapshot / unified historical). MN1 / unknown → null (fail closed).
-  // With preserved openTimeUtc + NORMALIZED, resolveComparableClose classifies this
-  // as AUTHORITATIVE_CLOSE in the comparable-UTC domain — required by strict admission.
-  const closeTimeSec = deriveCloseTimeSec(openTimeSec, timeframe);
+  // Exclusive close bound only when genuine comparable UTC open is present.
+  // Without openTimeUtc, leave closeTimeSec unset so consumers cannot obtain a
+  // false AUTHORITATIVE_CLOSE from bare broker open + nominal duration.
+  // With openTimeUtc + fixed duration (Charts→MIF series-from-snapshot parity),
+  // resolveComparableClose yields AUTHORITATIVE_CLOSE for strict admission.
+  // MN1 / unknown duration → null (fail closed).
+  const closeTimeSec =
+    openTimeUtc != null ? deriveCloseTimeSec(openTimeSec, timeframe) : null;
 
   // Revision availability: prefer genuine observation instant; otherwise, once CLOSED
   // with a known exclusive close bound and comparable UTC open, the CLOSED observation
