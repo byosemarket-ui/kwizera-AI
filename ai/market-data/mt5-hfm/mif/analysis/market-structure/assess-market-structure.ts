@@ -23,10 +23,7 @@ import {
 import { DEFAULT_STRUCTURE_PARAMS, mergeStructureParams } from "../../../../../forex-structure/params.js";
 import { detectSwings } from "../../../../../forex-structure/swings.js";
 import type { StructureRuleParams } from "../../../../../forex-structure/types.js";
-import {
-  deriveCloseTimeSec,
-  type MifCanonicalCandle,
-} from "../../canonical/candle.js";
+import type { MifCanonicalCandle } from "../../canonical/candle.js";
 import type { MifCanonicalInstrument } from "../../canonical/instrument.js";
 import { MIF_PROVIDER_ID } from "../../canonical/types.js";
 import type { MifStep1DataIntegrityAssessment } from "../../quality/types.js";
@@ -51,6 +48,7 @@ import {
 } from "./contracts.js";
 import {
   parseRevisionAvailableAtSec,
+  resolveComparableClose,
   resolveEventEvidenceAvailability,
   resolveSwingEvidenceAvailability,
 } from "./evidence-availability.js";
@@ -193,6 +191,10 @@ export function assessMifMarketStructure(
   }
 
   // P02-F002: CLOSED label alone is insufficient. Bind comparable close + as-of.
+  // P09-F025: as-of binding must use comparable UTC close (same domain as A9 strict
+  // admission). Raw closeTimeSec may be broker-open + duration after F024 and must
+  // not be compared directly to a UTC assessment cutoff — that desynchronizes A1
+  // graph closedCount from A9 admitted closedCount (CANONICAL_GRAPH_CLOSED_COUNT_MISMATCH).
   const asOfSec = (() => {
     if (!assessmentTimestamp) return null;
     const ms = Date.parse(assessmentTimestamp);
@@ -202,17 +204,21 @@ export function assessMifMarketStructure(
     return empty("BLOCKED", "AS_OF_REQUIRED_FOR_STRICT_POINT_IN_TIME");
   }
   const asOfBoundCandles = input.candles.filter((c) => {
-    const close =
-      typeof c.closeTimeSec === "number" && Number.isFinite(c.closeTimeSec)
-        ? c.closeTimeSec
-        : deriveCloseTimeSec(c.openTimeSec, timeframe);
+    const comparable = resolveComparableClose(c, timeframe);
+    const closeUtc =
+      comparable.kind === "AUTHORITATIVE_CLOSE"
+        ? (comparable.comparableCloseUtcSec ?? comparable.closeSec)
+        : null;
+    const openUtc =
+      typeof (c as { openTimeUtc?: number | null }).openTimeUtc === "number"
+      && Number.isFinite((c as { openTimeUtc?: number }).openTimeUtc)
+        ? (c as { openTimeUtc: number }).openTimeUtc
+        : null;
     if (pitMode !== "retrospective") {
-      // Live/strict: require comparable close authority (no retain without proof).
-      if (close == null) return false;
-      if (asOfSec != null && close > asOfSec) return false;
-      if (asOfSec != null && typeof c.openTimeSec === "number" && c.openTimeSec > asOfSec) {
-        return false;
-      }
+      // Live/strict: require comparable UTC close authority (no retain without proof).
+      if (closeUtc == null) return false;
+      if (asOfSec != null && closeUtc > asOfSec) return false;
+      if (asOfSec != null && openUtc != null && openUtc > asOfSec) return false;
       // Strict: every consumed revision must carry trustworthy availability evidence
       // and that availability must not be after as-of.
       if (pitMode === "strict" && asOfSec != null) {
@@ -223,7 +229,15 @@ export function assessMifMarketStructure(
       return true;
     }
     // Retrospective: keep rows; availability remains UNKNOWN when authority missing.
-    if (asOfSec != null && typeof c.openTimeSec === "number" && c.openTimeSec > asOfSec) {
+    if (asOfSec != null && openUtc != null && openUtc > asOfSec) {
+      return false;
+    }
+    if (
+      asOfSec != null
+      && typeof c.openTimeSec === "number"
+      && openUtc == null
+      && c.openTimeSec > asOfSec
+    ) {
       return false;
     }
     return true;

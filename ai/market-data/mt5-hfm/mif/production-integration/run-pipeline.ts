@@ -1717,6 +1717,9 @@ export async function runMifHfmOpportunityPipelineLive(
     sessionAuthority = null;
   }
 
+  // P09-F025: live default cutoff is post-fetch (not request-start), unless caller
+  // supplied an explicit historical assessmentTimestamp.
+  const assessmentTimestamp = input.assessmentTimestamp ?? new Date().toISOString();
   let result = await runMifHfmOpportunityPipelineFromSeriesPersisted(
     {
       requestId,
@@ -1725,7 +1728,7 @@ export async function runMifHfmOpportunityPipelineLive(
       timeframes,
       primaryTimeframe: input.primaryTimeframe,
       series,
-      assessmentTimestamp: input.assessmentTimestamp ?? processingTimestamp,
+      assessmentTimestamp,
       maxCandleAgeSec: input.maxCandleAgeSec,
       expectedIntervalAuthority: sessionAuthority,
     },

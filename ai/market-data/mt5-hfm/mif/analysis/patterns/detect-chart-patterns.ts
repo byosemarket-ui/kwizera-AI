@@ -759,9 +759,13 @@ export function assessMifChartPatterns(input: AssessMifChartPatternsInput): MifC
         atrValue: atrRes.atr,
         atrPeriod: policy.atrPeriod,
       }),
-      candles,
+      candles: workingCandles,
       assessmentTimestamp,
       assessmentId: input.assessmentId,
+      // P09-F025: graph already bound — preserve A1 lineage (do not look like unbound geometry).
+      ...extraMeta,
+      swingLineage,
+      graphIdentity,
     });
   }
 
