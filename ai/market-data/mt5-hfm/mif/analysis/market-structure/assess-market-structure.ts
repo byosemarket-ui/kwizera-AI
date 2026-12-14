@@ -23,7 +23,10 @@ import {
 import { DEFAULT_STRUCTURE_PARAMS, mergeStructureParams } from "../../../../../forex-structure/params.js";
 import { detectSwings } from "../../../../../forex-structure/swings.js";
 import type { StructureRuleParams } from "../../../../../forex-structure/types.js";
-import type { MifCanonicalCandle } from "../../canonical/candle.js";
+import {
+  deriveCloseTimeSec,
+  type MifCanonicalCandle,
+} from "../../canonical/candle.js";
 import type { MifCanonicalInstrument } from "../../canonical/instrument.js";
 import { MIF_PROVIDER_ID } from "../../canonical/types.js";
 import type { MifStep1DataIntegrityAssessment } from "../../quality/types.js";
@@ -191,10 +194,11 @@ export function assessMifMarketStructure(
   }
 
   // P02-F002: CLOSED label alone is insufficient. Bind comparable close + as-of.
-  // P09-F025: as-of binding must use comparable UTC close (same domain as A9 strict
-  // admission). Raw closeTimeSec may be broker-open + duration after F024 and must
-  // not be compared directly to a UTC assessment cutoff — that desynchronizes A1
-  // graph closedCount from A9 admitted closedCount (CANONICAL_GRAPH_CLOSED_COUNT_MISMATCH).
+  // P09-F025: when AUTHORITATIVE UTC close exists (HFM openTimeUtc path), bind as-of
+  // in the UTC domain — same as A9 strict admission. Do not compare broker-domain
+  // closeTimeSec (post-F024: brokerOpen+duration) to a UTC cutoff. When UTC
+  // authority is absent (legacy/fixture BROKER_SERVER series), retain closeTimeSec
+  // / deriveCloseTimeSec binding so Phase 2 regressions stay coherent.
   const asOfSec = (() => {
     if (!assessmentTimestamp) return null;
     const ms = Date.parse(assessmentTimestamp);
@@ -205,20 +209,28 @@ export function assessMifMarketStructure(
   }
   const asOfBoundCandles = input.candles.filter((c) => {
     const comparable = resolveComparableClose(c, timeframe);
-    const closeUtc =
-      comparable.kind === "AUTHORITATIVE_CLOSE"
-        ? (comparable.comparableCloseUtcSec ?? comparable.closeSec)
-        : null;
     const openUtc =
       typeof (c as { openTimeUtc?: number | null }).openTimeUtc === "number"
       && Number.isFinite((c as { openTimeUtc?: number }).openTimeUtc)
         ? (c as { openTimeUtc: number }).openTimeUtc
         : null;
+    const closeForAsOf =
+      comparable.kind === "AUTHORITATIVE_CLOSE"
+        ? (comparable.comparableCloseUtcSec ?? comparable.closeSec)
+        : typeof c.closeTimeSec === "number" && Number.isFinite(c.closeTimeSec)
+          ? c.closeTimeSec
+          : deriveCloseTimeSec(c.openTimeSec, timeframe);
+    const openForAsOf =
+      comparable.kind === "AUTHORITATIVE_CLOSE" && openUtc != null
+        ? openUtc
+        : typeof c.openTimeSec === "number" && Number.isFinite(c.openTimeSec)
+          ? c.openTimeSec
+          : null;
     if (pitMode !== "retrospective") {
-      // Live/strict: require comparable UTC close authority (no retain without proof).
-      if (closeUtc == null) return false;
-      if (asOfSec != null && closeUtc > asOfSec) return false;
-      if (asOfSec != null && openUtc != null && openUtc > asOfSec) return false;
+      // Live/strict: require a comparable close (UTC authoritative or legacy).
+      if (closeForAsOf == null) return false;
+      if (asOfSec != null && closeForAsOf > asOfSec) return false;
+      if (asOfSec != null && openForAsOf != null && openForAsOf > asOfSec) return false;
       // Strict: every consumed revision must carry trustworthy availability evidence
       // and that availability must not be after as-of.
       if (pitMode === "strict" && asOfSec != null) {
@@ -229,15 +241,7 @@ export function assessMifMarketStructure(
       return true;
     }
     // Retrospective: keep rows; availability remains UNKNOWN when authority missing.
-    if (asOfSec != null && openUtc != null && openUtc > asOfSec) {
-      return false;
-    }
-    if (
-      asOfSec != null
-      && typeof c.openTimeSec === "number"
-      && openUtc == null
-      && c.openTimeSec > asOfSec
-    ) {
+    if (asOfSec != null && openForAsOf != null && openForAsOf > asOfSec) {
       return false;
     }
     return true;
