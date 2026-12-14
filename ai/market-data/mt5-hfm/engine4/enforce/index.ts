@@ -33,6 +33,11 @@ export {
   type MifHttpSeriesEvidence,
 } from "./mif-http-gate.js";
 export {
+  historicalBarsAsEvidence,
+  toMifHttpBarEvidence,
+  type MifHttpBarEvidenceSource,
+} from "./mif-http-bar-evidence-adapter.js";
+export {
   buildEnforcementQualityFromAnalysisSnapshot,
   inferCandleFormationFromTipStates,
 } from "./quality-from-snapshot.js";

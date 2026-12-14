@@ -157,6 +157,15 @@ jobs:
           tests/unit/desktop/forex-phase38c-patterns.test.ts
           tests/unit/ai/forex-monitor/forex-monitor-phase38f.test.ts
 
+      - name: Run Phase 9 HFM Chart Patterns regressions
+        run: >
+          npx vitest run
+          tests/unit/ai/market-data/mt5-hfm-phase9-step92-chart-patterns.test.ts
+          tests/unit/ai/market-data/mt5-hfm-phase9-step92-bounded-closure.test.ts
+          tests/unit/ai/market-data/mt5-hfm-phase9-step92-micro-closure.test.ts
+          tests/unit/ai/market-data/mt5-hfm-phase9-step92-final-offline.test.ts
+          tests/unit/ai/market-data/mt5-hfm-phase9-step92-f022-provenance-integration.test.ts
+
       - name: Run Phase 1 HFM Python agent quality checks
         run: |
           python3 -m py_compile services/mt5-hfm-agent/mt5_control.py
