@@ -241,7 +241,7 @@ describe("P09-F024 adapter preserves Engine 3 provenance", () => {
     expect(adm.withholdingReasons.some((r) => r === "FUTURE_OPEN" || r === "FUTURE_CLOSE")).toBe(true);
   });
 
-  it("7. revised observation identity differs when availability lineage changes", () => {
+  it("7. revised observation identity: batch retrievedAt is receivedAt only; material OHLC revision differs", () => {
     const a = adaptHfmHistoricalBar({
       bar: flatBar(0, { timestampObservedAt: "2023-11-14T22:00:05.000Z" }),
       symbol: "EURUSD",
@@ -256,9 +256,24 @@ describe("P09-F024 adapter preserves Engine 3 provenance", () => {
     });
     expect(a.ok && b.ok).toBe(true);
     if (!(a.ok && b.ok)) return;
-    expect(asProv(a.value).availableAtUtcSec).not.toBe(asProv(b.value).availableAtUtcSec);
+    // Shared Engine-3 fetch stamp must not rewrite CLOSED revision availability.
+    expect(asProv(a.value).availableAtUtcSec).toBe(T0 + 3600);
+    expect(asProv(b.value).availableAtUtcSec).toBe(T0 + 3600);
+    expect(a.value.receivedAt).toBe("2023-11-14T22:00:05.000Z");
+    expect(b.value.receivedAt).toBe("2023-11-14T23:00:05.000Z");
     expect(a.value.open).toBe(b.value.open);
     expect(a.value.openTimeSec).toBe(b.value.openTimeSec);
+
+    const revised = adaptHfmHistoricalBar({
+      bar: flatBar(0, { close: 1.107, timestampObservedAt: "2023-11-14T23:00:05.000Z" }),
+      symbol: "EURUSD",
+      timeframe: "H1",
+      nowUtcSec: T0 + 50 * 3600,
+    });
+    expect(revised.ok).toBe(true);
+    if (!revised.ok) return;
+    expect(revised.value.close).not.toBe(a.value.close);
+    expect(asProv(revised.value).availableAtUtcSec).toBe(T0 + 3600);
   });
 
   it("8. detached / degraded quality withholds A9 (not false NO_MATCH)", () => {
