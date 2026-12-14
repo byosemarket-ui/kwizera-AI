@@ -399,7 +399,7 @@ describe("P04-F002/F004/F005 causal eligibility gates", () => {
 });
 
 describe("P02-DEP-TIME historical adapter authority", () => {
-  it("does not stamp KNOWN availability or authoritative close from nominal duration", () => {
+  it("P09-F024: NORMALIZED openTimeUtc preserves exclusive close + comparable AUTHORITATIVE_CLOSE", () => {
     const adapted = adaptHfmHistoricalBar({
       bar: {
         time: T0,
@@ -415,6 +415,13 @@ describe("P02-DEP-TIME historical adapter authority", () => {
         openTimeUtc: T0,
         brokerUtcOffsetSec: 0,
         timestampNormalizationStatus: "NORMALIZED",
+        timestampNormalizationReason: null,
+        timestampSource: "mt5_copyrates",
+        offsetObservedAtGmtSec: null,
+        offsetObservedAtBrokerSec: null,
+        offsetTrust: "TRUSTED_HISTORICAL",
+        timestampObservedAt: null,
+        brokerOpenTime: T0,
       } as never,
       symbol: "XAUUSD",
       timeframe: "H1",
@@ -423,11 +430,54 @@ describe("P02-DEP-TIME historical adapter authority", () => {
     expect(adapted.ok).toBe(true);
     if (!adapted.ok) return;
     const c = adapted.value;
-    expect(c.closeTimeSec).toBeNull();
-    expect(c.availableAt).toBeNull();
-    expect(c.availabilityStatus).toBe("UNKNOWN");
+    // Charts→MIF series-from-snapshot parity: exclusive close bound + revision availability
+    // when Engine 3 comparable UTC open is present (required by strict numerical admission).
+    expect(c.closeTimeSec).toBe(T0 + STEP);
+    expect((c as { openTimeUtc?: number | null }).openTimeUtc).toBe(T0);
+    expect(c.availabilityStatus).toBe("KNOWN");
     const resolved = resolveComparableClose(c, "H1");
-    expect(resolved.kind).toBe("NOMINAL_DURATION_ESTIMATE");
+    expect(resolved.kind).toBe("AUTHORITATIVE_CLOSE");
+    expect(resolved.comparableOpenUtcSec).toBe(T0);
+    expect(resolved.comparableCloseUtcSec).toBe(T0 + STEP);
+  });
+
+  it("still refuses KNOWN/AUTHORITATIVE claims when UTC provenance is absent", () => {
+    const adapted = adaptHfmHistoricalBar({
+      bar: {
+        time: T0,
+        open: 100,
+        high: 101,
+        low: 99,
+        close: 100.5,
+        tickVolume: 1,
+        realVolume: null,
+        spread: null,
+        validationStatus: "ok",
+        provenance: "native",
+        openTimeUtc: null,
+        brokerUtcOffsetSec: null,
+        timestampNormalizationStatus: "UNTRUSTED",
+        timestampNormalizationReason: null,
+        timestampSource: "mt5_copyrates",
+        offsetObservedAtGmtSec: null,
+        offsetObservedAtBrokerSec: null,
+        offsetTrust: "NONE",
+        timestampObservedAt: null,
+        brokerOpenTime: T0,
+      } as never,
+      symbol: "XAUUSD",
+      timeframe: "H1",
+      nowUtcSec: T0 + 10 * STEP,
+    });
+    expect(adapted.ok).toBe(true);
+    if (!adapted.ok) return;
+    const c = adapted.value;
+    expect((c as { openTimeUtc?: number | null }).openTimeUtc).toBeNull();
+    expect(c.availabilityStatus).toBe("UNKNOWN");
+    expect(c.availableAt).toBeNull();
+    const resolved = resolveComparableClose(c, "H1");
+    // Exclusive close may be stamped from fixed duration, but without UTC authority
+    // comparable close must not become AUTHORITATIVE_CLOSE.
     expect(resolved.kind).not.toBe("AUTHORITATIVE_CLOSE");
   });
 });
