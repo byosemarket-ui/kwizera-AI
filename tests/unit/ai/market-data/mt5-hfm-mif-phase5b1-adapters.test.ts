@@ -251,6 +251,10 @@ describe("Phase 5B.1 MIF — historical adapter", () => {
     expect(result.value.candleState).toBe("CLOSED");
     expect(result.value.timebase).toBe("UTC");
     expect(result.value.timezoneOffsetSec).toBe(7200);
+    // P09-F024 — Engine 3 openTimeUtc / exclusive close / revision availability preserved
+    expect((result.value as { openTimeUtc?: number | null }).openTimeUtc).toBe(1_700_000_000 - 7200);
+    expect(result.value.closeTimeSec).toBe(1_700_000_000 + 3600);
+    expect(result.value.availabilityStatus).toBe("KNOWN");
   });
 
   it("rejects invalid OHLC", () => {

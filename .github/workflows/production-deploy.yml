@@ -165,6 +165,7 @@ jobs:
           tests/unit/ai/market-data/mt5-hfm-phase9-step92-micro-closure.test.ts
           tests/unit/ai/market-data/mt5-hfm-phase9-step92-final-offline.test.ts
           tests/unit/ai/market-data/mt5-hfm-phase9-step92-f022-provenance-integration.test.ts
+          tests/unit/ai/market-data/mt5-hfm-phase9-step92-f024-canonical-provenance.test.ts
 
       - name: Run Phase 1 HFM Python agent quality checks
         run: |
