@@ -217,6 +217,28 @@ describe("M1 F021 barSec + exact integrated triangles", () => {
     expect(conf.lifecycle).toBe("CONFIRMED");
     expect(conf.confirmation.direction).toBe("BULLISH");
 
+    // P09-F026: allowConfirmed=false demotes breakout to FORMING with confirmation.direction NONE.
+    const demoted = evaluateBreakoutAndLifecycle({
+      geometryValid: true,
+      structureInvalidated: false,
+      policy: testPolicy(),
+      atr,
+      midPrice: 103,
+      breakBoundary: raw!.breakBoundary,
+      breakoutDirection: "BULLISH",
+      afterPivotTimeSec: raw!.afterPivotTimeSec,
+      geometryAvailableAtSec: avail,
+      candles: breakoutCandles,
+      allowConfirmed: false,
+      patternType: "ASCENDING_TRIANGLE",
+      pivots: raw!.pivots,
+      oppositeBoundary: raw!.lowerBoundary,
+    });
+    expect(demoted.lifecycle).toBe("FORMING");
+    expect(demoted.confirmation.met).toBe(false);
+    expect(demoted.confirmation.direction).toBe("NONE");
+    expect(demoted.confirmation.candleOpenTimeSec).toBeNull();
+
     const invalCandles = [
       ...struct,
       mk(struct.length, 95.5, 94.5, 95.0),

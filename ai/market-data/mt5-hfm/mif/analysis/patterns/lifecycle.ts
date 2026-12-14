@@ -233,9 +233,17 @@ export function evaluateBreakoutAndLifecycle(
 
   if (!input.allowConfirmed) {
     // Geometry+breakout seen but quality/policy forbids CONFIRMED → keep FORMING.
+    // confirmation.direction must remain NONE for FORMING (P09-F026): hypothesis lives on
+    // geometricHypothesisDirection; demoted breakout evidence must not look confirmed.
     return {
       lifecycle: "FORMING",
-      confirmation: { ...confirmation, met: false },
+      confirmation: {
+        ...emptyConfirm,
+        direction: "NONE",
+        bufferUsed: buf,
+        wickPenetrated,
+        wickExtreme,
+      },
       retest: {
         observed: retestTime != null,
         candleOpenTimeSec: retestTime,
