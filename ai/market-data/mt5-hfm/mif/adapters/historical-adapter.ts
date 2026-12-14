@@ -43,12 +43,6 @@ function finitePositiveSec(n: unknown): number | null {
   return typeof n === "number" && Number.isFinite(n) && n > 0 ? Math.trunc(n) : null;
 }
 
-function parseObservedAtUtcSec(iso: string | null | undefined): number | null {
-  if (typeof iso !== "string" || !iso.trim()) return null;
-  const ms = Date.parse(iso);
-  return Number.isFinite(ms) ? Math.floor(ms / 1000) : null;
-}
-
 export function deriveHistoricalBarCandleState(input: {
   bar: HfmHistoricalBar;
   timeframe: string;
@@ -155,25 +149,23 @@ export function adaptHfmHistoricalBar(
   const closeTimeSec =
     openTimeUtc != null ? deriveCloseTimeSec(openTimeSec, timeframe) : null;
 
-  // Revision availability: prefer genuine observation instant; otherwise, once CLOSED
-  // with a known exclusive close bound and comparable UTC open, the CLOSED observation
-  // is knowable at comparable UTC close (Charts→MIF series-from-snapshot fallback).
+  // Engine 3 stamps timestampObservedAt with the *batch retrieval* instant
+  // (historical-engine retrievedAt), not per-candle revision availability.
+  // Using that shared fetch stamp as availableAt makes every CLOSED bar appear
+  // to become available only at dump time — and when assessmentTimestamp is
+  // captured before fetch (DTI/OD path), strict admission rejects the entire
+  // series as FUTURE_AVAILABILITY (P09-F024 residual after openTimeUtc fix).
+  // Record fetch time as receivedAt only. Revision availability for CLOSED bars
+  // is the comparable UTC close (Charts→MIF series-from-snapshot fallback).
   const observedAt = typeof bar.timestampObservedAt === "string" && bar.timestampObservedAt.trim()
     ? bar.timestampObservedAt.trim()
     : null;
-  const observedAtUtcSec = parseObservedAtUtcSec(observedAt);
-  let availableAtUtcSec: number | null = observedAtUtcSec;
-  if (
-    availableAtUtcSec == null
-    && candleState === "CLOSED"
-    && openTimeUtc != null
-    && closeTimeSec != null
-  ) {
+  let availableAtUtcSec: number | null = null;
+  if (candleState === "CLOSED" && openTimeUtc != null && closeTimeSec != null) {
     availableAtUtcSec = openTimeUtc + (closeTimeSec - openTimeSec);
   }
   const availableAt =
-    observedAt
-    ?? (availableAtUtcSec != null ? new Date(availableAtUtcSec * 1000).toISOString() : null);
+    availableAtUtcSec != null ? new Date(availableAtUtcSec * 1000).toISOString() : null;
   const availabilityStatus = availableAt != null ? "KNOWN" : "UNKNOWN";
 
   const candle = baseCanonicalCandle({

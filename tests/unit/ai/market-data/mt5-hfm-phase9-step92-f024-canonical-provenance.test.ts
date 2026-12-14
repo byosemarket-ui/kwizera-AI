@@ -124,12 +124,44 @@ describe("P09-F024 adapter preserves Engine 3 provenance", () => {
     expect(r.ok).toBe(true);
     if (!r.ok) return;
     expect(r.value.closeTimeSec).toBe(flatBar(0).time + 3600);
-    expect(asProv(r.value).availableAtUtcSec).toBeTruthy();
+    // Revision availability = comparable UTC close, not batch timestampObservedAt.
+    expect(asProv(r.value).availableAtUtcSec).toBe(T0 + 3600);
     expect(r.value.availabilityStatus).toBe("KNOWN");
+    expect(r.value.receivedAt).toBeTruthy();
     const cmp = resolveComparableClose(r.value, "H1");
     expect(cmp.kind).toBe("AUTHORITATIVE_CLOSE");
     expect(cmp.comparableOpenUtcSec).toBe(T0);
     expect(cmp.comparableCloseUtcSec).toBe(T0 + 3600);
+  });
+
+  it("2b. shared batch retrievedAt must not become revision availableAt (FUTURE_AVAILABILITY residual)", () => {
+    const fetchAt = T0 + 100 * 3600;
+    const bars = Array.from({ length: 20 }, (_, i) =>
+      flatBar(i, { timestampObservedAt: new Date(fetchAt * 1000).toISOString() }),
+    );
+    const adapted = adaptHfmHistoricalBars(bars, {
+      symbol: "EURUSD",
+      timeframe: "H1",
+      nowUtcSec: fetchAt,
+    });
+    for (let i = 0; i < adapted.candles.length; i++) {
+      const c = adapted.candles[i]!;
+      expect(asProv(c).availableAtUtcSec).toBe(T0 + i * 3600 + 3600);
+      expect(asProv(c).availableAtUtcSec).not.toBe(fetchAt);
+      expect(c.receivedAt).toBe(new Date(fetchAt * 1000).toISOString());
+    }
+    // DTI captures assessmentTimestamp before fetch completes — cutoff precedes retrievedAt.
+    const asOfBeforeFetch = fetchAt - 60;
+    const adm = admitNumericalObservations({
+      candles: adapted.candles,
+      mode: "strict",
+      consumerAsOfSec: asOfBeforeFetch,
+      timeframe: "H1",
+      providerSymbol: "EURUSD",
+    });
+    expect(adm.admitted.length).toBeGreaterThan(0);
+    expect(adm.withholdingReasons ?? []).not.toContain("FUTURE_AVAILABILITY");
+    expect(adm.withholdingReasons ?? []).not.toContain("MISSING_OPEN_TIME_UTC");
   });
 
   it("3. missing UTC provenance fails closed (no fabricated openTimeUtc)", () => {
