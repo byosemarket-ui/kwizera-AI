@@ -23,6 +23,7 @@ import {
 import { qualityAssessmentSeriesMatches } from "../quality/quality-series-bind.js";
 import type { MifMarketStructureAssessment } from "../market-structure/types.js";
 import { validateCanonicalSwingGraphForConsumer } from "../market-structure/swing-graph.js";
+import { resolveComparableClose } from "../market-structure/evidence-availability.js";
 import { resolvePatternAtr } from "./atr.js";
 import {
   MIF_PAT_ADAPTER_BLOCKED,
@@ -337,19 +338,39 @@ export function assessMifChartPatterns(input: AssessMifChartPatternsInput): MifC
   const assessmentTimestamp = input.assessmentTimestamp ?? (admissionMode === "strict" ? "" : new Date().toISOString());
   const consumerAsOfSec = parseConsumerAsOfSec(assessmentTimestamp || null);
   const currentFresh = input.currentContext?.currentFresh ?? null;
+  const instrument = input.instrument ?? null;
+  const candles = input.candles ?? [];
+  // P09-F025: do not fabricate LIVE_CURRENT when an explicit consumer cutoff excludes
+  // tip / later observations. Caller currentFresh cannot override as-of historical scope.
+  const seriesExtendsPastAsOf =
+    consumerAsOfSec != null
+    && Number.isFinite(consumerAsOfSec)
+    && candles.some((c) => {
+      const comparable = resolveComparableClose(c, timeframe);
+      const closeUtc =
+        comparable.kind === "AUTHORITATIVE_CLOSE"
+          ? (comparable.comparableCloseUtcSec ?? comparable.closeSec)
+          : null;
+      if (closeUtc != null && closeUtc > consumerAsOfSec) return true;
+      const openUtc =
+        typeof (c as { openTimeUtc?: number | null }).openTimeUtc === "number"
+        && Number.isFinite((c as { openTimeUtc?: number }).openTimeUtc)
+          ? (c as { openTimeUtc: number }).openTimeUtc
+          : null;
+      if (openUtc != null && openUtc > consumerAsOfSec) return true;
+      return typeof c.openTimeSec === "number" && c.openTimeSec > consumerAsOfSec;
+    });
   const evaluationScope: MifChartPatternEvaluationScope =
-    input.currentContext && currentFresh === true
+    input.currentContext && currentFresh === true && !seriesExtendsPastAsOf
       ? "LIVE_CURRENT"
       : consumerAsOfSec != null && Number.isFinite(consumerAsOfSec)
         ? "AS_OF_HISTORICAL"
         : "UNSPECIFIED";
-  const instrument = input.instrument ?? null;
-  const candles = input.candles ?? [];
   const extraMeta = {
     evaluationScope,
     admissionMode,
     consumerAsOfSec,
-    currentFresh,
+    currentFresh: seriesExtendsPastAsOf ? false : currentFresh,
   };
 
   const { policy, findings: policyFindings } = resolvePolicy(input);
