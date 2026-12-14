@@ -368,25 +368,46 @@ export function validateCanonicalSwingGraphForConsumer(input: {
   }
 
   // P02-DEP-GRAPH-ASOF: fail closed when applicability is required but cutoff is missing/invalid.
+  // P09-F025: consumerAsOfSec is UTC. Swing open/confirm/usable times are structure-domain
+  // (often broker openTimeSec). When candles carry openTimeUtc, compare in UTC — otherwise
+  // broker tip opens falsely trip PIVOT_AFTER_CUTOFF against a UTC cutoff.
   if (input.requireAsOfApplicability) {
     const asOf = input.consumerAsOfSec;
     if (asOf == null || !Number.isFinite(asOf)) {
       return { ok: false, reason: "CANONICAL_GRAPH_ASOF_REQUIRED_INVALID" };
     }
+    const structureTimeToUtc = (structureTimeSec: number): number => {
+      const hit = input.candles.find((c) => c.openTimeSec === structureTimeSec);
+      const hitUtc =
+        hit && typeof (hit as { openTimeUtc?: number | null }).openTimeUtc === "number"
+          ? (hit as { openTimeUtc: number }).openTimeUtc
+          : null;
+      if (hitUtc != null && Number.isFinite(hitUtc)) return hitUtc;
+      const sample = input.candles.find((c) => {
+        const u = (c as { openTimeUtc?: number | null }).openTimeUtc;
+        return typeof c.openTimeSec === "number" && typeof u === "number" && Number.isFinite(u);
+      });
+      if (sample) {
+        const openUtc = (sample as { openTimeUtc: number }).openTimeUtc;
+        const offset = sample.openTimeSec - openUtc;
+        if (Number.isFinite(offset)) return structureTimeSec - offset;
+      }
+      return structureTimeSec;
+    };
     for (const s of graph.swings) {
-      if (typeof s.openTimeSec === "number" && s.openTimeSec > asOf) {
+      if (typeof s.openTimeSec === "number" && structureTimeToUtc(s.openTimeSec) > asOf) {
         return { ok: false, reason: `CANONICAL_GRAPH_ASOF_PIVOT_AFTER_CUTOFF:${s.swingId}` };
       }
       if (
         s.status === "CONFIRMED"
         && typeof s.confirmedAtOpenTimeSec === "number"
-        && s.confirmedAtOpenTimeSec > asOf
+        && structureTimeToUtc(s.confirmedAtOpenTimeSec) > asOf
       ) {
         return { ok: false, reason: `CANONICAL_GRAPH_ASOF_CONFIRM_AFTER_CUTOFF:${s.swingId}` };
       }
       if (
         typeof s.evidenceUsableTime === "number"
-        && s.evidenceUsableTime > asOf
+        && structureTimeToUtc(s.evidenceUsableTime) > asOf
       ) {
         return { ok: false, reason: `CANONICAL_GRAPH_ASOF_USABLE_AFTER_CUTOFF:${s.swingId}` };
       }

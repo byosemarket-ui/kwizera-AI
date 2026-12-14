@@ -489,6 +489,72 @@ describe("P09-F025 canonical A9 execution + graph rejection", () => {
     expect(badCount.reason).toBe("CANONICAL_GRAPH_CLOSED_COUNT_MISMATCH");
   });
 
+  it("broker-domain swing openTimeSec vs UTC asOf does not false-trip PIVOT_AFTER_CUTOFF", () => {
+    const bars = doubleTopBars(40);
+    // asOf just after UTC close of bar 35: tip broker openTimeSec (=utc+OFFSET) still exceeds asOf.
+    const tipUtcOpen = T0 + 35 * 3600;
+    const asOf = tipUtcOpen + 3600 + 600;
+    const adapted = adaptHfmHistoricalBars(bars, {
+      symbol: "EURUSD",
+      timeframe: "H1",
+      nowUtcSec: asOf,
+    });
+    const tip = adapted.candles.find((c) => asProv(c).openTimeUtc === tipUtcOpen)!;
+    expect(tip.openTimeSec).toBe(tipUtcOpen + OFFSET);
+    expect(tip.openTimeSec).toBeGreaterThan(asOf);
+
+    const assessmentTimestamp = new Date(asOf * 1000).toISOString();
+    const integrity = {
+      ...assessMifDataIntegrity({
+        candles: adapted.candles,
+        providerSymbol: "EURUSD",
+        timeframe: "H1",
+        assessmentTimestamp,
+      }),
+      status: "VALID" as const,
+    };
+    const quality = { kind: "step1-data-integrity" as const, assessment: integrity };
+    const ms = assessMifMarketStructure({
+      candles: adapted.candles,
+      providerSymbol: "EURUSD",
+      timeframe: "H1",
+      quality,
+      assessmentTimestamp,
+    });
+    expect(ms.canonicalSwingGraph).toBeTruthy();
+    // Consumer as-of check must use UTC (via openTimeUtc), not raw broker openTimeSec.
+    const closed = adapted.candles.filter((c) => c.candleState === "CLOSED");
+    const validated = validateCanonicalSwingGraphForConsumer({
+      graph: ms.canonicalSwingGraph!,
+      providerSymbol: "EURUSD",
+      timeframe: "H1",
+      closedCount: ms.canonicalSwingGraph!.closedCount,
+      candles: closed,
+      requireQualityEligible: true,
+      requireTrustedSemantic: true,
+      consumerAsOfSec: asOf,
+      requireAsOfApplicability: true,
+      qualityInputIdentity: integrity.inputIdentity ?? null,
+      structureParams: DEFAULT_STRUCTURE_PARAMS,
+    });
+    expect(validated.reason ?? "").not.toMatch(/ASOF_PIVOT_AFTER_CUTOFF/);
+
+    const a9 = assessMifChartPatterns({
+      candles: adapted.candles,
+      providerSymbol: "EURUSD",
+      timeframe: "H1",
+      quality,
+      assessmentTimestamp,
+      admissionMode: "strict",
+      requireAsOfApplicability: true,
+      requireCanonicalGraph: true,
+      marketStructure: ms,
+    });
+    expect((a9.withholdingReasons ?? []).some((r) => String(r).startsWith("CANONICAL_GRAPH_ASOF_PIVOT_AFTER_CUTOFF"))).toBe(false);
+    expect(a9.swingLineage).toBe("A1_CANONICAL_GRAPH");
+    expect(a9.graphIdentity).toBeTruthy();
+  });
+
   it("DTI REUSED_AND_VERIFIED means assessment present — not confirmed geometric eligibility", () => {
     const blockedLike = {
       assessmentId: "pat:test-blocked",
