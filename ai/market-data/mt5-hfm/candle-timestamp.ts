@@ -56,6 +56,13 @@ export interface HfmCandleTimeProvenance {
   offsetTrust: HfmCandleOffsetTrust;
   /** Snapshot observation instant (ISO) when available. */
   timestampObservedAt: string | null;
+  /**
+   * Optional authoritative material-revision availability (UTC seconds).
+   * When absent, HFM historical adaptation must not invent it from batch retrieval
+   * (`timestampObservedAt`); CLOSED availability falls back to comparable UTC close
+   * and must be explicitly qualified as retrospective series reconstruction.
+   */
+  materialRevisionAvailableAtUtcSec?: number | null;
 }
 
 export interface HfmCandleOffsetObservation {

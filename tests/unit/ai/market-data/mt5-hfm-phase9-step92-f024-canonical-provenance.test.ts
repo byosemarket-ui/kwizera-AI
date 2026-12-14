@@ -128,6 +128,13 @@ describe("P09-F024 adapter preserves Engine 3 provenance", () => {
     expect(asProv(r.value).availableAtUtcSec).toBe(T0 + 3600);
     expect(r.value.availabilityStatus).toBe("KNOWN");
     expect(r.value.receivedAt).toBeTruthy();
+    // P09-F027 — UTC-close fallback must be explicit retrospective reconstruction.
+    expect((r.value as { revisionAvailabilityAuthority?: string }).revisionAvailabilityAuthority).toBe(
+      "COMPARABLE_UTC_CLOSE_FALLBACK",
+    );
+    expect((r.value as { historicalEvidenceClass?: string }).historicalEvidenceClass).toBe(
+      "RETROSPECTIVE_SERIES_SNAPSHOT",
+    );
     const cmp = resolveComparableClose(r.value, "H1");
     expect(cmp.kind).toBe("AUTHORITATIVE_CLOSE");
     expect(cmp.comparableOpenUtcSec).toBe(T0);

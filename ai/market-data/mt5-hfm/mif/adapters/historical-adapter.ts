@@ -29,12 +29,27 @@ export interface AdaptHfmHistoricalBarInput {
   nowUtcSec?: number | null;
 }
 
+/** How CLOSED revision availability was obtained for historical HFM bars. */
+export type MifRevisionAvailabilityAuthority =
+  | "ENGINE3_MATERIAL_REVISION"
+  | "COMPARABLE_UTC_CLOSE_FALLBACK";
+
+/** Point-in-time vs retrospective reconstruction evidence class. */
+export type MifHistoricalEvidenceClass =
+  | "POINT_IN_TIME_REVISION"
+  | "RETROSPECTIVE_SERIES_SNAPSHOT";
+
 /** Additive Engine-3 provenance fields consumed by strict numerical admission. */
 export type MifHistoricalCanonicalCandle = MifCanonicalCandle & {
   openTimeUtc?: number | null;
   brokerUtcOffsetSec?: number | null;
   timestampNormalizationStatus?: string | null;
   availableAtUtcSec?: number | null;
+  /** Authoritative material-revision availability when Engine 3 supplied it. */
+  materialRevisionAvailableAtUtcSec?: number | null;
+  /** P09-F027 — never silent: UTC-close fallback is retrospective reconstruction. */
+  revisionAvailabilityAuthority?: MifRevisionAvailabilityAuthority | null;
+  historicalEvidenceClass?: MifHistoricalEvidenceClass | null;
 };
 
 const TRUSTED_NORMALIZATION = new Set(["NORMALIZED", "PARTIAL", "TRUSTED"]);
@@ -155,18 +170,42 @@ export function adaptHfmHistoricalBar(
   // to become available only at dump time — and when assessmentTimestamp is
   // captured before fetch (DTI/OD path), strict admission rejects the entire
   // series as FUTURE_AVAILABILITY (P09-F024 residual after openTimeUtc fix).
-  // Record fetch time as receivedAt only. Revision availability for CLOSED bars
-  // is the comparable UTC close (Charts→MIF series-from-snapshot fallback).
+  // Record fetch time as receivedAt only.
+  //
+  // P09-F027 — When Engine 3 supplies materialRevisionAvailableAtUtcSec, use it
+  // as CLOSED revision availability (point-in-time). Otherwise fall back to
+  // comparable UTC close and explicitly qualify RETROSPECTIVE_SERIES_SNAPSHOT.
+  // Never invent material revision availability from receivedAt/fetch stamp.
   const observedAt = typeof bar.timestampObservedAt === "string" && bar.timestampObservedAt.trim()
     ? bar.timestampObservedAt.trim()
     : null;
+  const materialRevisionAvailableAtUtcSec = finitePositiveSec(
+    (bar as { materialRevisionAvailableAtUtcSec?: number | null }).materialRevisionAvailableAtUtcSec,
+  );
   let availableAtUtcSec: number | null = null;
+  let revisionAvailabilityAuthority: MifRevisionAvailabilityAuthority | null = null;
+  let historicalEvidenceClass: MifHistoricalEvidenceClass | null = null;
   if (candleState === "CLOSED" && openTimeUtc != null && closeTimeSec != null) {
-    availableAtUtcSec = openTimeUtc + (closeTimeSec - openTimeSec);
+    const utcClose = openTimeUtc + (closeTimeSec - openTimeSec);
+    if (materialRevisionAvailableAtUtcSec != null) {
+      availableAtUtcSec = materialRevisionAvailableAtUtcSec;
+      revisionAvailabilityAuthority = "ENGINE3_MATERIAL_REVISION";
+      historicalEvidenceClass = "POINT_IN_TIME_REVISION";
+    } else {
+      availableAtUtcSec = utcClose;
+      revisionAvailabilityAuthority = "COMPARABLE_UTC_CLOSE_FALLBACK";
+      historicalEvidenceClass = "RETROSPECTIVE_SERIES_SNAPSHOT";
+    }
   }
   const availableAt =
     availableAtUtcSec != null ? new Date(availableAtUtcSec * 1000).toISOString() : null;
   const availabilityStatus = availableAt != null ? "KNOWN" : "UNKNOWN";
+  if (
+    historicalEvidenceClass === "RETROSPECTIVE_SERIES_SNAPSHOT" &&
+    !warnings.includes("retrospective_series_snapshot_revision_availability")
+  ) {
+    warnings.push("retrospective_series_snapshot_revision_availability");
+  }
 
   const candle = baseCanonicalCandle({
     providerSymbol: symbol,
@@ -210,6 +249,10 @@ export function adaptHfmHistoricalBar(
     brokerUtcOffsetSec,
     timestampNormalizationStatus,
     availableAtUtcSec,
+    // P09-F027 — explicit revision-authority qualification (no invented stamps).
+    materialRevisionAvailableAtUtcSec,
+    revisionAvailabilityAuthority,
+    historicalEvidenceClass,
   } as Parameters<typeof baseCanonicalCandle>[0]);
 
   return mifOk(candle as MifHistoricalCanonicalCandle);
