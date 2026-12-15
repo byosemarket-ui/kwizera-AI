@@ -340,3 +340,14 @@ describe("Closure — source-backed entry/target by strategy", () => {
     expect(lv.targetPrice).toBeNull();
   });
 });
+
+describe("partial session calendars", () => {
+  it("withholds enumeration across an undocumented weekday", () => {
+    const authority = createHfmCatalogSessionAuthority({
+      providerSymbol: "XAUUSD", sessions: { "1": { tradeFrom: 0, tradeTo: 86400 } },
+    })!;
+    const monday = Date.UTC(2026, 11, 14) / 1000;
+    expect(authority.listExpectedOpensBetween!("XAUUSD", "H1", monday, monday + 7200)).toEqual([monday + 3600]);
+    expect(authority.listExpectedOpensBetween!("XAUUSD", "H1", monday, monday + 25 * 3600)).toBe("unsupported");
+  });
+});
