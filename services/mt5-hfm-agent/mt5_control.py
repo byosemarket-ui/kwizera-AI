@@ -16,6 +16,8 @@ import json
 import math
 import os
 import re
+import sqlite3
+from contextlib import closing
 import subprocess
 import time
 from pathlib import Path
@@ -1624,11 +1626,71 @@ def _history_cache_key(symbol: str, timeframe: str) -> str:
     return f"{symbol.upper()}__{timeframe.upper()}"
 
 
-def _persist_history_bars(symbol: str, timeframe: str, bars: list[dict[str, Any]]) -> None:
+def _observed_history_at(symbol, timeframe, cutoff, limit, start_pos):
+    if type(cutoff) is not int or not 0 < cutoff <= 9223372036:
+        raise ValueError("INVALID_REVISION_CUTOFF")
+    path = HISTORY_CACHE_DIR / "observed-revisions.sqlite3"
+    bars = []
+    if path.is_file():
+        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+            rows = db.execute("""SELECT bar_time, id, observed_ns, material FROM (
+                SELECT *, row_number() OVER (PARTITION BY bar_time ORDER BY id DESC) AS rank
+                FROM revisions WHERE symbol=? AND timeframe=? AND observed_ns<=?
+            ) WHERE rank=1 ORDER BY bar_time DESC LIMIT ? OFFSET ?""",
+                (symbol, timeframe, cutoff * 1000000000, limit, start_pos))
+            for bar_time, revision, seen, material in rows:
+                bars.append(dict(json.loads(material), time=bar_time, materialRevisionId=revision,
+                    materialRevisionSource="SYSTEM_FIRST_SEEN",
+                    materialRevisionAvailableAtUtcSec=(seen + 999999999) // 1000000000))
+    bars.reverse()
+    return dict(provider="HFM_MT5", environment="demo", symbol=symbol, timeframe=timeframe,
+                source="system_observed_history", asOfUtcSec=cutoff, candles=bars,
+                count=len(bars), available=bool(bars), requestedCount=limit,
+                completeness="partial", placesOrders=False, acceptsForExecution=False)
+
+
+def _record_observed_revisions(symbol, timeframe, bars, source):
+    """Commit the collector's first observation of each material transition."""
+    HISTORY_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    path = HISTORY_CACHE_DIR / "observed-revisions.sqlite3"
+    annotations = []
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        db.execute("""CREATE TABLE IF NOT EXISTS revisions (
+            id INTEGER PRIMARY KEY, symbol TEXT NOT NULL, timeframe TEXT NOT NULL,
+            bar_time INTEGER NOT NULL, observed_ns INTEGER NOT NULL,
+            material TEXT NOT NULL, source TEXT NOT NULL)""")
+        db.execute("""CREATE INDEX IF NOT EXISTS revision_lookup
+            ON revisions(symbol, timeframe, bar_time, id)""")
+        observed_ns = time.time_ns()
+        for bar in bars:
+            key = (symbol.upper(), timeframe.upper(), bar["time"])
+            material = json.dumps({k: bar.get(k) for k in (
+                "open", "high", "low", "close", "tickVolume", "realVolume", "spread"
+            )}, sort_keys=True, allow_nan=False, separators=(",", ":"))
+            previous = db.execute("""SELECT id, observed_ns, material FROM revisions
+                WHERE symbol=? AND timeframe=? AND bar_time=? ORDER BY id DESC LIMIT 1""", key).fetchone()
+            if previous and previous[2] == material:
+                revision, seen = previous[:2]
+            else:
+                if previous and observed_ns <= previous[1]:
+                    raise ValueError("REVISION_CLOCK_ORDER_UNKNOWN")
+                seen = observed_ns
+                revision = db.execute("""INSERT INTO revisions
+                    (symbol,timeframe,bar_time,observed_ns,material,source)
+                    VALUES(?,?,?,?,?,?)""", (*key, seen, material, source)).lastrowid
+            annotations.append((revision, seen))
+    for bar, (revision, seen) in zip(bars, annotations):
+        bar.update(materialRevisionId=revision, materialRevisionSource="SYSTEM_FIRST_SEEN",
+                   materialRevisionAvailableAtUtcSec=(seen + 999999999) // 1000000000)
+
+
+def _persist_history_bars(symbol: str, timeframe: str, bars: list[dict[str, Any]], *, source: str) -> None:
     if not bars:
         return
     try:
         HISTORY_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        _record_observed_revisions(symbol, timeframe, bars, source)
         key = _history_cache_key(symbol, timeframe)
         path = HISTORY_CACHE_DIR / f"{key}.json"
         existing: list[dict[str, Any]] = []
@@ -1750,7 +1812,7 @@ def _ondemand_copyrates(
             bars = data.get("candles") if isinstance(data.get("candles"), list) else []
             cleaned, norm_diag = _normalize_mql_candle_bars(bars, limit)
             if cleaned:
-                _persist_history_bars(symbol, timeframe, cleaned)
+                _persist_history_bars(symbol, timeframe, cleaned, source="ondemand_copyrates")
             err = data.get("error")
             available = bool(data.get("available")) and bool(cleaned)
             return {
@@ -1960,6 +2022,7 @@ def candles(
     *,
     start_pos: int = 0,
     force_ondemand: bool = False,
+    as_of_utc_sec: int | None = None,
 ) -> dict[str, Any]:
     if not re.fullmatch(r"[A-Za-z0-9._-]{2,32}", symbol):
         raise ValueError("INVALID_SYMBOL")
@@ -1975,6 +2038,9 @@ def candles(
 
     sym_u = symbol.upper()
 
+    if as_of_utc_sec is not None:
+        return _observed_history_at(sym_u, tf_key, as_of_utc_sec, limit, start_pos)
+
     # Pagination / forced refresh always uses on-demand CopyRates (catalog-capable).
     if force_ondemand or start_pos > 0:
         return _ondemand_copyrates(sym_u, tf_key, limit, start_pos=start_pos)
@@ -1986,7 +2052,7 @@ def candles(
         cleaned, norm_diag = _normalize_mql_candle_bars(sym_map[tf_key], limit)
         if cleaned:
             age = meta.get("ageSec")
-            _persist_history_bars(sym_u, tf_key, cleaned)
+            _persist_history_bars(sym_u, tf_key, cleaned, source="periodic_snapshot")
             # E3-R3: prefer clocks bound to the dump/cache sequence that produced
             # these bars. Do not substitute an unrelated later live snapshot clock.
             dump_broker = meta.get("brokerTime")

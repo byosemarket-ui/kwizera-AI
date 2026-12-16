@@ -192,6 +192,7 @@ def handle_request(token: str, nonces: NonceCache, req: dict[str, Any]) -> dict[
                 int(limit_raw or 100),
                 start_pos=start_pos,
                 force_ondemand=force,
+                as_of_utc_sec=body.get("asOfUtcSec"),
             )
         elif method == "demo.ticks":
             result = mt5_control.ticks(

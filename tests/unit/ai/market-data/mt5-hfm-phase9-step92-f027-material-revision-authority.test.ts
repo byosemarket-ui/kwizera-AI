@@ -1,3 +1,8 @@
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { validateAndNormalizeBars } from "../../../../ai/market-data/mt5-hfm/historical-engine.js";
 /**
  * P09-F027 — Genuine HFM historical-adapter material-revision authority.
  * Does not inject availableAt after adapt. Distinguishes:
@@ -147,5 +152,44 @@ describe("P09-F027 material revision authority (genuine adapter)", () => {
     });
     expect(admNow.admitted.length).toBe(1);
     expect(admNow.admitted[0]!.close).toBe(1.107);
+  });
+});
+
+describe("agent revision history across process restarts", () => {
+  it("preserves duplicate identity and selects material by observation cutoff before normalization", () => {
+    const directory = mkdtempSync(join(tmpdir(), "hfm-revisions-"));
+    const fixture = `
+import json, sys
+from pathlib import Path
+from unittest.mock import patch
+sys.path.insert(0, "services/mt5-hfm-agent")
+import mt5_control as agent
+agent.HISTORY_CACHE_DIR = Path(sys.argv[1])
+stamp, close = map(int, sys.argv[2:])
+if close:
+    bar = dict(time=1700000000, open=10, high=12, low=9, close=close)
+    with patch.object(agent.time, "time_ns", return_value=stamp * 10**9):
+        agent._persist_history_bars("XAUUSD", "H1", [bar], source="ondemand_copyrates")
+print(json.dumps(agent.candles("XAUUSD", "H1", as_of_utc_sec=stamp)))
+`;
+    function read(stamp: number, close = 0) {
+      const raw = execFileSync("python3", ["-B", "-c", fixture, directory, String(stamp), String(close)], { encoding: "utf8" });
+      return JSON.parse(raw).candles;
+    }
+    try {
+      const first = read(T0 + 7200, 10);
+      const duplicate = read(T0 + 7500, 10);
+      const revised = read(T0 + 8000, 11);
+      expect(duplicate).toEqual(first);
+      expect(revised[0].materialRevisionId).not.toBe(first[0].materialRevisionId);
+      expect(read(T0 + 7199)).toEqual([]);
+      const historical = validateAndNormalizeBars(read(T0 + 7800)).bars;
+      const current = validateAndNormalizeBars(read(T0 + 8100)).bars;
+      expect(historical[0]).toMatchObject({ close: 10, materialRevisionAvailableAtUtcSec: T0 + 7200, materialRevisionSource: "SYSTEM_FIRST_SEEN" });
+      expect(current[0]).toMatchObject({ close: 11, materialRevisionAvailableAtUtcSec: T0 + 8000 });
+      expect(validateAndNormalizeBars([{ ...first[0], materialRevisionAvailableAtUtcSec: Infinity }]).bars[0].materialRevisionAvailableAtUtcSec).toBeUndefined();
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
 });
