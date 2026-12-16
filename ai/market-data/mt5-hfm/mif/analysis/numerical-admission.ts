@@ -104,6 +104,27 @@ export function timeframeStepSec(timeframe: string): number | null {
   return map[tf] ?? null;
 }
 
+/** Complete, dated broker schedule. Times use the broker candle-open domain. */
+export interface HfmDatedOpenSchedule {
+  providerId: "HFM_MT5";
+  providerSymbol: string;
+  timeframe: string;
+  sourceRecordId: string;
+  timeDomain: "BROKER_SERVER";
+  coverageStartSec: number;
+  coverageEndSec: number;
+  knownAtUtcSec: number;
+  expectedOpens: readonly number[];
+}
+
+interface ContinuityContext {
+  schedule?: HfmDatedOpenSchedule;
+  providerId?: string | null;
+  providerSymbol?: string | null;
+  timeDomain: "BROKER_SERVER" | "UTC";
+  asOfUtcSec: number | null;
+}
+
 /**
  * Exact open-time adjacency for a multi-candle pattern dependency window.
  * Each entry in `opensAscending` may be comparable UTC seconds (openTimeUtc) or
@@ -114,9 +135,32 @@ export function timeframeStepSec(timeframe: string): number | null {
 export function patternDependencyOpensContinuous(
   opensAscending: readonly number[],
   timeframe: string,
+  context?: ContinuityContext,
 ): { ok: boolean; reason: string | null } {
-  if (opensAscending.length <= 1) return { ok: true, reason: null };
   const tf = String(timeframe || "").trim().toUpperCase();
+  const schedule = context?.schedule;
+  if (schedule && context) {
+    const unknown = { ok: false, reason: "UNKNOWN_CONTINUITY" };
+    if (context.providerId !== "HFM_MT5" || schedule.providerId !== context.providerId ||
+        !context.providerSymbol || schedule.providerSymbol !== context.providerSymbol ||
+        schedule.timeframe !== tf || schedule.timeDomain !== context.timeDomain ||
+        !schedule.sourceRecordId?.trim() || !Number.isSafeInteger(schedule.knownAtUtcSec) ||
+        !Number.isFinite(context.asOfUtcSec) || context.asOfUtcSec == null ||
+        schedule.knownAtUtcSec > context.asOfUtcSec ||
+        !Number.isSafeInteger(schedule.coverageStartSec) || !Number.isSafeInteger(schedule.coverageEndSec) ||
+        schedule.coverageStartSec > schedule.coverageEndSec || !opensAscending.length) return unknown;
+    const first = opensAscending[0]!;
+    const last = opensAscending[opensAscending.length - 1]!;
+    if (first < schedule.coverageStartSec || last > schedule.coverageEndSec) return unknown;
+    const expected = schedule.expectedOpens;
+    if (!Array.isArray(expected) || expected.some((t, i) => !Number.isSafeInteger(t) ||
+        t < schedule.coverageStartSec || t > schedule.coverageEndSec || (i > 0 && t <= expected[i - 1]!))) return unknown;
+    const start = expected.indexOf(first);
+    if (start < 0 || !expected.includes(last)) return unknown;
+    const consecutive = opensAscending.every((t, i) => t === expected[start + i]);
+    return consecutive ? { ok: true, reason: null } : { ok: false, reason: "GAP_IN_PATTERN_DEPENDENCY_WINDOW" };
+  }
+  if (opensAscending.length <= 1) return { ok: true, reason: null };
   if (tf === "D1" || tf === "W1") {
     return { ok: false, reason: "UNKNOWN_CONTINUITY" };
   }
@@ -177,6 +221,7 @@ export function admitNumericalObservations(input: {
   enforceSeriesIntegrity?: boolean;
   /** When set, require contiguous open times by timeframe step inside the admitted CLOSED window. */
   requireContinuity?: boolean;
+  openSchedule?: HfmDatedOpenSchedule;
   /**
    * Trailing CLOSED bars that must be contiguous for the actual numerical dependencies
    * (ROC/RSI/ATR/minClosed). Defaults to 32; callers should pass the real dependency depth.
@@ -444,27 +489,18 @@ export function admitNumericalObservations(input: {
   // Earlier session gaps do not silently poison tip eligibility when the tip window is contiguous.
   // Do not invent D1/W1 broker-session calendars — withhold unknown continuity.
   if (requireContinuity) {
-    const closed = admitted.filter((c) => c.candleState === "CLOSED");
-    if (expectedTf === "D1" || expectedTf === "W1") {
-      reasons.push("UNKNOWN_CONTINUITY");
-    } else {
-      const step = timeframeStepSec(input.timeframe);
-      if (step == null) {
-        reasons.push("UNKNOWN_CONTINUITY");
-      } else if (closed.length >= 2) {
-        const window = Math.min(closed.length, Math.max(2, requiredClosedDepth));
-        const trailing = closed.slice(closed.length - window);
-        for (let i = 1; i < trailing.length; i++) {
-          const prev = trailing[i - 1]!;
-          const cur = trailing[i]!;
-          const delta = cur.openTimeSec - prev.openTimeSec;
-          if (delta !== step) {
-            reasons.push("GAP_IN_REQUIRED_WINDOW");
-            break;
-          }
-        }
-      }
-    }
+    const closed = admitted.filter(c => c.candleState === "CLOSED");
+    const trailing = closed.slice(-Math.max(2, requiredClosedDepth));
+    const result = patternDependencyOpensContinuous(trailing.map(c => c.openTimeSec), input.timeframe, {
+      schedule: input.openSchedule,
+      timeDomain: "BROKER_SERVER",
+      providerId: input.providerId,
+      providerSymbol: expectedSymbol,
+      asOfUtcSec: consumerAsOfSec,
+    });
+    if (!result.ok) reasons.push(result.reason === "UNKNOWN_CONTINUITY" ? "UNKNOWN_CONTINUITY" : "GAP_IN_REQUIRED_WINDOW");
+    else if (!input.openSchedule && trailing.length <= 1 &&
+      (expectedTf === "D1" || expectedTf === "W1" || timeframeStepSec(input.timeframe) == null)) reasons.push("UNKNOWN_CONTINUITY");
   }
 
   // Current-observation applicability: a withheld latest required CLOSED tip must not

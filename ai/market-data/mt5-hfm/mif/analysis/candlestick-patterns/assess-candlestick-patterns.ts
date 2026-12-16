@@ -170,6 +170,7 @@ export interface AssessMifCandlestickPatternsInput {
   assessmentTimestamp?: string;
   assessmentId?: string;
   requireAsOfApplicability?: boolean;
+  openSchedule?: import('../numerical-admission.js').HfmDatedOpenSchedule;
   admissionMode?: NumericalAdmissionMode;
   /** Reuse Phase 7 pressure freshness authority (feed/session/series). */
   currentContext?: PressureCurrentContext;
@@ -421,6 +422,7 @@ export function assessMifCandlestickPatterns(
 
   const requiredClosedDepth = 3;
   const admission = admitNumericalObservations({
+    openSchedule: input.openSchedule,
     candles: input.candles ?? [],
     timeframe,
     consumerAsOfSec,
@@ -564,7 +566,12 @@ export function assessMifCandlestickPatterns(
           ? null
           : deps.map((c) => c.openTimeSec);
       if (opensForContinuity == null) continue;
-      const cont = patternDependencyOpensContinuous(opensForContinuity, timeframe);
+      const cont = input.openSchedule
+        ? patternDependencyOpensContinuous(deps.map(c => c.openTimeSec), timeframe, {
+            schedule: input.openSchedule, providerId: MIF_PROVIDER_ID, providerSymbol,
+            timeDomain: "BROKER_SERVER", asOfUtcSec: consumerAsOfSec,
+          })
+        : patternDependencyOpensContinuous(opensForContinuity, timeframe);
       if (!cont.ok) continue;
     }
 

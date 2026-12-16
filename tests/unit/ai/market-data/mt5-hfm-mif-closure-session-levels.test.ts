@@ -1,3 +1,4 @@
+import { patternDependencyOpensContinuous } from "../../../../ai/market-data/mt5-hfm/mif/analysis/numerical-admission.js";
 /**
  * Closure remediation: HFM catalog session authority + source-backed entry/target.
  */
@@ -350,4 +351,25 @@ describe("partial session calendars", () => {
     expect(authority.listExpectedOpensBetween!("XAUUSD", "H1", monday, monday + 7200)).toEqual([monday + 3600]);
     expect(authority.listExpectedOpensBetween!("XAUUSD", "H1", monday, monday + 25 * 3600)).toBe("unsupported");
   });
+});
+
+describe("dated HFM session evidence in pattern dependencies", () => {
+  const friday = Date.UTC(2026, 11, 11) / 1000;
+  const day = 86400;
+  for (const [tf, delta] of [["D1", 3 * day], ["W1", 7 * day], ["H4", 2 * day + 14400]] as const) {
+    it(`accepts the enumerated ${tf} dependency and rejects missing or inapplicable proof`, () => {
+      const opens = [friday, friday + delta];
+      const schedule = { providerId: "HFM_MT5", providerSymbol: "XAUUSD", timeframe: tf,
+        sourceRecordId: "controlled-dated-session-record", timeDomain: "BROKER_SERVER",
+        coverageStartSec: friday, coverageEndSec: friday + delta, knownAtUtcSec: friday - day, expectedOpens: opens } as const;
+      const ctx = { schedule, providerId: "HFM_MT5", providerSymbol: "XAUUSD", asOfUtcSec: friday + delta, timeDomain: "BROKER_SERVER" } as const;
+      expect(patternDependencyOpensContinuous(opens, tf, ctx).ok).toBe(true);
+      expect(patternDependencyOpensContinuous(opens, tf, {...ctx, schedule: {...schedule, expectedOpens: [friday, friday + 3600, friday + delta]}}).reason).toBe("GAP_IN_PATTERN_DEPENDENCY_WINDOW");
+      for (const invalid of [{...ctx, providerSymbol: "EURUSD"}, {...ctx, timeDomain: "UTC" as const},
+        {...ctx, asOfUtcSec: friday - 2 * day}, {...ctx, schedule: {...schedule, coverageEndSec: friday}},
+        {...ctx, schedule: {...schedule, expectedOpens: []}}]) {
+        expect(patternDependencyOpensContinuous(opens, tf, invalid).reason).toBe("UNKNOWN_CONTINUITY");
+      }
+    });
+  }
 });
