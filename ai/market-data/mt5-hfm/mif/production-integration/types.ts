@@ -61,6 +61,7 @@ export type MifProductionFailureCode =
   | "UNKNOWN";
 
 export interface MifProductionTfSeriesInput {
+  openSchedule?: import("../analysis/numerical-admission.js").HfmDatedOpenSchedule;
   pressureCurrentContext?: import("../analysis/buyer-seller-pressure/current-authority.js").PressureCurrentContext;
   timeframe: string;
   bars: readonly HfmHistoricalBar[];
@@ -95,6 +96,10 @@ export interface MifProductionPipelineFromSeriesInput {
 }
 
 export interface MifProductionLiveFetchInput {
+  /** Explicit point-in-time replay only. Live assessment timestamps are not replay requests. */
+  revisionCutoffUtcSec?: number;
+  /** Internal dated evidence supplied by the broker calendar reader, never a weekly template. */
+  datedSchedules?: ReadonlyMap<string, import("../analysis/numerical-admission.js").HfmDatedOpenSchedule>;
   requestId?: string | null;
   providerId?: string;
   providerSymbol: string;

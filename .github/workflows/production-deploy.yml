@@ -175,6 +175,7 @@ jobs:
           python3 -m py_compile services/mt5-hfm-agent/mt5_control.py
           python3 services/mt5-hfm-agent/tests/test_phase1_raw_integrity.py
           python3 services/mt5-hfm-agent/tests/test_revision_order.py
+          python3 services/mt5-hfm-agent/tests/test_release_identity.py
 
       - name: Test release manifest and attempt records
         run: node --test tests/deploy/immutable-release.test.mjs tests/deploy/ci-release-authorization.test.mjs tests/deploy/release-smoke-safety.test.mjs tests/deploy/release-transaction-fault.test.mjs

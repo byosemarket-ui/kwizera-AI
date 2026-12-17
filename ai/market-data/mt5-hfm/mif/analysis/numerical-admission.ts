@@ -143,7 +143,9 @@ export function patternDependencyOpensContinuous(
     const unknown = { ok: false, reason: "UNKNOWN_CONTINUITY" };
     if (context.providerId !== "HFM_MT5" || schedule.providerId !== context.providerId ||
         !context.providerSymbol || schedule.providerSymbol !== context.providerSymbol ||
-        schedule.timeframe !== tf || schedule.timeDomain !== context.timeDomain ||
+        schedule.timeframe !== tf || schedule.timeDomain !== "BROKER_SERVER" ||
+        schedule.timeDomain !== context.timeDomain || typeof schedule.sourceRecordId !== "string" ||
+        schedule.knownAtUtcSec <= 0 || schedule.coverageStartSec <= 0 ||
         !schedule.sourceRecordId?.trim() || !Number.isSafeInteger(schedule.knownAtUtcSec) ||
         !Number.isFinite(context.asOfUtcSec) || context.asOfUtcSec == null ||
         schedule.knownAtUtcSec > context.asOfUtcSec ||
