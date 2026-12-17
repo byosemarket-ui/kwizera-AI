@@ -1,5 +1,5 @@
 import { Readable } from "node:stream";
-import { expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { handleMt5HfmMifApi } from "../../../../dev/server/mt5-hfm-mif-api.js";
 
 const live = vi.hoisted(() => vi.fn());
@@ -8,17 +8,25 @@ vi.mock("../../../../ai/market-data/mt5-hfm/mif/index.js", async (original) => (
   runMifHfmOpportunityPipelineLive: live,
 }));
 
-async function post(options: object) {
+const token = "od-route-test-only";
+afterEach(() => { vi.unstubAllEnvs(); });
+
+async function post(options: object, authenticated = true) {
   const url = new URL("http://localhost/api/forex/providers/mt5-hfm/mif/opportunity-detection");
   const req = Object.assign(Readable.from([Buffer.from(JSON.stringify({
     symbol: "EURUSD", requestId: "client-1", timeframes: ["H1"], ...options,
-  }))]), { method: "POST", headers: {}, url: url.pathname });
+  }))]), { method: "POST", headers: authenticated ? { "x-kwizera-admin-token": token } : {},
+    socket: { remoteAddress: "127.0.0.1" }, url: url.pathname });
   const send = vi.fn();
   await handleMt5HfmMifApi(req as never, {} as never, url, send);
   return send.mock.calls[0]!;
 }
 
 it("routes OD verification without persistence and retains the actual gate and trace", async () => {
+  vi.stubEnv("KWIZERA_ADMIN_AUTH_MODE", "require-admin-token");
+  vi.stubEnv("KWIZERA_ADMIN_API_TOKEN", token);
+  expect((await post({ persist: false }, false))[1]).toBe(403);
+  expect(live).not.toHaveBeenCalled();
   const wire = { decision: "ALLOW", enforcementActive: true };
   live.mockResolvedValue({
     requestId: "client-1", providerSymbol: "EURUSD", primaryTimeframe: "H1",

@@ -10,7 +10,7 @@ test("historical-only startup retries missing, unreadable and malformed offset a
   t.after(() => rmSync(root, { recursive: true, force: true }));
   process.env.KWIZERA_STORAGE_ROOT = root;
   const archive = await import("../../dist/ai/market-data/mt5-hfm/offset-archive.js");
-  const { selectOffsetForBrokerCandle } = await import("../../dist/ai/market-data/mt5-hfm/candle-timestamp.js");
+  const { selectOffsetForBrokerCandle, normalizeHfmCandleOpenTime } = await import("../../dist/ai/market-data/mt5-hfm/candle-timestamp.js");
   const file = archive.resolveHfmOffsetArchivePath();
   const broker = 1800007200;
   const row = { offsetSec: 7200, observedAtBrokerSec: broker, observedAtGmtSec: broker - 7200, status: "NORMALIZED" };
@@ -30,6 +30,7 @@ test("historical-only startup retries missing, unreadable and malformed offset a
     chmodSync(file, 0o600);
     assert.equal(readFileSync(file, "utf8"), valid);
   }
+  assert.equal(normalizeHfmCandleOpenTime({ brokerOpenTime: broker }).openTimeUtc, broker - 7200);
   assert.equal(lookup(), 7200);
   const loads = await Promise.all([archive.loadHfmOffsetArchive(), archive.loadHfmOffsetArchive()]);
   assert.deepEqual(loads.map(x => x.loaded), [1, 1]);
