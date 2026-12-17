@@ -249,9 +249,7 @@ def serve(sock_path: str, token: str, allow: set[int]) -> None:
     os.chmod(sock_path, 0o660)
     server.listen(5)
     if os.environ.get("KWIZERA_HFM_REVISION_DIR"):
-        import hashlib
         import json
-        import marshal
         import tempfile
 
         root = Path(__file__).resolve().parents[2]
@@ -261,7 +259,7 @@ def serve(sock_path: str, token: str, allow: set[int]) -> None:
         writer("HFM_MT5", "H1", [], "startup")
         state = mt5_control._revision_path().parent.resolve()
         identity = dict(pid=os.getpid(), filename=writer.__code__.co_filename, release=root.name, contract="hfm-observed-v1",
-                        writer=hashlib.sha256(marshal.dumps(writer.__code__, 2)).hexdigest(),
+                        writer=mt5_control.writer_digest(writer.__code__),
                         database=str(mt5_control._revision_path().resolve()))
         with tempfile.NamedTemporaryFile(mode="w", dir=state, delete=False) as out:
             json.dump(identity, out)

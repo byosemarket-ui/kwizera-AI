@@ -1,6 +1,4 @@
-import hashlib
 import importlib.util
-import marshal
 from pathlib import Path
 import sys
 import unittest
@@ -21,7 +19,7 @@ class ReleaseIdentity(unittest.TestCase):
         record = dict(contract="hfm-observed-v1", release=ROOT.name, pid=101,
                       database=str(state / "observed-revisions.sqlite3"),
                       filename=code.co_filename,
-                      writer=hashlib.sha256(marshal.dumps(code, 2)).hexdigest())
+                      writer=mt5_control.writer_digest(code))
         verifier.verify(ROOT, state, 101, record)
         for field, bad in (("contract", "v0"), ("release", "old"), ("pid", 102),
                            ("database", "/run/cache"), ("writer", "0" * 64)):

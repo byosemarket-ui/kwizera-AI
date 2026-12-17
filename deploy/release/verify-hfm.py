@@ -1,13 +1,32 @@
 """Trusted verifier. Never import Python from the release as root."""
-import hashlib
 import json
-import marshal
 import os
 from pathlib import Path
 import stat
 import subprocess
 import sys
 import types
+
+
+def writer_digest(code):
+    """Stable across compiler object sharing and interpreter specialization."""
+    import hashlib
+    import types
+
+    def encode(value):
+        if isinstance(value, types.CodeType):
+            return (value.co_code.hex(), value.co_names, value.co_varnames,
+                    value.co_freevars, value.co_cellvars, value.co_flags,
+                    value.co_argcount, value.co_kwonlyargcount, value.co_posonlyargcount,
+                    getattr(value, "co_exceptiontable", b"").hex(),
+                    tuple(map(encode, value.co_consts)))
+        if isinstance(value, frozenset):
+            return ("frozenset", sorted(repr(encode(v)) for v in value))
+        if isinstance(value, tuple):
+            return tuple(map(encode, value))
+        return repr(value)
+
+    return hashlib.sha256(repr(encode(code)).encode()).hexdigest()
 
 
 def require(ok, reason):
@@ -24,7 +43,7 @@ def verify(root, state, pid, record):
     module = compile(writer.read_bytes(), record["filename"], "exec", dont_inherit=True)
     code, = [c for c in module.co_consts if isinstance(c, types.CodeType)
              and c.co_name == "_record_observed_revisions"]
-    require(record["writer"] == hashlib.sha256(marshal.dumps(code, 2)).hexdigest(), "wrong loaded HFM writer")
+    require(record["writer"] == writer_digest(code), "wrong loaded HFM writer")
 
 
 def main():

@@ -1626,6 +1626,27 @@ def _history_cache_key(symbol: str, timeframe: str) -> str:
     return f"{symbol.upper()}__{timeframe.upper()}"
 
 
+def writer_digest(code):
+    """Stable across compiler object sharing and interpreter specialization."""
+    import hashlib
+    import types
+
+    def encode(value):
+        if isinstance(value, types.CodeType):
+            return (value.co_code.hex(), value.co_names, value.co_varnames,
+                    value.co_freevars, value.co_cellvars, value.co_flags,
+                    value.co_argcount, value.co_kwonlyargcount, value.co_posonlyargcount,
+                    getattr(value, "co_exceptiontable", b"").hex(),
+                    tuple(map(encode, value.co_consts)))
+        if isinstance(value, frozenset):
+            return ("frozenset", sorted(repr(encode(v)) for v in value))
+        if isinstance(value, tuple):
+            return tuple(map(encode, value))
+        return repr(value)
+
+    return hashlib.sha256(repr(encode(code)).encode()).hexdigest()
+
+
 def _revision_path():
     # Tests and standalone readers may supply an isolated cache root.
     return Path(os.environ.get("KWIZERA_HFM_REVISION_DIR", HISTORY_CACHE_DIR)) / "observed-revisions.sqlite3"
