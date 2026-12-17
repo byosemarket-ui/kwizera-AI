@@ -4,7 +4,11 @@
  */
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import * as numerical from "../../../../ai/market-data/mt5-hfm/mif/analysis/numerical-admission.js";
+import * as a7 from "../../../../ai/market-data/mt5-hfm/mif/analysis/buyer-seller-pressure/assess-buyer-seller-pressure.js";
+import * as a8 from "../../../../ai/market-data/mt5-hfm/mif/analysis/candlestick-patterns/assess-candlestick-patterns.js";
+import * as a9 from "../../../../ai/market-data/mt5-hfm/mif/analysis/patterns/detect-chart-patterns.js";
 import {
   DEFAULT_PATTERN_PARAMS,
   RULE_VERSION,
@@ -403,6 +407,42 @@ describe("Phase 8 Step 8.2 — candlestick patterns A8", () => {
     expect(built.typedCandlestickPatterns).toBeTruthy();
     expect(built.typedCandlestickPatterns?.producerContractVersion).toBe("1.2.2");
     expect(built.typedCandlestickPatterns?.ruleVersion).toBe(RULE_VERSION);
+  });
+
+  it("carries dated H4 authority into all three production assessments", () => {
+    const bars = barsForTf("H4", 80);
+    const opens = bars.map(b => b.time);
+    const schedule = {
+      providerId: "HFM_MT5", providerSymbol: "XAUUSD", timeframe: "H4",
+      sourceRecordId: "controlled-HFM-dated-record", timeDomain: "BROKER_SERVER",
+      coverageStartSec: opens[0]!, coverageEndSec: opens[79]!,
+      knownAtUtcSec: opens[0]! - 1, expectedOpens: opens,
+    } as const;
+    const pressure = vi.spyOn(a7, "assessMifBuyerSellerPressure");
+    const patterns = vi.spyOn(a8, "assessMifCandlestickPatterns");
+    const geometry = vi.spyOn(a9, "assessMifChartPatterns");
+    const admission = vi.spyOn(numerical, "admitNumericalObservations");
+    try {
+      runMifHfmOpportunityPipelineFromSeries({
+        providerSymbol: "XAUUSD", timeframes: ["H4", "H1", "M15"],
+        assessmentTimestamp: new Date((opens[79]! + 14401) * 1000).toISOString(),
+        series: ["H4", "H1", "M15"].map(timeframe => ({
+          timeframe, bars: timeframe === "H4" ? bars : barsForTf(timeframe, 80),
+          openSchedule: timeframe === "H4" ? schedule : undefined,
+          freshness: "LIVE", source: "HFM_MT5", newestTimestampSec: opens[79]!,
+        })),
+      });
+      for (const spy of [pressure, patterns, geometry]) {
+        expect(spy.mock.calls.some(([input]) => input.openSchedule === schedule)).toBe(true);
+        expect(spy.mock.calls.some(([input]) => input.timeframe !== "H4" && input.openSchedule)).toBe(false);
+      }
+      expect(admission.mock.calls.filter(([input]) => input.openSchedule === schedule).length).toBeGreaterThanOrEqual(3);
+    } finally {
+      pressure.mockRestore();
+      patterns.mockRestore();
+      geometry.mockRestore();
+      admission.mockRestore();
+    }
   });
 
   it("production pipeline invokes UMEP candlestick adapter on primary TF", () => {

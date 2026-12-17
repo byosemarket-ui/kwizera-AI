@@ -48,6 +48,64 @@ record() {
   }
 }
 stage=requested
+hfm_unit=kwizera-mt5-hfm-agent.service
+hfm_dropin=/etc/systemd/system/kwizera-mt5-hfm-agent.service.d/70-hfm-release.conf
+hfm_first=0
+hfm_enabled=1
+if [[ $fixture == 1 ]]; then
+  hfm_unit=kwizera-fixture-hfm.service
+  hfm_enabled=0
+  [[ -f $state/.fixture-producer ]] && hfm_enabled=1
+fi
+verify_hfm() {
+  if [[ $fixture == 1 ]]; then
+    "$trusted/fixture-producer" verify "$1"
+    return $?
+  fi
+  local pid uid store=/var/lib/kwizera-hfm-history
+  # Used for startup, recovery and read-only retries. Callers may suppress
+  # errexit in a conditional, so fail each identity check explicitly.
+  test ! -L "$hfm_dropin" && cmp -s "$trusted/70-hfm-release.conf" "$hfm_dropin" || return 1
+  test "$(systemctl show "$hfm_unit" -p User --value)" = mt5 || return 1
+  uid=$(id -u mt5) || return 1
+  [[ $uid =~ ^[1-9][0-9]*$ ]] || return 1
+  test "$(stat -c '%u:%a' "$store")" = "$uid:700" || return 1
+  test -f "$store/observed-revisions.sqlite3" && test ! -L "$store/observed-revisions.sqlite3" || return 1
+  test "$(stat -c %u "$store/observed-revisions.sqlite3")" = "$uid" || return 1
+  grep -Fq 'hfm-observed-v1' "$1/dist/ai/market-data/mt5-hfm/historical-engine.js" || return 1
+  pid=$(systemctl show "$hfm_unit" -p MainPID --value) || return 1
+  [[ $pid =~ ^[1-9][0-9]*$ ]] || return 1
+  test "$(awk '/^Uid:/ {print $3}' "/proc/$pid/status")" = "$uid" || return 1
+  systemctl is-active --quiet "$hfm_unit" &&
+    /usr/bin/python3 -I "$trusted/verify-hfm.py" "$1" "$pid" &&
+    test "$pid" = "$(systemctl show "$hfm_unit" -p MainPID --value)"
+}
+start_hfm() {
+  local attempt
+  if [[ $fixture == 1 ]]; then
+    "$trusted/fixture-producer" start "$1" && verify_hfm "$1"
+    return $?
+  fi
+  systemctl restart "$hfm_unit" || return 1
+  for attempt in {1..15}; do
+    if verify_hfm "$1"; then return 0; fi
+    sleep 1
+  done
+  return 1
+}
+recover_hfm() {
+  if (( ! hfm_enabled )); then return 0; fi
+  if (( hfm_first )); then
+    if [[ -e $hfm_dropin ]]; then
+      cmp -s "$trusted/70-hfm-release.conf" "$hfm_dropin" && unlink "$hfm_dropin" || return 1
+    fi
+    systemctl daemon-reload && systemctl restart "$hfm_unit" &&
+      systemctl is-active --quiet "$hfm_unit" &&
+      test "$(readlink -f "/proc/$(systemctl show "$hfm_unit" -p MainPID --value)/cwd")" = "$legacy/services/mt5-hfm-agent"
+  else
+    start_hfm "$predecessor"
+  fi
+}
 switched=0
 predecessor=
 baseline=
@@ -96,6 +154,7 @@ on_failure() {
     record ROLLING_BACK "$stage"
     if [[ -n $predecessor && $predecessor != "$candidate" ]] &&
         select_release "$predecessor" &&
+        recover_hfm &&
         systemctl restart "$service"; then
       local recovery_rc=1
       if [[ $predecessor == "$legacy" ]]; then
@@ -179,6 +238,10 @@ if [[ $tip != "$sha" ]]; then
   exit 75
 fi
 if [[ $predecessor == "$candidate" ]]; then
+  if (( hfm_enabled )); then
+    stage=hfm-no-op-verification
+    verify_hfm "$candidate" || exit 1
+  fi
   record NO_OP_VERIFIED "$stage" "$sha" "$previous_digest"
   exit 0
 fi
@@ -250,8 +313,33 @@ if [[ ! -f $dropin_dir/60-release.conf ]]; then
   install -m 0644 "$trusted/60-release.conf" "$dropin_dir/60-release.conf"
   systemctl daemon-reload
 fi
+if [[ $fixture != 1 ]]; then
+  stage=hfm-preflight
+  test -f "$trusted/verify-hfm.py"
+  test -f "$trusted/70-hfm-release.conf"
+  test "$(systemctl show "$hfm_unit" -p User --value)" = mt5
+  systemctl is-active --quiet "$hfm_unit"
+  test ! -L "$hfm_dropin"
+  if [[ -f $hfm_dropin ]]; then
+    cmp "$trusted/70-hfm-release.conf" "$hfm_dropin"
+    verify_hfm "$predecessor"
+  else
+    test "$(systemctl show "$hfm_unit" -p WorkingDirectory --value)" = "$legacy/services/mt5-hfm-agent"
+    test ! -e /run/kwizera/mt5-hfm/history-cache/observed-revisions.sqlite3
+    hfm_first=1
+  fi
+  grep -Fq 'hfm-observed-v1' "$candidate/dist/ai/market-data/mt5-hfm/historical-engine.js"
+fi
 select_release "$candidate"
 switched=1
+if (( hfm_enabled )); then
+  stage=hfm-activation
+  if (( hfm_first )); then
+    install -D -m 0644 "$trusted/70-hfm-release.conf" "$hfm_dropin"
+    systemctl daemon-reload
+  fi
+  start_hfm "$candidate"
+fi
 systemctl restart "$service"
 stage=readiness
 await_health "$sha" "$digest" verify "$baseline"
@@ -264,6 +352,7 @@ test "$(node -pe 'JSON.parse(process.argv[1]).gatewayPid' "$result")" = "$pid"
 test "$(systemctl show "$service" -p MainPID --value)" = "$pid"
 test "$(systemctl show "$service" -p NRestarts --value)" = "$restart_count"
 test "$(services)" = "$baseline_services"
+if (( hfm_enabled )); then verify_hfm "$candidate"; fi
 # If recording fails, preserve the independently verified healthy process.
 switched=0
 stage=certification

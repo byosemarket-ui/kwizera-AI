@@ -212,6 +212,7 @@ function qualityGate(input: {
 }
 
 function assessOneTf(input: {
+  openSchedule?: MifProductionTfSeriesInput["openSchedule"];
   pressureCurrentContext?: MifProductionTfSeriesInput["pressureCurrentContext"];
   symbol: string;
   timeframe: string;
@@ -290,6 +291,7 @@ function assessOneTf(input: {
     admissionMode: "strict",
   });
   const buyerSellerPressure = assessMifBuyerSellerPressure({
+    openSchedule: input.openSchedule,
     currentContext: input.pressureCurrentContext,
     candles: [...input.candles],
     providerSymbol: input.symbol,
@@ -300,6 +302,7 @@ function assessOneTf(input: {
     admissionMode: "strict",
   });
   const candlestickPatterns = assessMifCandlestickPatterns({
+    openSchedule: input.openSchedule,
     candles: [...input.candles],
     providerSymbol: input.symbol,
     timeframe: input.timeframe,
@@ -328,6 +331,7 @@ function assessOneTf(input: {
     assessmentTimestamp: input.assessmentTimestamp,
   });
   const chartPatterns = assessMifChartPatterns({
+    openSchedule: input.openSchedule,
     candles: [...input.candles],
     providerSymbol: input.symbol,
     timeframe: input.timeframe,
@@ -394,7 +398,7 @@ function adaptSeries(
       errors: [...new Set(mismatches), ...(series.errors ?? [])],
     };
   }
-  const adapted = adaptHfmHistoricalBars([...series.bars], { symbol, timeframe: tf });
+  const adapted = adaptHfmHistoricalBars([...series.bars], { symbol, timeframe: tf, nowUtcSec: series.revisionCutoffUtcSec });
   const errors = [...(series.errors ?? [])];
   for (const f of adapted.failures) {
     errors.push(`${f.code}:${f.message}`);
@@ -760,6 +764,7 @@ export function runMifHfmOpportunityPipelineFromSeries(
         symbol,
         timeframe: tf,
         candles: adapted.candles,
+        openSchedule: series.openSchedule,
         pressureCurrentContext: series.pressureCurrentContext,
         assessmentTimestamp,
         expectedIntervalAuthority: sessionAuthority,
@@ -926,6 +931,7 @@ export function runMifHfmOpportunityPipelineFromSeries(
         symbol,
         timeframe: fallbackTf,
         candles: adapted.candles,
+        openSchedule: series.openSchedule,
         pressureCurrentContext: series.pressureCurrentContext,
         assessmentTimestamp,
         expectedIntervalAuthority: sessionAuthority,
@@ -1603,7 +1609,8 @@ export async function runMifHfmOpportunityPipelineLive(
         timeframe: tf,
         limit,
         // Live OD defaults to on-demand refresh; callers may set refresh:false explicitly.
-        refresh: input.refresh !== false,
+        asOfUtcSec: input.revisionCutoffUtcSec,
+        refresh: input.revisionCutoffUtcSec == null && input.refresh !== false,
       });
       if (hist.provider !== MIF_PROVIDER_ID) {
         failureCodes.push("WRONG_PROVIDER");
@@ -1624,7 +1631,9 @@ export async function runMifHfmOpportunityPipelineLive(
       series.push({
         timeframe: hist.timeframe || tf,
         bars: hist.bars as HfmHistoricalBar[],
-        pressureCurrentContext: pressureCurrentContext(adaptHfmHistoricalBars(hist.bars, { symbol, timeframe: tf }).candles, hist.freshness, getHfmQuoteService().getQuote(symbol)?.status ?? null),
+        openSchedule: input.datedSchedules?.get(tf),
+        revisionCutoffUtcSec: input.revisionCutoffUtcSec,
+        pressureCurrentContext: input.revisionCutoffUtcSec != null ? undefined : pressureCurrentContext(adaptHfmHistoricalBars(hist.bars, { symbol, timeframe: tf }).candles, hist.freshness, getHfmQuoteService().getQuote(symbol)?.status ?? null),
         freshness: hist.freshness,
         source: hist.source,
         newestTimestampSec: hist.newestTimestamp,
@@ -1651,7 +1660,8 @@ export async function runMifHfmOpportunityPipelineLive(
       bars: historicalBarsAsEvidence(s.bars),
       freshness: s.freshness,
     })),
-    evidenceKind: "live",
+    evidenceKind: input.revisionCutoffUtcSec == null ? "live" : "historical",
+    nowMs: input.revisionCutoffUtcSec == null ? undefined : input.revisionCutoffUtcSec * 1000,
     capability: "mif_normal",
   });
   if (!policyGate.outcome.allowed) {
@@ -1705,7 +1715,7 @@ export async function runMifHfmOpportunityPipelineLive(
   let sessionAuthority: MifExpectedIntervalAuthority | null = null;
   try {
     const { getHfmCatalogService } = await import("../../catalog-service.js");
-    const cat = await getHfmCatalogService().getSymbol(symbol);
+    const cat = input.revisionCutoffUtcSec == null ? await getHfmCatalogService().getSymbol(symbol) : null;
     if (cat?.sessions) {
       sessionAuthority = createHfmCatalogSessionAuthority({
         providerSymbol: symbol,
@@ -1719,7 +1729,9 @@ export async function runMifHfmOpportunityPipelineLive(
 
   // P09-F025: live default cutoff is post-fetch (not request-start), unless caller
   // supplied an explicit historical assessmentTimestamp.
-  const assessmentTimestamp = input.assessmentTimestamp ?? new Date().toISOString();
+  const assessmentTimestamp = input.revisionCutoffUtcSec != null
+    ? new Date(input.revisionCutoffUtcSec * 1000).toISOString()
+    : input.assessmentTimestamp ?? new Date().toISOString();
   let result = await runMifHfmOpportunityPipelineFromSeriesPersisted(
     {
       requestId,
@@ -1732,7 +1744,7 @@ export async function runMifHfmOpportunityPipelineLive(
       maxCandleAgeSec: input.maxCandleAgeSec,
       expectedIntervalAuthority: sessionAuthority,
     },
-    { persist: input.persist !== false },
+    { persist: input.revisionCutoffUtcSec == null && input.persist !== false },
   );
 
   if (fetchErrors.length && result.analysisStatus.startsWith("FAILED") === false

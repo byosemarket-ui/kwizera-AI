@@ -95,6 +95,7 @@ export interface AssessMifChartPatternsInput {
   structureParams?: Partial<StructureRuleParams>;
   assessmentTimestamp?: string;
   assessmentId?: string;
+  openSchedule?: import('../numerical-admission.js').HfmDatedOpenSchedule;
   admissionMode?: NumericalAdmissionMode;
   requireAsOfApplicability?: boolean;
   currentContext?: { currentFresh?: boolean | null } | null;
@@ -576,6 +577,7 @@ export function assessMifChartPatterns(input: AssessMifChartPatternsInput): MifC
   }
 
   const admission = admitNumericalObservations({
+    openSchedule: input.openSchedule,
     candles,
     timeframe,
     consumerAsOfSec,

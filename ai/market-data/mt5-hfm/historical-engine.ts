@@ -21,6 +21,10 @@ export interface HfmHistoricalBar extends HfmCandleTimeProvenance {
   high: number;
   low: number;
   close: number;
+  materialRevisionAvailableAtUtcSec?: number;
+  materialRevisionSource?: "SYSTEM_FIRST_SEEN";
+  materialRevisionId?: number;
+  availableAtUtcSec?: number;
   tickVolume: number | null;
   realVolume: number | null;
   spread: number | null;
@@ -176,6 +180,10 @@ export function validateAndNormalizeBars(
     high: number;
     low: number;
     close: number;
+    materialRevisionAvailableAtUtcSec?: number;
+    materialRevisionSource?: "SYSTEM_FIRST_SEEN";
+    materialRevisionId?: number;
+    availableAtUtcSec?: number;
     tickVolume: number | null;
     realVolume: number | null;
     spread: number | null;
@@ -230,6 +238,17 @@ export function validateAndNormalizeBars(
       high,
       low,
       close,
+      ...(r.materialRevisionSource === "SYSTEM_FIRST_SEEN" &&
+        typeof r.materialRevisionAvailableAtUtcSec === "number" &&
+        Number.isSafeInteger(r.materialRevisionAvailableAtUtcSec) &&
+        r.materialRevisionAvailableAtUtcSec > 0
+        ? {
+            ...(typeof r.materialRevisionId === "number" && Number.isSafeInteger(r.materialRevisionId) && r.materialRevisionId > 0 ? { materialRevisionId: r.materialRevisionId } : {}),
+            materialRevisionSource: "SYSTEM_FIRST_SEEN" as const,
+            availableAtUtcSec: r.materialRevisionAvailableAtUtcSec,
+            materialRevisionAvailableAtUtcSec: r.materialRevisionAvailableAtUtcSec,
+          }
+        : {}),
       tickVolume,
       realVolume,
       spread,
@@ -299,13 +318,16 @@ export async function fetchHfmHistoricalCandles(opts: {
   limit?: number;
   startPos?: number;
   refresh?: boolean;
+  asOfUtcSec?: number;
 }): Promise<HfmHistoricalResult> {
   ensureHfmOffsetArchiveLoadedSync();
   const symbol = String(opts.symbol || "").trim().toUpperCase();
   const timeframe = String(opts.timeframe || "").trim();
   const limit = Math.min(300, Math.max(1, Number(opts.limit ?? 100) || 100));
   const startPos = Math.min(50000, Math.max(0, Number(opts.startPos ?? 0) || 0));
-  const key = cacheKey(symbol, timeframe, startPos, limit);
+  const cutoff = opts.asOfUtcSec;
+  if (cutoff != null && (!Number.isSafeInteger(cutoff) || cutoff <= 0 || cutoff > 9223372036)) throw new RangeError("Invalid revision cutoff");
+  const key = cacheKey(symbol, timeframe, startPos, limit) + (cutoff == null ? "" : "|asof=" + cutoff);
   if (!opts.refresh) {
     const hit = memCache.get(key);
     if (hit && Date.now() - hit.at < MEM_CACHE_TTL_MS) {
@@ -318,10 +340,21 @@ export async function fetchHfmHistoricalCandles(opts: {
     timeframe,
     limit,
     startPos,
+    ...(cutoff == null ? {} : { asOfUtcSec: cutoff }),
     forceOndemand: Boolean(opts.refresh || startPos > 0),
   });
   const result = (agentRes.result ?? {}) as Record<string, unknown>;
-  const rawBars = Array.isArray(result.candles) ? result.candles : [];
+  const applicable = cutoff == null || (
+    result.asOfUtcSec === cutoff && result.source === "system_observed_history" &&
+    result.contract === "hfm-observed-v1" && result.provider === "HFM_MT5" &&
+    result.symbol === symbol && result.timeframe === timeframe &&
+    Array.isArray(result.candles) && result.candles.every((row) =>
+      row?.materialRevisionSource === "SYSTEM_FIRST_SEEN" &&
+      Number.isSafeInteger(row.materialRevisionId) && row.materialRevisionId > 0 &&
+      Number.isSafeInteger(row.materialRevisionAvailableAtUtcSec) &&
+      row.materialRevisionAvailableAtUtcSec > 0 && row.materialRevisionAvailableAtUtcSec <= cutoff)
+  );
+  const rawBars = applicable && Array.isArray(result.candles) ? result.candles : [];
   const brokerTime = asFiniteSec(result.brokerTime);
   const gmtTime = asFiniteSec(result.gmtTime);
   const ageSec =

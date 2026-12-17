@@ -85,6 +85,7 @@ export interface AssessMifBuyerSellerPressureInput {
   recentPriceChangeProvenance?: AssessMifBuyerSellerPressureRecentPriceChange | null;
   currentContext?: PressureCurrentContext;
   requireAsOfApplicability?: boolean;
+  openSchedule?: import('../numerical-admission.js').HfmDatedOpenSchedule;
   admissionMode?: NumericalAdmissionMode;
 }
 
@@ -342,6 +343,7 @@ export function assessMifBuyerSellerPressure(
     policy.atrPeriod + 1,
   );
   const admission = admitNumericalObservations({
+    openSchedule: input.openSchedule,
     candles: input.candles ?? [],
     timeframe,
     consumerAsOfSec,

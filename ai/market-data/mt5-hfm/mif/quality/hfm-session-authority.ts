@@ -197,14 +197,16 @@ export function createHfmCatalogSessionAuthority(input: {
                       ? 300
                       : null;
       if (step == null) return "unsupported";
+      if (!Number.isSafeInteger(fromOpenExclusive) || !Number.isSafeInteger(toOpenExclusive)) return "unsupported";
       if (!(toOpenExclusive > fromOpenExclusive)) return [];
+      if (Math.ceil((toOpenExclusive - fromOpenExclusive) / step) - 1 > 10_000) return "unsupported";
       const out: number[] = [];
       for (let t = fromOpenExclusive + step; t < toOpenExclusive; t += step) {
         const open = Math.round(t);
         if (open <= fromOpenExclusive || open >= toOpenExclusive) continue;
         const d = this.isExpectedOpen(sym, timeframe, open);
+        if (d === "unknown") return "unsupported";
         if (d === true) out.push(open);
-        if (out.length > 10_000) break;
       }
       return out;
     },
