@@ -167,6 +167,7 @@ jobs:
           tests/unit/ai/market-data/mt5-hfm-phase9-step92-f022-provenance-integration.test.ts
           tests/unit/ai/market-data/mt5-hfm-phase9-step92-f024-canonical-provenance.test.ts
           tests/unit/ai/market-data/mt5-hfm-phase9-step92-f025-graph-applicability.test.ts
+          tests/unit/ai/market-data/mt5-hfm-phase04-opportunity-lifecycle.test.ts
           tests/unit/ai/market-data/mt5-hfm-mif-closure-session-levels.test.ts
           tests/unit/ai/market-data/mt5-hfm-phase9-step92-f027-material-revision-authority.test.ts
 
