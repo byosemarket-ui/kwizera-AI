@@ -431,3 +431,41 @@ test("fixture mode refuses production paths", skip, () => {
   });
   assert.equal(result.status, 64);
 });
+
+for (const fault of ["none", "activation", "stale-writer", "contract", "lost-after-health"]) {
+  test("HFM release certification and recovery with " + fault, skip, () => {
+    const world = createWorld("producer-" + fault);
+    worlds.push(world);
+    write(path.join(world.state, ".fixture-producer"), "1\n");
+    const helper = path.join(world.trusted, "fixture-producer");
+    write(helper, [
+      "#!/usr/bin/env bash",
+      "set -eu",
+      'state="$KWIZERA_RELEASE_STATE"',
+      'if [[ $1 == start ]]; then',
+      '  if [[ $2 != "$KWIZERA_RELEASE_LEGACY" && $FAULT == activation ]]; then exit 1; fi',
+      '  echo "$2" > "$state/producer"',
+      '  exit 0',
+      'fi',
+      'test "$(cat "$state/producer")" = "$2"',
+      'if [[ $2 == "$KWIZERA_RELEASE_LEGACY" ]]; then exit 0; fi',
+      'case "$FAULT" in',
+      '  stale-writer|contract) exit 1 ;;',
+      '  lost-after-health) test ! -e "$state/checked"; touch "$state/checked" ;;',
+      'esac',
+    ].join("\n") + "\n");
+    fs.chmodSync(helper, 0o755);
+    const result = runTx(world, world.sha, 9600, 1, { FAULT: fault });
+    const active = fs.realpathSync(path.join(world.root, "current"));
+    assert.equal(fs.readFileSync(path.join(world.state, "producer"), "utf8").trim(), active);
+    if (fault === "none") {
+      assert.equal(result.status, 0, result.stderr + result.stdout);
+      assert.equal(latest(world.state, "9600-1").status, "ACTIVE_VERIFIED");
+    } else {
+      assert.notEqual(result.status, 0);
+      assert.equal(active, world.legacy);
+      assert.equal(latest(world.state, "9600-1").status, "ROLLED_BACK");
+      assert.equal(fs.existsSync(path.join(world.state, "last-verified.json")), false);
+    }
+  });
+}
