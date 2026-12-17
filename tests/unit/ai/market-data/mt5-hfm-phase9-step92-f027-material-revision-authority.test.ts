@@ -186,7 +186,19 @@ print(json.dumps(agent.candles("XAUUSD", "H1", as_of_utc_sec=stamp)))
       const historical = validateAndNormalizeBars(read(T0 + 7800)).bars;
       const current = validateAndNormalizeBars(read(T0 + 8100)).bars;
       expect(historical[0]).toMatchObject({ close: 10, materialRevisionAvailableAtUtcSec: T0 + 7200, materialRevisionSource: "SYSTEM_FIRST_SEEN" });
-      expect(current[0]).toMatchObject({ close: 11, materialRevisionAvailableAtUtcSec: T0 + 8000 });
+      expect(current[0]).toMatchObject({ close: 11, materialRevisionAvailableAtUtcSec: T0 + 8000,
+        materialRevisionId: revised[0].materialRevisionId });
+      const canonical = adaptHfmHistoricalBar({
+        bar: { ...bar({ open: 10, high: 12, low: 9, close: 11 }), ...current[0]!,
+          openTimeUtc: T0 - OFFSET },
+        symbol: "XAUUSD", timeframe: "H1", nowUtcSec: T0 + 9000,
+      });
+      expect(canonical.ok).toBe(true);
+      if (canonical.ok) expect(canonical.value).toMatchObject({
+        historicalEvidenceClass: "SYSTEM_OBSERVED_REVISION",
+        revisionAvailabilityAuthority: "SYSTEM_FIRST_SEEN",
+        materialRevisionId: revised[0].materialRevisionId,
+      });
       expect(validateAndNormalizeBars([{ ...first[0], materialRevisionAvailableAtUtcSec: Infinity }]).bars[0].materialRevisionAvailableAtUtcSec).toBeUndefined();
     } finally {
       rmSync(directory, { recursive: true, force: true });

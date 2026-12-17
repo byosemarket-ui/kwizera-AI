@@ -1626,13 +1626,22 @@ def _history_cache_key(symbol: str, timeframe: str) -> str:
     return f"{symbol.upper()}__{timeframe.upper()}"
 
 
+def _revision_path():
+    # Tests and standalone readers may supply an isolated cache root.
+    return Path(os.environ.get("KWIZERA_HFM_REVISION_DIR", HISTORY_CACHE_DIR)) / "observed-revisions.sqlite3"
+
+
 def _observed_history_at(symbol, timeframe, cutoff, limit, start_pos):
     if type(cutoff) is not int or not 0 < cutoff <= 9223372036:
         raise ValueError("INVALID_REVISION_CUTOFF")
-    path = HISTORY_CACHE_DIR / "observed-revisions.sqlite3"
+    path = _revision_path()
     bars = []
+    earliest = None
     if path.is_file():
         with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+            db.execute("BEGIN")
+            earliest = db.execute("SELECT MIN(observed_ns) FROM revisions WHERE symbol=? AND timeframe=? AND observed_ns<=?",
+                                  (symbol, timeframe, cutoff * 10**9)).fetchone()[0]
             rows = db.execute("""SELECT bar_time, id, observed_ns, material FROM (
                 SELECT *, row_number() OVER (PARTITION BY bar_time ORDER BY id DESC) AS rank
                 FROM revisions WHERE symbol=? AND timeframe=? AND observed_ns<=?
@@ -1644,17 +1653,20 @@ def _observed_history_at(symbol, timeframe, cutoff, limit, start_pos):
                     materialRevisionAvailableAtUtcSec=(seen + 999999999) // 1000000000))
     bars.reverse()
     return dict(provider="HFM_MT5", environment="demo", symbol=symbol, timeframe=timeframe,
-                source="system_observed_history", asOfUtcSec=cutoff, candles=bars,
+                source="system_observed_history", contract="hfm-observed-v1", asOfUtcSec=cutoff, candles=bars,
+                earliestObservationUtcSec=(earliest + 999999999) // 10**9 if earliest else None,
                 count=len(bars), available=bool(bars), requestedCount=limit,
                 completeness="partial", placesOrders=False, acceptsForExecution=False)
 
 
-def _record_observed_revisions(symbol, timeframe, bars, source):
+def _record_observed_revisions(symbol, timeframe, bars, source, source_clock=None):
     """Commit the collector's first observation of each material transition."""
     HISTORY_CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    path = HISTORY_CACHE_DIR / "observed-revisions.sqlite3"
+    path = _revision_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
     annotations = []
-    with closing(sqlite3.connect(path)) as db, db:
+    clock = source_clock if type(source_clock) is int and source_clock > 0 else None
+    with closing(sqlite3.connect(path, timeout=15)) as db, db:
         db.execute("BEGIN IMMEDIATE")
         db.execute("""CREATE TABLE IF NOT EXISTS revisions (
             id INTEGER PRIMARY KEY, symbol TEXT NOT NULL, timeframe TEXT NOT NULL,
@@ -1662,6 +1674,12 @@ def _record_observed_revisions(symbol, timeframe, bars, source):
             material TEXT NOT NULL, source TEXT NOT NULL)""")
         db.execute("""CREATE INDEX IF NOT EXISTS revision_lookup
             ON revisions(symbol, timeframe, bar_time, id)""")
+        if db.execute("PRAGMA user_version").fetchone()[0] not in (0, 1):
+            raise ValueError("UNSUPPORTED_REVISION_SCHEMA")
+        db.execute("""CREATE TABLE IF NOT EXISTS observation_clock (
+            symbol TEXT, timeframe TEXT, bar_time INTEGER, stamp INTEGER,
+            PRIMARY KEY(symbol,timeframe,bar_time))""")
+        db.execute("PRAGMA user_version=1")
         observed_ns = time.time_ns()
         for bar in bars:
             key = (symbol.upper(), timeframe.upper(), bar["time"])
@@ -1670,7 +1688,20 @@ def _record_observed_revisions(symbol, timeframe, bars, source):
             )}, sort_keys=True, allow_nan=False, separators=(",", ":"))
             previous = db.execute("""SELECT id, observed_ns, material FROM revisions
                 WHERE symbol=? AND timeframe=? AND bar_time=? ORDER BY id DESC LIMIT 1""", key).fetchone()
-            if previous and previous[2] == material:
+            watermark = db.execute("""SELECT stamp FROM observation_clock
+                WHERE symbol=? AND timeframe=? AND bar_time=?""", key).fetchone()
+            same = previous and json.loads(previous[2]) == json.loads(material)
+            # Only compare source snapshots in the same GMT clock domain.
+            # CopyRates without a clock is a fresh synchronous read, never
+            # allowed to override a timestamped or periodic observation.
+            if previous and not same:
+                previous_source = db.execute("SELECT source FROM revisions WHERE id=?", (previous[0],)).fetchone()[0]
+                if watermark or clock or source != "ondemand_copyrates" or previous_source != source:
+                    if not watermark or not clock or clock <= watermark[0]:
+                        raise ValueError("REVISION_SOURCE_ORDER_UNKNOWN")
+            if clock and (not watermark or clock > watermark[0]):
+                db.execute("INSERT OR REPLACE INTO observation_clock VALUES(?,?,?,?)", (*key, clock))
+            if same:
                 revision, seen = previous[:2]
             else:
                 if previous and observed_ns <= previous[1]:
@@ -1685,12 +1716,12 @@ def _record_observed_revisions(symbol, timeframe, bars, source):
                    materialRevisionAvailableAtUtcSec=(seen + 999999999) // 1000000000)
 
 
-def _persist_history_bars(symbol: str, timeframe: str, bars: list[dict[str, Any]], *, source: str) -> None:
+def _persist_history_bars(symbol: str, timeframe: str, bars: list[dict[str, Any]], *, source: str, source_clock=None) -> None:
     if not bars:
         return
+    _record_observed_revisions(symbol, timeframe, bars, source, source_clock)
     try:
         HISTORY_CACHE_DIR.mkdir(parents=True, exist_ok=True)
-        _record_observed_revisions(symbol, timeframe, bars, source)
         key = _history_cache_key(symbol, timeframe)
         path = HISTORY_CACHE_DIR / f"{key}.json"
         existing: list[dict[str, Any]] = []
@@ -1812,7 +1843,7 @@ def _ondemand_copyrates(
             bars = data.get("candles") if isinstance(data.get("candles"), list) else []
             cleaned, norm_diag = _normalize_mql_candle_bars(bars, limit)
             if cleaned:
-                _persist_history_bars(symbol, timeframe, cleaned, source="ondemand_copyrates")
+                _persist_history_bars(symbol, timeframe, cleaned, source="ondemand_copyrates", source_clock=data.get("gmtTime"))
             err = data.get("error")
             available = bool(data.get("available")) and bool(cleaned)
             return {
@@ -2052,7 +2083,7 @@ def candles(
         cleaned, norm_diag = _normalize_mql_candle_bars(sym_map[tf_key], limit)
         if cleaned:
             age = meta.get("ageSec")
-            _persist_history_bars(sym_u, tf_key, cleaned, source="periodic_snapshot")
+            _persist_history_bars(sym_u, tf_key, cleaned, source="periodic_snapshot", source_clock=meta.get("gmtTime"))
             # E3-R3: prefer clocks bound to the dump/cache sequence that produced
             # these bars. Do not substitute an unrelated later live snapshot clock.
             dump_broker = meta.get("brokerTime")

@@ -248,6 +248,24 @@ def serve(sock_path: str, token: str, allow: set[int]) -> None:
     server.bind(sock_path)
     os.chmod(sock_path, 0o660)
     server.listen(5)
+    if os.environ.get("KWIZERA_HFM_REVISION_DIR"):
+        import hashlib
+        import json
+        import marshal
+        import tempfile
+
+        root = Path(__file__).resolve().parents[2]
+        writer = mt5_control._record_observed_revisions
+        if Path(writer.__code__.co_filename).resolve() != root / "services/mt5-hfm-agent/mt5_control.py":
+            raise RuntimeError("Unexpected HFM writer origin")
+        writer("HFM_MT5", "H1", [], "startup")
+        state = mt5_control._revision_path().parent.resolve()
+        identity = dict(pid=os.getpid(), filename=writer.__code__.co_filename, release=root.name, contract="hfm-observed-v1",
+                        writer=hashlib.sha256(marshal.dumps(writer.__code__, 2)).hexdigest(),
+                        database=str(mt5_control._revision_path().resolve()))
+        with tempfile.NamedTemporaryFile(mode="w", dir=state, delete=False) as out:
+            json.dump(identity, out)
+        os.replace(out.name, state / "running.json")
     server.settimeout(5.0)
     nonces = NonceCache()
     LOG.info("listening on %s allow_uids=%s", sock_path, sorted(allow))

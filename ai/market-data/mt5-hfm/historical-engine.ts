@@ -23,6 +23,7 @@ export interface HfmHistoricalBar extends HfmCandleTimeProvenance {
   close: number;
   materialRevisionAvailableAtUtcSec?: number;
   materialRevisionSource?: "SYSTEM_FIRST_SEEN";
+  materialRevisionId?: number;
   tickVolume: number | null;
   realVolume: number | null;
   spread: number | null;
@@ -180,6 +181,7 @@ export function validateAndNormalizeBars(
     close: number;
     materialRevisionAvailableAtUtcSec?: number;
     materialRevisionSource?: "SYSTEM_FIRST_SEEN";
+  materialRevisionId?: number;
     tickVolume: number | null;
     realVolume: number | null;
     spread: number | null;
@@ -239,6 +241,7 @@ export function validateAndNormalizeBars(
         Number.isSafeInteger(r.materialRevisionAvailableAtUtcSec) &&
         r.materialRevisionAvailableAtUtcSec > 0
         ? {
+            ...(typeof r.materialRevisionId === "number" && Number.isSafeInteger(r.materialRevisionId) && r.materialRevisionId > 0 ? { materialRevisionId: r.materialRevisionId } : {}),
             materialRevisionSource: "SYSTEM_FIRST_SEEN" as const,
             materialRevisionAvailableAtUtcSec: r.materialRevisionAvailableAtUtcSec,
           }
@@ -338,7 +341,16 @@ export async function fetchHfmHistoricalCandles(opts: {
     forceOndemand: Boolean(opts.refresh || startPos > 0),
   });
   const result = (agentRes.result ?? {}) as Record<string, unknown>;
-  const applicable = cutoff == null || (result.asOfUtcSec === cutoff && result.source === "system_observed_history");
+  const applicable = cutoff == null || (
+    result.asOfUtcSec === cutoff && result.source === "system_observed_history" &&
+    result.contract === "hfm-observed-v1" && result.provider === "HFM_MT5" &&
+    result.symbol === symbol && result.timeframe === timeframe &&
+    Array.isArray(result.candles) && result.candles.every((row) =>
+      row?.materialRevisionSource === "SYSTEM_FIRST_SEEN" &&
+      Number.isSafeInteger(row.materialRevisionId) && row.materialRevisionId > 0 &&
+      Number.isSafeInteger(row.materialRevisionAvailableAtUtcSec) &&
+      row.materialRevisionAvailableAtUtcSec > 0 && row.materialRevisionAvailableAtUtcSec <= cutoff)
+  );
   const rawBars = applicable && Array.isArray(result.candles) ? result.candles : [];
   const brokerTime = asFiniteSec(result.brokerTime);
   const gmtTime = asFiniteSec(result.gmtTime);

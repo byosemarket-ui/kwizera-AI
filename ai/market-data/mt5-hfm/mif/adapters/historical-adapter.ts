@@ -31,11 +31,13 @@ export interface AdaptHfmHistoricalBarInput {
 
 /** How CLOSED revision availability was obtained for historical HFM bars. */
 export type MifRevisionAvailabilityAuthority =
+  | "SYSTEM_FIRST_SEEN"
   | "ENGINE3_MATERIAL_REVISION"
   | "COMPARABLE_UTC_CLOSE_FALLBACK";
 
 /** Point-in-time vs retrospective reconstruction evidence class. */
 export type MifHistoricalEvidenceClass =
+  | "SYSTEM_OBSERVED_REVISION"
   | "POINT_IN_TIME_REVISION"
   | "RETROSPECTIVE_SERIES_SNAPSHOT";
 
@@ -44,6 +46,7 @@ export type MifHistoricalCanonicalCandle = MifCanonicalCandle & {
   openTimeUtc?: number | null;
   brokerUtcOffsetSec?: number | null;
   timestampNormalizationStatus?: string | null;
+  materialRevisionId?: number;
   availableAtUtcSec?: number | null;
   /** Authoritative material-revision availability when Engine 3 supplied it. */
   materialRevisionAvailableAtUtcSec?: number | null;
@@ -189,8 +192,9 @@ export function adaptHfmHistoricalBar(
     const utcClose = openTimeUtc + (closeTimeSec - openTimeSec);
     if (materialRevisionAvailableAtUtcSec != null) {
       availableAtUtcSec = materialRevisionAvailableAtUtcSec;
-      revisionAvailabilityAuthority = "ENGINE3_MATERIAL_REVISION";
-      historicalEvidenceClass = "POINT_IN_TIME_REVISION";
+      const observed = bar.materialRevisionSource === "SYSTEM_FIRST_SEEN";
+      revisionAvailabilityAuthority = observed ? "SYSTEM_FIRST_SEEN" : "ENGINE3_MATERIAL_REVISION";
+      historicalEvidenceClass = observed ? "SYSTEM_OBSERVED_REVISION" : "POINT_IN_TIME_REVISION";
     } else {
       availableAtUtcSec = utcClose;
       revisionAvailabilityAuthority = "COMPARABLE_UTC_CLOSE_FALLBACK";
@@ -251,6 +255,7 @@ export function adaptHfmHistoricalBar(
     availableAtUtcSec,
     // P09-F027 — explicit revision-authority qualification (no invented stamps).
     materialRevisionAvailableAtUtcSec,
+    ...(bar.materialRevisionId != null ? { materialRevisionId: bar.materialRevisionId } : {}),
     revisionAvailabilityAuthority,
     historicalEvidenceClass,
   } as Parameters<typeof baseCanonicalCandle>[0]);

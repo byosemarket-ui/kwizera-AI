@@ -167,12 +167,14 @@ jobs:
           tests/unit/ai/market-data/mt5-hfm-phase9-step92-f022-provenance-integration.test.ts
           tests/unit/ai/market-data/mt5-hfm-phase9-step92-f024-canonical-provenance.test.ts
           tests/unit/ai/market-data/mt5-hfm-phase9-step92-f025-graph-applicability.test.ts
+          tests/unit/ai/market-data/mt5-hfm-mif-closure-session-levels.test.ts
           tests/unit/ai/market-data/mt5-hfm-phase9-step92-f027-material-revision-authority.test.ts
 
       - name: Run Phase 1 HFM Python agent quality checks
         run: |
           python3 -m py_compile services/mt5-hfm-agent/mt5_control.py
           python3 services/mt5-hfm-agent/tests/test_phase1_raw_integrity.py
+          python3 services/mt5-hfm-agent/tests/test_revision_order.py
 
       - name: Test release manifest and attempt records
         run: node --test tests/deploy/immutable-release.test.mjs tests/deploy/ci-release-authorization.test.mjs tests/deploy/release-smoke-safety.test.mjs tests/deploy/release-transaction-fault.test.mjs
