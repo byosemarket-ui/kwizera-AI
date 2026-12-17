@@ -220,7 +220,7 @@ export async function runHfmLifecycleMonitorCycle(
 
   const adapted = adaptHfmHistoricalBars(
     hist.bars as never,
-    { symbol, timeframe: hist.timeframe || timeframe },
+    { symbol, timeframe: hist.timeframe || timeframe, nowUtcSec: Math.floor(nowMs / 1000) },
   );
   const closedCandles: MifCanonicalCandle[] = adapted.candles.filter(
     (c) => c.candleState === "CLOSED" && c.providerSymbol === symbol,

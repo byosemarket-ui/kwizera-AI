@@ -410,6 +410,11 @@ describe("Phase 04 — monitor cycle evidence gates (fixture)", () => {
         available: true,
         bars: [1, 2, 3, 4, 5].map((i) => ({
           time: T0 + i * STEP,
+          brokerOpenTime: T0 + i * STEP,
+          openTimeUtc: T0 + i * STEP - 7200,
+          brokerUtcOffsetSec: 7200,
+          timestampNormalizationStatus: "NORMALIZED",
+          offsetTrust: "TRUSTED_HISTORICAL",
           open: 2100,
           high: 2102,
           low: 2098,
@@ -479,6 +484,11 @@ describe("Phase 04 — monitor cycle evidence gates (fixture)", () => {
         bars: [
           {
             time: T0 + STEP,
+            brokerOpenTime: T0 + STEP,
+            openTimeUtc: T0 + STEP - 7200,
+            brokerUtcOffsetSec: 7200,
+            timestampNormalizationStatus: "NORMALIZED",
+            offsetTrust: "TRUSTED_HISTORICAL",
             open: 2100,
             high: 2105,
             low: 2095,
@@ -506,6 +516,11 @@ describe("Phase 04 — monitor cycle evidence gates (fixture)", () => {
         available: true,
         bars: [1, 2, 3, 4, 5].map((i) => ({
           time: T0 + i * STEP,
+          brokerOpenTime: T0 + i * STEP,
+          openTimeUtc: T0 + i * STEP - 7200,
+          brokerUtcOffsetSec: 7200,
+          timestampNormalizationStatus: "NORMALIZED",
+          offsetTrust: "TRUSTED_HISTORICAL",
           open: 2100,
           high: 2102,
           low: 2098,
