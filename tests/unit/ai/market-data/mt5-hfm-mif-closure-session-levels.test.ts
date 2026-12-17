@@ -1,4 +1,4 @@
-import { patternDependencyOpensContinuous } from "../../../../ai/market-data/mt5-hfm/mif/analysis/numerical-admission.js";
+import { admitNumericalObservations, patternDependencyOpensContinuous } from "../../../../ai/market-data/mt5-hfm/mif/analysis/numerical-admission.js";
 /**
  * Closure remediation: HFM catalog session authority + source-backed entry/target.
  */
@@ -364,6 +364,23 @@ describe("dated HFM session evidence in pattern dependencies", () => {
         coverageStartSec: friday, coverageEndSec: friday + delta, knownAtUtcSec: friday - day, expectedOpens: opens } as const;
       const ctx = { schedule, providerId: "HFM_MT5", providerSymbol: "XAUUSD", asOfUtcSec: friday + delta, timeDomain: "BROKER_SERVER" } as const;
       expect(patternDependencyOpensContinuous(opens, tf, ctx).ok).toBe(true);
+      const duration = tf === "W1" ? 7 * day : tf === "D1" ? day : 14400;
+      const candles = opens.map(t => ({
+        ...candle(t), timeframe: tf, openTimeUtc: t - 7200, timezoneOffsetSec: 7200,
+        brokerUtcOffsetSec: 7200, timestampNormalizationStatus: "NORMALIZED" as const,
+        closeTimeSec: t + duration, availableAtUtcSec: t + duration - 7200,
+        availableAt: new Date((t + duration - 7200) * 1000).toISOString(),
+      }));
+      const admission = { candles, timeframe: tf, providerId: "HFM_MT5", providerSymbol: "XAUUSD",
+        consumerAsOfSec: friday + delta + duration, mode: "strict" as const, requiredClosedDepth: 2 };
+      const result = admitNumericalObservations({ ...admission, openSchedule: schedule });
+      expect(result.withholdingReasons).toEqual([]);
+      expect(result.strictConfirmedEligible).toBe(true);
+      expect(admitNumericalObservations({ ...admission, openSchedule: {
+        ...schedule, timeframe: "H1" } }).strictConfirmedEligible).toBe(false);
+      expect(admitNumericalObservations({ ...admission, openSchedule: {
+        ...schedule, expectedOpens: [friday, friday + 3600, friday + delta] } })
+        .withholdingReasons).toContain("GAP_IN_REQUIRED_WINDOW");
       expect(patternDependencyOpensContinuous(opens, tf, {...ctx, schedule: {...schedule, expectedOpens: [friday, friday + 3600, friday + delta]}}).reason).toBe("GAP_IN_PATTERN_DEPENDENCY_WINDOW");
       for (const invalid of [{...ctx, providerSymbol: "EURUSD"}, {...ctx, timeDomain: "UTC" as const},
         {...ctx, asOfUtcSec: friday - 2 * day}, {...ctx, schedule: {...schedule, coverageEndSec: friday}},

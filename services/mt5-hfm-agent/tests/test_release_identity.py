@@ -1,6 +1,11 @@
 import importlib.util
 from pathlib import Path
 import sys
+import json
+import os
+import subprocess
+import tempfile
+import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -13,6 +18,47 @@ spec.loader.exec_module(verifier)
 
 
 class ReleaseIdentity(unittest.TestCase):
+    def test_isolated_agent_restart_and_recovery(self):
+        with tempfile.TemporaryDirectory() as folder:
+            state = Path(folder)
+            env = dict(os.environ, KWIZERA_HFM_REVISION_DIR=folder,
+                       KWIZERA_MT5_HFM_RUN_DIR=folder)
+            command = [sys.executable, "-B", "-E", "-c",
+                       "import agent,sys; agent.serve(sys.argv[1], 'fixture', set())",
+                       str(state / "fixture.sock")]
+
+            def launch():
+                return subprocess.Popen(command, cwd=ROOT / "services/mt5-hfm-agent",
+                                        env=env, stderr=subprocess.PIPE)
+
+            def healthy():
+                proc = launch()
+                try:
+                    for _ in range(100):
+                        self.assertIsNone(proc.poll())
+                        if (state / "running.json").is_file():
+                            record = json.loads((state / "running.json").read_text())
+                            if record["pid"] == proc.pid:
+                                verifier.verify(ROOT, state, proc.pid, record)
+                                return record
+                        time.sleep(.05)
+                    self.fail("agent identity was never published")
+                finally:
+                    proc.terminate()
+                    proc.communicate(timeout=10)
+
+            first = healthy()
+            env["KWIZERA_HFM_REVISION_DIR"] = str(state / "running.json")
+            broken = launch()
+            broken.communicate(timeout=10)
+            self.assertNotEqual(broken.returncode, 0)
+            with self.assertRaises(RuntimeError):
+                verifier.verify(ROOT, state, broken.pid, first)
+            env["KWIZERA_HFM_REVISION_DIR"] = folder
+            recovered = healthy()
+            self.assertEqual(first["writer"], recovered["writer"])
+            self.assertNotEqual(first["pid"], recovered["pid"])
+
     def test_loaded_code_and_contract(self):
         code = mt5_control._record_observed_revisions.__code__
         state = ROOT / "isolated-state"
