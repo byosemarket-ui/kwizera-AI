@@ -1740,7 +1740,17 @@ def _record_observed_revisions(symbol, timeframe, bars, source, source_clock=Non
 def _persist_history_bars(symbol: str, timeframe: str, bars: list[dict[str, Any]], *, source: str, source_clock=None) -> None:
     if not bars:
         return
-    _record_observed_revisions(symbol, timeframe, bars, source, source_clock)
+    # Serialize the disposable JSON view with its durable commit across processes.
+    import fcntl
+    root = _revision_path().parent
+    root.mkdir(parents=True, exist_ok=True)
+    with (root / "writer.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        _record_observed_revisions(symbol, timeframe, bars, source, source_clock)
+        _refresh_history_view(symbol, timeframe, bars)
+
+
+def _refresh_history_view(symbol, timeframe, bars):
     try:
         HISTORY_CACHE_DIR.mkdir(parents=True, exist_ok=True)
         key = _history_cache_key(symbol, timeframe)

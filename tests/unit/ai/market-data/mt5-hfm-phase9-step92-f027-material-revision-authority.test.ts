@@ -1,3 +1,4 @@
+import { historicalBarsAsEvidence } from "../../../../ai/market-data/mt5-hfm/engine4/enforce/mif-http-bar-evidence-adapter.js";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -186,6 +187,8 @@ print(json.dumps(agent.candles("XAUUSD", "H1", as_of_utc_sec=stamp)))
       const historical = validateAndNormalizeBars(read(T0 + 7800)).bars;
       const current = validateAndNormalizeBars(read(T0 + 8100)).bars;
       expect(historical[0]).toMatchObject({ close: 10, materialRevisionAvailableAtUtcSec: T0 + 7200, materialRevisionSource: "SYSTEM_FIRST_SEEN" });
+      expect(historicalBarsAsEvidence(historical)[0]?.availableAtUtcSec).toBe(T0 + 7200);
+      expect(historicalBarsAsEvidence(current)[0]?.availableAtUtcSec).toBe(T0 + 8000);
       expect(current[0]).toMatchObject({ close: 11, materialRevisionAvailableAtUtcSec: T0 + 8000,
         materialRevisionId: revised[0].materialRevisionId });
       const canonical = adaptHfmHistoricalBar({

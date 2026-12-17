@@ -61,6 +61,7 @@ export type MifProductionFailureCode =
   | "UNKNOWN";
 
 export interface MifProductionTfSeriesInput {
+  revisionCutoffUtcSec?: number;
   openSchedule?: import("../analysis/numerical-admission.js").HfmDatedOpenSchedule;
   pressureCurrentContext?: import("../analysis/buyer-seller-pressure/current-authority.js").PressureCurrentContext;
   timeframe: string;

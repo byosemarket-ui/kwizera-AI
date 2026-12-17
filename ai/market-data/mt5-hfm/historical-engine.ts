@@ -24,6 +24,7 @@ export interface HfmHistoricalBar extends HfmCandleTimeProvenance {
   materialRevisionAvailableAtUtcSec?: number;
   materialRevisionSource?: "SYSTEM_FIRST_SEEN";
   materialRevisionId?: number;
+  availableAtUtcSec?: number;
   tickVolume: number | null;
   realVolume: number | null;
   spread: number | null;
@@ -181,7 +182,8 @@ export function validateAndNormalizeBars(
     close: number;
     materialRevisionAvailableAtUtcSec?: number;
     materialRevisionSource?: "SYSTEM_FIRST_SEEN";
-  materialRevisionId?: number;
+    materialRevisionId?: number;
+    availableAtUtcSec?: number;
     tickVolume: number | null;
     realVolume: number | null;
     spread: number | null;
@@ -243,6 +245,7 @@ export function validateAndNormalizeBars(
         ? {
             ...(typeof r.materialRevisionId === "number" && Number.isSafeInteger(r.materialRevisionId) && r.materialRevisionId > 0 ? { materialRevisionId: r.materialRevisionId } : {}),
             materialRevisionSource: "SYSTEM_FIRST_SEEN" as const,
+            availableAtUtcSec: r.materialRevisionAvailableAtUtcSec,
             materialRevisionAvailableAtUtcSec: r.materialRevisionAvailableAtUtcSec,
           }
         : {}),

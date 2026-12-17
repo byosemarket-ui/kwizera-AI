@@ -398,7 +398,7 @@ function adaptSeries(
       errors: [...new Set(mismatches), ...(series.errors ?? [])],
     };
   }
-  const adapted = adaptHfmHistoricalBars([...series.bars], { symbol, timeframe: tf });
+  const adapted = adaptHfmHistoricalBars([...series.bars], { symbol, timeframe: tf, nowUtcSec: series.revisionCutoffUtcSec });
   const errors = [...(series.errors ?? [])];
   for (const f of adapted.failures) {
     errors.push(`${f.code}:${f.message}`);
@@ -1632,6 +1632,7 @@ export async function runMifHfmOpportunityPipelineLive(
         timeframe: hist.timeframe || tf,
         bars: hist.bars as HfmHistoricalBar[],
         openSchedule: input.datedSchedules?.get(tf),
+        revisionCutoffUtcSec: input.revisionCutoffUtcSec,
         pressureCurrentContext: input.revisionCutoffUtcSec != null ? undefined : pressureCurrentContext(adaptHfmHistoricalBars(hist.bars, { symbol, timeframe: tf }).candles, hist.freshness, getHfmQuoteService().getQuote(symbol)?.status ?? null),
         freshness: hist.freshness,
         source: hist.source,
@@ -1659,7 +1660,8 @@ export async function runMifHfmOpportunityPipelineLive(
       bars: historicalBarsAsEvidence(s.bars),
       freshness: s.freshness,
     })),
-    evidenceKind: "live",
+    evidenceKind: input.revisionCutoffUtcSec == null ? "live" : "historical",
+    nowMs: input.revisionCutoffUtcSec == null ? undefined : input.revisionCutoffUtcSec * 1000,
     capability: "mif_normal",
   });
   if (!policyGate.outcome.allowed) {
@@ -1713,7 +1715,7 @@ export async function runMifHfmOpportunityPipelineLive(
   let sessionAuthority: MifExpectedIntervalAuthority | null = null;
   try {
     const { getHfmCatalogService } = await import("../../catalog-service.js");
-    const cat = await getHfmCatalogService().getSymbol(symbol);
+    const cat = input.revisionCutoffUtcSec == null ? await getHfmCatalogService().getSymbol(symbol) : null;
     if (cat?.sessions) {
       sessionAuthority = createHfmCatalogSessionAuthority({
         providerSymbol: symbol,
@@ -1742,7 +1744,7 @@ export async function runMifHfmOpportunityPipelineLive(
       maxCandleAgeSec: input.maxCandleAgeSec,
       expectedIntervalAuthority: sessionAuthority,
     },
-    { persist: input.persist !== false },
+    { persist: input.revisionCutoffUtcSec == null && input.persist !== false },
   );
 
   if (fetchErrors.length && result.analysisStatus.startsWith("FAILED") === false
