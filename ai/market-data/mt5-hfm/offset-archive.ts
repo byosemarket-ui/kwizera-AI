@@ -5,7 +5,7 @@
  * resolve UTC only when an observation covers their broker-open time.
  * Never invents offsets. Never rewrites older evidence with newer conflicting eras.
  */
-import { promises as fs } from "node:fs";
+import { promises as fs, readFileSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { HfmTimestampNormalizationStatus } from "./quote-timestamp.js";
 import {
@@ -92,25 +92,22 @@ async function atomicWrite(filePath: string, data: string): Promise<void> {
   } finally {
     await handle.close();
   }
+  // Never unlink the previous good archive on a transient rename failure.
   try {
     await fs.rename(tmp, filePath);
-  } catch {
-    try {
-      await fs.unlink(filePath);
-    } catch {
-      /* missing */
-    }
-    await fs.rename(tmp, filePath);
+  } catch (error) {
+    await fs.unlink(tmp).catch(() => {});
+    throw error;
   }
 }
 
-async function quarantineCorrupt(filePath: string, reason: string): Promise<void> {
+function quarantineCorrupt(filePath: string, reason: string): void {
   try {
     const dir = path.join(path.dirname(filePath), "_corrupt");
-    await ensureDir(dir);
+    mkdirSync(dir, { recursive: true });
     const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-    await fs.rename(filePath, path.join(dir, `broker-utc-offset.${stamp}.json`));
-    await fs.writeFile(
+    renameSync(filePath, path.join(dir, `broker-utc-offset.${stamp}.json`));
+    writeFileSync(
       path.join(dir, `broker-utc-offset.${stamp}.reason.txt`),
       reason,
       "utf8",
@@ -233,53 +230,47 @@ export function compactHfmOffsetArchiveEras(
   return out.slice(-HFM_OFFSET_ARCHIVE_MAX_OBS);
 }
 
-/**
- * Load archive from disk into memory. Safe on corrupt/missing files.
- * Idempotent — subsequent calls no-op until reset/path change.
- */
-export async function loadHfmOffsetArchive(): Promise<{
-  loaded: number;
-  path: string;
-  corrupt: boolean;
-}> {
-  const filePath = archivePathOverride ?? resolveHfmOffsetArchivePath();
-  if (archiveLoaded) {
-    return { loaded: memoryArchive.length, path: filePath, corrupt: false };
-  }
+// One synchronous initialization boundary for both entry points. A delayed
+// async read must never replace observations recorded during startup.
+function bootstrapArchive(filePath: string, quarantine: boolean): "ready" | "missing" | "unreadable" | "corrupt" {
+  if (archiveLoaded) return "ready";
+  let raw: string;
   try {
-    const raw = await fs.readFile(filePath, "utf8");
-    const parsed = JSON.parse(raw) as unknown;
-    if (!parsed || typeof parsed !== "object") {
-      await quarantineCorrupt(filePath, "NOT_OBJECT");
-      memoryArchive = [];
-      archiveLoaded = true;
-      return { loaded: 0, path: filePath, corrupt: true };
-    }
-    const doc = parsed as Record<string, unknown>;
-    const list = Array.isArray(doc.observations) ? doc.observations : [];
-    const cleaned: HfmOffsetArchiveObservation[] = [];
-    for (const row of list) {
-      const v = validateObservation(row);
-      if (v) cleaned.push(v);
-    }
-    memoryArchive = compactHfmOffsetArchiveEras(cleaned);
-    archiveLoaded = true;
-    return { loaded: memoryArchive.length, path: filePath, corrupt: false };
-  } catch (err) {
-    const code = err && typeof err === "object" && "code" in err ? String((err as { code?: unknown }).code) : "";
-    if (code === "ENOENT") {
-      memoryArchive = [];
-      archiveLoaded = true;
-      return { loaded: 0, path: filePath, corrupt: false };
-    }
-    await quarantineCorrupt(filePath, `READ_${String(err)}`);
-    memoryArchive = [];
-    archiveLoaded = true;
-    return { loaded: 0, path: filePath, corrupt: true };
+    raw = readFileSync(filePath, "utf8");
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT" ? "missing" : "unreadable";
   }
+  let doc: HfmOffsetArchiveDocument;
+  try {
+    doc = JSON.parse(raw);
+  } catch {
+    if (quarantine) quarantineCorrupt(filePath, "INVALID_JSON");
+    return "corrupt";
+  }
+  if (!doc || doc.provider !== "HFM_MT5" || doc.schemaVersion !== HFM_OFFSET_ARCHIVE_SCHEMA_VERSION
+      || !Array.isArray(doc.observations)) return "corrupt";
+  const cleaned: HfmOffsetArchiveObservation[] = [];
+  for (const row of doc.observations) {
+    const observation = validateObservation(row);
+    if (!observation) return "corrupt";
+    cleaned.push(observation);
+  }
+  memoryArchive = compactHfmOffsetArchiveEras([...cleaned, ...memoryArchive]);
+  archiveLoaded = memoryArchive.length > 0;
+  return "ready";
 }
 
+export async function loadHfmOffsetArchive() {
+  const filePath = archivePathOverride ?? resolveHfmOffsetArchivePath();
+  const state = bootstrapArchive(filePath, true);
+  return { loaded: memoryArchive.length, path: filePath, corrupt: state === "corrupt" };
+}
+
+let pendingWrite = Promise.resolve();
+let generation = 0;
+
 function schedulePersist(): void {
+  generation++;
   dirty = true;
   if (persistTimer) return;
   persistTimer = setTimeout(() => {
@@ -288,9 +279,18 @@ function schedulePersist(): void {
   }, 250);
 }
 
-export async function persistHfmOffsetArchive(): Promise<{ ok: boolean; path: string }> {
+export function persistHfmOffsetArchive(): Promise<{ ok: boolean; path: string }> {
+  const result = pendingWrite.then(flushArchive);
+  pendingWrite = result.then(() => {}, () => {});
+  return result;
+}
+
+async function flushArchive() {
   const filePath = archivePathOverride ?? resolveHfmOffsetArchivePath();
-  if (!dirty && archiveLoaded) {
+  const state = bootstrapArchive(filePath, false);
+  if (state === "unreadable" || state === "corrupt") return { ok: false, path: filePath };
+  const version = generation;
+  if (!dirty) {
     return { ok: true, path: filePath };
   }
   const doc: HfmOffsetArchiveDocument = {
@@ -301,7 +301,7 @@ export async function persistHfmOffsetArchive(): Promise<{ ok: boolean; path: st
   };
   try {
     await atomicWrite(filePath, `${JSON.stringify(doc)}\n`);
-    dirty = false;
+    dirty = version !== generation;
     archiveLoaded = true;
     return { ok: true, path: filePath };
   } catch {
@@ -338,6 +338,7 @@ export function noteHfmOffsetArchiveObservation(input: {
     return null;
   }
 
+  ensureHfmOffsetArchiveLoadedSync();
   const brokerSec = Math.trunc(input.observedAtBrokerSec);
   const gmtSec = Math.trunc(input.observedAtGmtSec);
   const next: HfmOffsetArchiveObservation = {
@@ -471,33 +472,7 @@ export function getHfmOffsetArchiveCoverage(): {
   };
 }
 
-/**
- * Ensure archive is loaded (sync-safe bootstrap for hot path).
- * Fire-and-forget load on first use; subsequent sync lookups use memory.
- */
+/** Retrospective clock evidence only. Revision knowledge is checked separately. */
 export function ensureHfmOffsetArchiveLoadedSync(): void {
-  if (archiveLoaded) return;
-  // Synchronous best-effort read for process start / first candle request.
-  try {
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const fsSync = require("node:fs") as typeof import("node:fs");
-    const filePath = archivePathOverride ?? resolveHfmOffsetArchivePath();
-    if (!fsSync.existsSync(filePath)) {
-      archiveLoaded = true;
-      return;
-    }
-    const raw = fsSync.readFileSync(filePath, "utf8");
-    const parsed = JSON.parse(raw) as { observations?: unknown[] };
-    const list = Array.isArray(parsed.observations) ? parsed.observations : [];
-    const cleaned: HfmOffsetArchiveObservation[] = [];
-    for (const row of list) {
-      const v = validateObservation(row);
-      if (v) cleaned.push(v);
-    }
-    memoryArchive = compactHfmOffsetArchiveEras(cleaned);
-    archiveLoaded = true;
-  } catch {
-    archiveLoaded = true;
-    memoryArchive = [];
-  }
+  if (!archiveLoaded) bootstrapArchive(archivePathOverride ?? resolveHfmOffsetArchivePath(), false);
 }

@@ -292,6 +292,25 @@ export interface MifProductionIntegrationResult extends MifSafetyFlags {
     permittedCapabilities?: readonly string[];
   } | null;
   e4Quality?: unknown;
+  /** Exact primary bundle consumed by this non-persisting OD analysis. */
+  analysisTrace?: {
+    assessmentId: string;
+    timeframe: string;
+    snapshotDigest: string;
+    evaluationCutoff: string;
+    structureId: string;
+    structureGraph: string | null;
+    pressureId: string;
+    candlestickId: string;
+    chartPatternId: string;
+    chartGraph: string | null;
+    swingLineage: string | null;
+    dtiId: string;
+    dtiChartPatternId: string | null;
+    dtiPressureId: string | null;
+    dtiStructureId: string | null;
+    dtiCandlestickPatternIds: readonly string[];
+  };
   /** Phase 8 — UMEP projection of primary-TF candlestick patterns (geometry only). */
   umeCandlestickPatternsEvidence?: import("../market-evidence/types.js").MifUnifiedMarketEvidence | null;
   /** Internal context retained for tests only when explicitly requested. */

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { pressureCurrentContext } from "../../ai/market-data/mt5-hfm/mif/analysis/buyer-seller-pressure/assess-buyer-seller-pressure.js";
 import { getHfmQuoteService } from "../../ai/market-data/mt5-hfm/quote-service.js";
 /**
@@ -586,6 +587,12 @@ export async function handleMt5HfmMifApi(
       typeof body.requestId === "string" && body.requestId.trim()
         ? body.requestId.trim()
         : undefined;
+    if ("persist" in body && typeof body.persist !== "boolean") {
+      sendJson(res, 400, { ok: false, error: { code: "INVALID_PERSIST" } });
+      return true;
+    }
+    const persist = body.persist !== false;
+    const traceId = randomUUID();
     // Live OD analysis defaults to on-demand refresh (same as Pressure/DTI).
     // Explicit refresh:false remains allowed for cache-only display callers.
     const refresh = body.refresh !== false;
@@ -593,6 +600,8 @@ export async function handleMt5HfmMifApi(
     console.info(
       JSON.stringify({
         event: "mif_od_analysis_started",
+        traceId,
+        persist,
         requestId: requestId ?? null,
         providerId: MIF_PROVIDER_ID,
         symbol,
@@ -602,6 +611,7 @@ export async function handleMt5HfmMifApi(
 
     try {
       const result = await runMifHfmOpportunityPipelineLive({
+        persist,
         requestId,
         providerId: MIF_PROVIDER_ID,
         providerSymbol: symbol,
@@ -613,6 +623,7 @@ export async function handleMt5HfmMifApi(
 
       const payload = {
         ...publicResultPayload(result),
+        ...(!persist ? { traceId, persisted: result.persistence?.persisted === true } : {}),
         ...(result.e4PolicyDenied
           ? {
               ok: false,
@@ -630,6 +641,8 @@ export async function handleMt5HfmMifApi(
       console.info(
         JSON.stringify({
           event: "mif_od_analysis_completed",
+          traceId,
+          assessmentId: result.analysisTrace?.assessmentId ?? null,
           requestId: result.requestId,
           symbol: result.providerSymbol,
           analysisStatus: result.analysisStatus,

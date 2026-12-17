@@ -169,6 +169,9 @@ jobs:
           tests/unit/ai/market-data/mt5-hfm-phase9-step92-f025-graph-applicability.test.ts
           tests/unit/ai/market-data/mt5-hfm-phase04-opportunity-lifecycle.test.ts
           tests/unit/ai/market-data/mt5-hfm-mif-closure-session-levels.test.ts
+          tests/unit/ai/market-data/mt5-hfm-phase9-od-readonly.test.ts
+          tests/unit/ai/market-data/mt5-hfm-engine3-remediation.test.ts
+          tests/unit/ai/market-data/mt5-hfm-mif-phase5d5-production-integration.test.ts
           tests/unit/ai/market-data/mt5-hfm-phase9-step92-f027-material-revision-authority.test.ts
 
       - name: Run Phase 1 HFM Python agent quality checks
@@ -183,6 +186,9 @@ jobs:
 
       - name: Production build (server + Vite studio)
         run: npm run build:production
+
+      - name: Verify fresh HFM historical startup in built ESM
+        run: node --test tests/runtime/hfm-cold.test.mjs
 
       - name: Verify studio UI artifacts and routing
         run: npm run verify:studio-ui
