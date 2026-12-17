@@ -4,7 +4,7 @@ import { getHfmQuoteService } from "../../quote-service.js";
  * Phase 5D.5 — HFM_MT5 → canonical → MIF assessments → OD orchestrator.
  * Pure series path + live fetch wrapper. Read-only / analytical only.
  */
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { evaluateMifHttpAnalyticalGate } from "../../engine4/enforce/mif-http-gate.js";
 import { historicalBarsAsEvidence } from "../../engine4/enforce/mif-http-bar-evidence-adapter.js";
 import type { HfmHistoricalBar } from "../../historical-engine.js";
@@ -1119,6 +1119,9 @@ export function runMifHfmOpportunityPipelineFromSeries(
     primaryCandles,
   });
 
+  const dtiPrimary = deepTechnicalIntelligence.timeframeSnapshots.find(
+    (snapshot) => snapshot.timeframe === evidencePrimaryTf,
+  );
   const context: MifOpportunityDetectionContext = {
     contextVersion: "1.0.0",
     providerId: MIF_PROVIDER_ID,
@@ -1474,6 +1477,26 @@ export function runMifHfmOpportunityPipelineFromSeries(
     detection,
     candidateCount,
     evidenceRefs: evidence,
+    ...(opts?.persist === false ? {
+      analysisTrace: {
+        assessmentId: "od:" + randomUUID(),
+        timeframe: evidencePrimaryTf,
+        snapshotDigest: createHash("sha256").update(JSON.stringify(primaryCandles)).digest("hex"),
+        evaluationCutoff: assessmentTimestamp,
+        structureId: primaryBundle.marketStructure.assessmentId,
+        structureGraph: primaryBundle.marketStructure.canonicalSwingGraph?.graphIdentity ?? null,
+        pressureId: primaryBundle.buyerSellerPressure.assessmentId,
+        candlestickId: primaryBundle.candlestickPatterns.assessmentId,
+        chartPatternId: primaryBundle.chartPatterns.assessmentId,
+        chartGraph: primaryBundle.chartPatterns.graphIdentity ?? null,
+        swingLineage: primaryBundle.chartPatterns.swingLineage ?? null,
+        dtiId: deepTechnicalIntelligence.assessmentId,
+        dtiChartPatternId: dtiPrimary?.chartPatternAssessmentId ?? null,
+        dtiPressureId: dtiPrimary?.pressureAssessmentId ?? null,
+        dtiStructureId: dtiPrimary?.structureAssessmentId ?? null,
+        dtiCandlestickPatternIds: dtiPrimary?.candlestickPatternIds ?? [],
+      },
+    } : {}),
     umeCandlestickPatternsEvidence,
     warnings: [...warnings, ...detection.outcomes.flatMap((o) => o.warnings)].slice(0, 50),
     errors,
@@ -1746,6 +1769,14 @@ export async function runMifHfmOpportunityPipelineLive(
     },
     { persist: input.revisionCutoffUtcSec == null && input.persist !== false },
   );
+
+  if (input.persist === false) {
+    result = {
+      ...result,
+      e4Policy: policyGate.outcome.wire,
+      e4Quality: policyGate.qualityWire,
+    };
+  }
 
   if (fetchErrors.length && result.analysisStatus.startsWith("FAILED") === false
     && result.resolvedTimeframes.length === 0) {

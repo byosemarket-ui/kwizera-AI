@@ -276,12 +276,21 @@ describe("Phase 5D.5 — end-to-end fixture pipeline", () => {
         series: multiTfSeries(),
         assessmentTimestamp: "2024-01-15T12:00:00.000Z",
       },
-      { includeDebugContext: true },
+      { includeDebugContext: true, persist: false },
     );
 
     expect(r.contractId).toBe(MIF_PRODUCTION_INTEGRATION_CONTRACT_ID);
     expect(r.providerId).toBe(MIF_PROVIDER_ID);
     expect(r.requestId).toBe("test-5d5-e2e");
+    const trace = r.analysisTrace!;
+    expect(trace.snapshotDigest).toMatch(/^[a-f0-9]{64}$/);
+    expect(trace.evaluationCutoff).toBe(r.marketDataTimestamp);
+    expect(trace.chartPatternId).toBe(r._debugContext?.chartPatterns?.assessmentId);
+    expect(trace.dtiChartPatternId).toBe(trace.chartPatternId);
+    expect(trace.dtiPressureId).toBe(trace.pressureId);
+    expect(trace.dtiStructureId).toBe(trace.structureId);
+    expect(trace.candlestickId).toBeTruthy();
+    expect(r.persistence).toBeNull();
     expect(r.placesOrders).toBe(false);
     expect(r.mutatesBroker).toBe(false);
     expect(r.acceptsForExecution).toBe(false);
