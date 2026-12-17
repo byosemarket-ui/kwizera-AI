@@ -62,8 +62,20 @@ verify_hfm() {
     "$trusted/fixture-producer" verify "$1"
     return $?
   fi
-  local pid
+  local pid uid store=/var/lib/kwizera-hfm-history
+  # Used for startup, recovery and read-only retries. Callers may suppress
+  # errexit in a conditional, so fail each identity check explicitly.
+  test ! -L "$hfm_dropin" && cmp -s "$trusted/70-hfm-release.conf" "$hfm_dropin" || return 1
+  test "$(systemctl show "$hfm_unit" -p User --value)" = mt5 || return 1
+  uid=$(id -u mt5) || return 1
+  [[ $uid =~ ^[1-9][0-9]*$ ]] || return 1
+  test "$(stat -c '%u:%a' "$store")" = "$uid:700" || return 1
+  test -f "$store/observed-revisions.sqlite3" && test ! -L "$store/observed-revisions.sqlite3" || return 1
+  test "$(stat -c %u "$store/observed-revisions.sqlite3")" = "$uid" || return 1
+  grep -Fq 'hfm-observed-v1' "$1/dist/ai/market-data/mt5-hfm/historical-engine.js" || return 1
   pid=$(systemctl show "$hfm_unit" -p MainPID --value) || return 1
+  [[ $pid =~ ^[1-9][0-9]*$ ]] || return 1
+  test "$(awk '/^Uid:/ {print $3}' "/proc/$pid/status")" = "$uid" || return 1
   systemctl is-active --quiet "$hfm_unit" &&
     /usr/bin/python3 -I "$trusted/verify-hfm.py" "$1" "$pid" &&
     test "$pid" = "$(systemctl show "$hfm_unit" -p MainPID --value)"
@@ -226,6 +238,10 @@ if [[ $tip != "$sha" ]]; then
   exit 75
 fi
 if [[ $predecessor == "$candidate" ]]; then
+  if (( hfm_enabled )); then
+    stage=hfm-no-op-verification
+    verify_hfm "$candidate" || exit 1
+  fi
   record NO_OP_VERIFIED "$stage" "$sha" "$previous_digest"
   exit 0
 fi
