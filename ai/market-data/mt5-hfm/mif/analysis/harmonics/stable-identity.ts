@@ -1,5 +1,6 @@
 /**
- * Phase 5C Step 2 — deterministic harmonic identities (excludes wall-clock).
+ * Phase 11 — deterministic harmonic identities (excludes wall-clock).
+ * Revision, availability, graph and quality identity are included.
  */
 import { createHash } from "node:crypto";
 import type { MifCanonicalCandle } from "../../canonical/candle.js";
@@ -7,6 +8,15 @@ import { stableSerialize } from "../../quality/stable-identity.js";
 import type { MifHarmonicDetection, MifHarmonicPolicy } from "./types.js";
 
 function candleSlice(c: MifCanonicalCandle): Record<string, unknown> {
+  const extra = c as MifCanonicalCandle & {
+    revisionId?: string | number | null;
+    revision?: string | number | null;
+    openTimeUtc?: number | null;
+    availableAtUtcSec?: number | null;
+    materialRevisionId?: number | null;
+    materialRevisionAvailableAtUtcSec?: number | null;
+    revisionAvailabilityAuthority?: string | null;
+  };
   return {
     providerId: c.providerId,
     providerSymbol: c.providerSymbol,
@@ -17,6 +27,12 @@ function candleSlice(c: MifCanonicalCandle): Record<string, unknown> {
     low: c.low,
     close: c.close,
     candleState: c.candleState,
+    revisionId: extra.revisionId ?? extra.revision ?? extra.materialRevisionId ?? null,
+    availableAt: c.availableAt ?? extra.availableAtUtcSec ?? extra.materialRevisionAvailableAtUtcSec ?? null,
+    openTimeUtc: extra.openTimeUtc ?? null,
+    materialRevisionId: extra.materialRevisionId ?? null,
+    materialRevisionAvailableAtUtcSec: extra.materialRevisionAvailableAtUtcSec ?? null,
+    revisionAvailabilityAuthority: extra.revisionAvailabilityAuthority ?? null,
   };
 }
 
@@ -29,6 +45,7 @@ export function computeHarmonicDetectionIdentity(input: {
   policyVersion: string;
   engineVersion: string;
   confirmationCandleOpenTimeSec: number | null;
+  geometryId?: string;
 }): string {
   const payload = {
     patternType: input.patternType,
@@ -44,6 +61,7 @@ export function computeHarmonicDetectionIdentity(input: {
     policyVersion: input.policyVersion,
     engineVersion: input.engineVersion,
     confirmationCandleOpenTimeSec: input.confirmationCandleOpenTimeSec,
+    geometryId: input.geometryId ?? null,
   };
   return createHash("sha256").update(stableSerialize(payload), "utf8").digest("hex");
 }
@@ -59,6 +77,9 @@ export function computeHarmonicInputIdentity(input: {
   candles: readonly MifCanonicalCandle[];
   qualityInputIdentity: string | null;
   detections: Array<Pick<MifHarmonicDetection, "patternType" | "lifecycle" | "detectionIdentity">>;
+  graphIdentity?: string | null;
+  evaluation?: string | null;
+  cutoff?: number | null;
 }): string {
   const payload = {
     contractId: input.contractId,
@@ -71,6 +92,9 @@ export function computeHarmonicInputIdentity(input: {
     providerSymbol: String(input.providerSymbol || "").trim().toUpperCase(),
     timeframe: String(input.timeframe || "").trim(),
     qualityInputIdentity: input.qualityInputIdentity,
+    graphIdentity: input.graphIdentity ?? null,
+    evaluation: input.evaluation ?? null,
+    cutoff: input.cutoff ?? null,
     detections: input.detections.map((d) => ({
       patternType: d.patternType,
       lifecycle: d.lifecycle,

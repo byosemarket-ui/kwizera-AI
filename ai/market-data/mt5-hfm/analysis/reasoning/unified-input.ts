@@ -162,6 +162,7 @@ function prioritizeMeasurementsForAi(
 function summarizeEvidenceItem(e: MifUnifiedMarketEvidence): Record<string, unknown> {
   return {
     ...(e.fibonacciEvidence ? {fibonacciEvidence:e.fibonacciEvidence} : {}),
+    ...(e.harmonicEvidence ? {harmonicEvidence:e.harmonicEvidence} : {}),
     evidenceId: e.evidenceId,
     evidenceType: e.evidenceType,
     direction: e.direction,

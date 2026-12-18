@@ -112,7 +112,8 @@ function resolvePatternSupport(context: MifOpportunityDetectionContext): Pattern
         result.formingOnly = true;
         continue;
       }
-      if (d.lifecycle === "CONFIRMED") {
+      if (d.lifecycle === "CONFIRMED" && d.eligible === true && d.prz.convergenceOk === true
+          && context.harmonic?.evidence?.eligible === true) {
         if (d.orientation === "BULLISH") result.confirmedBullish = true;
         if (d.orientation === "BEARISH") result.confirmedBearish = true;
       }
@@ -135,6 +136,11 @@ function resolvePatternSupport(context: MifOpportunityDetectionContext): Pattern
       continue;
     }
     if (lifecycle === "CONFIRMED") {
+      const notesOnlyHarmonic = e === harEv && context.harmonic?.evidence?.eligible !== true;
+      if (notesOnlyHarmonic) {
+        result.formingOnly = true;
+        continue;
+      }
       if (
         orientation === "BULLISH"
         || (patternType != null && BULLISH_PATTERNS.has(patternType))

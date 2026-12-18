@@ -53,8 +53,12 @@ export function assembleEvidenceFromProduction(
   for (const ref of input.result.evidenceRefs ?? []) {
     const proof = ref.family === "FIBONACCI" ? input.result.timeframeSnapshots?.find(s =>
       s.fibonacciEvidence?.assessmentId === ref.sourceAssessmentId && s.timeframe === ref.timeframe)?.fibonacciEvidence : undefined;
+    const harProof = ref.family === "HARMONIC_PATTERN" ? input.result.timeframeSnapshots?.find(s =>
+      s.harmonicEvidence?.assessmentId === ref.sourceAssessmentId && s.timeframe === ref.timeframe)?.harmonicEvidence : undefined;
     if (proof && projected.has(proof.assessmentId)) continue;
     if (proof) projected.add(proof.assessmentId);
+    if (harProof && projected.has(harProof.assessmentId)) continue;
+    if (harProof) projected.add(harProof.assessmentId);
     items.push(
       adaptDetectionEvidenceRefToEvidence(ref, {
         providerSymbol: input.result.providerSymbol,
@@ -65,6 +69,7 @@ export function assembleEvidenceFromProduction(
       }),
     );
     if (proof) items[items.length-1]!.fibonacciEvidence = proof;
+    if (harProof) items[items.length-1]!.harmonicEvidence = harProof;
   }
 
   items.push(adaptProductionResultToEvidence(input.result, opts));

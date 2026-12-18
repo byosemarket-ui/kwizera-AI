@@ -143,7 +143,11 @@ export function adaptDetectionEvidenceRefToEvidence(
       sourceAssessmentId: ref.sourceAssessmentId,
     },
   });
-  return ref.fibonacciEvidence ? {...item, fibonacciEvidence: ref.fibonacciEvidence} : item;
+  return {
+    ...item,
+    ...(ref.fibonacciEvidence ? {fibonacciEvidence: ref.fibonacciEvidence} : {}),
+    ...(ref.harmonicEvidence ? {harmonicEvidence: ref.harmonicEvidence} : {}),
+  };
 }
 
 const MAX_RANKED_ITEMS = 24;

@@ -1,6 +1,7 @@
 /**
- * Phase 5C Step 2 — select ordered XABCD pivot windows from existing swings.
+ * Phase 11 — select ordered adjacent XABCD pivot windows.
  * Reuses StructureSwing; does not invent a competing swing detector.
+ * Adjacent-only. Invalid inputs refuse rather than emit a window.
  */
 import type { StructureSwing } from "../../../../../forex-structure/types.js";
 import { confirmedOnly } from "../patterns/geometry.js";
@@ -10,6 +11,11 @@ export interface XabcdWindow {
   orientation: MifHarmonicOrientation;
   pivots: [StructureSwing, StructureSwing, StructureSwing, StructureSwing, StructureSwing];
   allConfirmed: boolean;
+}
+
+export interface XabcdSelectResult {
+  windows: XabcdWindow[];
+  refusal: string | null;
 }
 
 function alternateOk(
@@ -28,12 +34,21 @@ function chronological(a: StructureSwing, b: StructureSwing): boolean {
   return a.time < b.time && a.index < b.index;
 }
 
+function swingAdmissible(s: StructureSwing): boolean {
+  return typeof s.id === "string" && s.id.length > 0
+    && (s.kind === "HIGH" || s.kind === "LOW")
+    && (s.status === "CONFIRMED" || s.status === "PROVISIONAL")
+    && Number.isFinite(s.price)
+    && Number.isFinite(s.time)
+    && Number.isSafeInteger(s.index)
+    && s.index >= 0;
+}
+
 function distinctPrices(pivots: StructureSwing[], tickSize: number | null): boolean {
   const eps = tickSize != null && tickSize > 0 ? tickSize / 2 : 1e-12;
   for (let i = 0; i < pivots.length; i++) {
     for (let j = i + 1; j < pivots.length; j++) {
       if (Math.abs(pivots[i]!.price - pivots[j]!.price) <= eps && pivots[i]!.kind === pivots[j]!.kind) {
-        // Same-kind near-duplicate prices at different times can happen; reject identical time/index.
         if (pivots[i]!.time === pivots[j]!.time || pivots[i]!.index === pivots[j]!.index) {
           return false;
         }
@@ -42,6 +57,29 @@ function distinctPrices(pivots: StructureSwing[], tickSize: number | null): bool
     }
   }
   return true;
+}
+
+function chronologyConflicts(pool: readonly StructureSwing[]): string | null {
+  const ids = new Set<string>();
+  const keys = new Map<string, StructureSwing>();
+  for (const s of pool) {
+    if (!swingAdmissible(s)) return "NONFINITE_OR_UNSAFE_SWING";
+    if (ids.has(s.id)) return "DUPLICATE_SWING_ID";
+    ids.add(s.id);
+    const key = `${s.index}:${s.time}`;
+    const prior = keys.get(key);
+    if (prior && prior.id !== s.id) return "CONFLICTING_SAME_KEY";
+    keys.set(key, s);
+  }
+  for (let i = 1; i < pool.length; i++) {
+    const a = pool[i - 1]!;
+    const b = pool[i]!;
+    if (a.index === b.index && a.kind !== b.kind) return "AMBIGUOUS_SAME_BAR_ORDER";
+    if (!(a.index < b.index && a.time < b.time) && !(a.time === b.time && a.index === b.index && a.id === b.id)) {
+      if (a.index >= b.index || a.time >= b.time) return "NON_INCREASING_CHRONOLOGY";
+    }
+  }
+  return null;
 }
 
 /**
@@ -54,6 +92,20 @@ export function selectXabcdWindows(
   policy: MifHarmonicPolicy,
   opts?: { tickSize?: number | null; includeProvisionalTip?: boolean },
 ): XabcdWindow[] {
+  return selectXabcdWindowsDetailed(swings, policy, opts).windows;
+}
+
+export function selectXabcdWindowsDetailed(
+  swings: readonly StructureSwing[],
+  policy: MifHarmonicPolicy,
+  opts?: { tickSize?: number | null; includeProvisionalTip?: boolean },
+): XabcdSelectResult {
+  if (!Array.isArray(swings) || swings.length > (policy.maxSwings ?? 1200)) {
+    return { windows: [], refusal: "SWING_INPUT_CAP" };
+  }
+  if (swings.some((s) => !swingAdmissible(s))) {
+    return { windows: [], refusal: "NONFINITE_OR_UNSAFE_SWING" };
+  }
   const confirmed = confirmedOnly(swings);
   let pool = confirmed;
   if (opts?.includeProvisionalTip) {
@@ -61,7 +113,6 @@ export function selectXabcdWindows(
       .filter((s) => s.status === "PROVISIONAL")
       .slice()
       .sort((a, b) => (a.time !== b.time ? a.time - b.time : a.index - b.index));
-    // Only the latest provisional may tip D; XABC must remain confirmed.
     const lastProv = tip[tip.length - 1];
     if (lastProv && !confirmed.some((c) => c.id === lastProv.id)) {
       pool = [...confirmed, lastProv].sort((a, b) =>
@@ -69,6 +120,8 @@ export function selectXabcdWindows(
       );
     }
   }
+  const conflict = chronologyConflicts(pool);
+  if (conflict) return { windows: [], refusal: conflict };
 
   const out: XabcdWindow[] = [];
   const minBars = policy.minBarsBetweenPivots;
@@ -95,16 +148,13 @@ export function selectXabcdWindows(
       }
       if (!ok) continue;
       if (!distinctPrices([...seq], tickSize)) continue;
-
-      // XABC must be confirmed; only D may be provisional when includeProvisionalTip.
       const xabcConfirmed = seq.slice(0, 4).every((s) => s.status === "CONFIRMED");
       if (!xabcConfirmed) continue;
-
       const allConfirmed = seq.every((s) => s.status === "CONFIRMED");
       out.push({ orientation, pivots: [...seq] as XabcdWindow["pivots"], allConfirmed });
     }
   }
-  return out;
+  return { windows: out, refusal: null };
 }
 
 export function swingToHarmonicPivot(

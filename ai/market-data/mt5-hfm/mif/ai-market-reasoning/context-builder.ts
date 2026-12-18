@@ -138,6 +138,7 @@ export function buildMifAiReasoningContext(
     candidateId: focusCand?.candidateId ?? null,
   };
   const projectedFib = new Set<string>();
+  const projectedHar = new Set<string>();
   const evidenceSummaries = evidence.map((e: MifDetectionEvidenceRef) => {
     const measurements = Array.isArray(e.measurements) ? e.measurements : [];
     const graphIdentity =
@@ -177,6 +178,8 @@ export function buildMifAiReasoningContext(
         availability != null ? String(availability) : null,
       ...(e.fibonacciEvidence && !projectedFib.has(e.fibonacciEvidence.assessmentId)
         && projectedFib.add(e.fibonacciEvidence.assessmentId) ? {fibonacciEvidence:e.fibonacciEvidence} : {}),
+      ...(e.harmonicEvidence && !projectedHar.has(e.harmonicEvidence.assessmentId)
+        && projectedHar.add(e.harmonicEvidence.assessmentId) ? {harmonicEvidence:e.harmonicEvidence} : {}),
       ...(producerHints ? { producerHints } : {}),
     };
   });

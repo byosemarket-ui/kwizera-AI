@@ -14,6 +14,7 @@ import { MIF_PROVIDER_ID } from "../canonical/types.js";
 import type { MifCanonicalCandle } from "../canonical/candle.js";
 import { assessMifFibonacci } from "../analysis/fibonacci/assess-fibonacci.js";
 import { assessMifHarmonicPatterns } from "../analysis/harmonics/assess-harmonic-patterns.js";
+import { projectTypedHarmonicEvidence } from "../analysis/harmonics/typed-harmonic-evidence.js";
 import { assessMifLiquidityReference } from "../analysis/liquidity-reference/assess-liquidity-reference.js";
 import { assessMifMarketStructure } from "../analysis/market-structure/assess-market-structure.js";
 import {
@@ -351,6 +352,10 @@ function assessOneTf(input: {
     currentContext: input.pressureCurrentContext,
   });
   const harmonic = assessMifHarmonicPatterns({
+    evaluation: input.fibCatalog?.historical ? "HISTORICAL_AS_OF" : "LIVE",
+    currentContext: input.pressureCurrentContext, catalog: input.fibCatalog, instrument: input.instrument,
+    graph: marketStructure.canonicalSwingGraph, openSchedule: input.openSchedule,
+    expectedIntervalAuthority: input.expectedIntervalAuthority,
     candles: [...input.candles],
     providerSymbol: input.symbol,
     timeframe: input.timeframe,
@@ -837,6 +842,7 @@ export function runMifHfmOpportunityPipelineFromSeries(
         ],
         fibonacciStatus: bundle.fibonacci.status,
         fibonacciEvidence:bundle.fibonacci.evidence,
+        harmonicEvidence: projectTypedHarmonicEvidence(bundle.harmonic) ?? undefined,
         chartPatternsStatus: bundle.chartPatterns.status,
         harmonicStatus: bundle.harmonic.status,
         unifiedStatus: bundle.unified.status,

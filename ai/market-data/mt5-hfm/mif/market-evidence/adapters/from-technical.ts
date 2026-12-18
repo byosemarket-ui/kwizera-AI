@@ -1,5 +1,6 @@
 import type { MifFibonacciAssessment } from "../../analysis/fibonacci/types.js";
 import type { MifHarmonicAssessment } from "../../analysis/harmonics/types.js";
+import { projectTypedHarmonicEvidence } from "../../analysis/harmonics/typed-harmonic-evidence.js";
 import type { MifMtfRelationshipsAssessment, MifMtfDirection } from "../../analysis/mtf-relationships/types.js";
 import type {
   MifChartPatternAssessment,
@@ -270,8 +271,11 @@ export function adaptHarmonicsToEvidence(
   assessment: MifHarmonicAssessment,
   opts?: { analysisId?: string | null; runId?: string | null; snapshotId?: string | null },
 ): MifUnifiedMarketEvidence[] {
+  const typed = projectTypedHarmonicEvidence(assessment);
   return assessment.detections.slice(0, MAX_PATTERN_DETECTIONS).map((det) => {
-    const direction = mapBuySellToDirection(det.orientation);
+    const eligibleVote = det.eligible === true && det.lifecycle === "CONFIRMED" && det.prz.convergenceOk === true
+      && assessment.evidence?.eligible === true;
+    const direction = eligibleVote ? mapBuySellToDirection(det.orientation) : "NEUTRAL";
     const levels: MifEvidenceLevel[] = [];
     if (det.prz.low != null) {
       levels.push({
@@ -292,7 +296,7 @@ export function adaptHarmonicsToEvidence(
       });
     }
 
-    return buildUnifiedEvidence({
+    const item = buildUnifiedEvidence({
       sourceEngine: assessment.engineId,
       engineVersion: assessment.engineVersion,
       evidenceType: "HARMONIC_PATTERN",
@@ -304,7 +308,12 @@ export function adaptHarmonicsToEvidence(
       observedAt: assessment.assessmentTimestamp,
       candleStatus: null,
       warnings: [...assessment.warningCodes, ...assessment.blockingCodes].slice(0, 40).map(String),
-      limitations: ["Harmonic PRZ reference — not a reversal guarantee"],
+      limitations: [
+        "Harmonic PRZ reference — not a reversal guarantee",
+        det.lifecycle === "CONFIRMED"
+          ? "CONFIRMED is CLOSED reaction beyond D toward A — not proven PRZ reversal"
+          : "FORMING/FAILED/INVALIDATED/ineligible harmonics are not directional votes",
+      ],
       levels,
       measurements: [
         { id: "patternType", name: "patternType", value: det.patternType, unit: null, note: null },
@@ -350,6 +359,7 @@ export function adaptHarmonicsToEvidence(
         orientation: det.orientation,
       },
     });
+    return typed ? { ...item, harmonicEvidence: typed } : item;
   });
 }
 

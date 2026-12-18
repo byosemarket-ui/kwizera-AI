@@ -1,5 +1,5 @@
 /**
- * Phase 5C Step 2 — harmonic pattern types (kwizera.mif.harmonic-patterns.v1).
+ * Phase 11 — harmonic pattern types (kwizera.mif.harmonic-patterns.v2).
  */
 import type { MifCanonicalInstrument } from "../../canonical/instrument.js";
 import type { MifProviderId, MifSafetyFlags } from "../../canonical/types.js";
@@ -28,6 +28,10 @@ export type MifHarmonicAssessmentStatus =
   | "INSUFFICIENT_DATA";
 
 export type MifHarmonicOrientation = "BULLISH" | "BEARISH";
+
+export type MifHarmonicReactionBasis =
+  | "CLOSED_REACTION_BEYOND_D_TOWARD_A"
+  | "NONE";
 
 export interface MifHarmonicRatioRange {
   /** Inclusive lower bound (null = exact target uses ±exactTol). */
@@ -65,6 +69,8 @@ export interface MifHarmonicPolicy {
   minPrzProjections: number;
   patternRatios: readonly MifHarmonicPatternRatioPolicy[];
   maxDetections: number;
+  /** Hard cap on swings admitted into XABCD search. Excess withholds; no silent truncation. */
+  maxSwings: number;
 }
 
 export interface MifHarmonicPolicyValidation {
@@ -80,14 +86,21 @@ export interface MifHarmonicPivotRef {
   timeSec: number;
   index: number;
   status: "CONFIRMED" | "PROVISIONAL";
+  sourceCandleId?: string | null;
+  confirmationIndex?: number | null;
+  confirmationCloseUtc?: number | null;
+  usableUtc?: number | null;
 }
 
 export interface MifHarmonicRatioMeasurement {
   id: "AB_XA" | "BC_AB" | "CD_BC" | "AD_XA" | "CD_XC";
-  measured: number;
+  measured: number | null;
+  numerator: number | null;
+  denominator: number | null;
   expectedMin: number | null;
   expectedMax: number | null;
   expectedExact: number | null;
+  exactTol: number;
   deviation: number | null;
   passed: boolean;
 }
@@ -113,6 +126,14 @@ export interface MifHarmonicDetection {
   prz: MifHarmonicPrz;
   geometryFit: number;
   detectionIdentity: string;
+  eligible: boolean;
+  referenceOnly: boolean;
+  reactionBasis: MifHarmonicReactionBasis;
+  /** Generic CONFIRMED is never a proven PRZ reversal. */
+  przReversalConfirmed: false;
+  przInteractionObserved: false;
+  usableUtc: number | null;
+  geometryId: string;
 }
 
 export interface MifHarmonicFinding {
@@ -145,6 +166,7 @@ export interface MifHarmonicAssessment extends MifSafetyFlags {
   scope: "step2-harmonic-patterns";
   assessmentId: string;
   inputIdentity: string;
+  traceId?: string;
   providerId: MifProviderId;
   providerSymbol: string;
   timeframe: string;
@@ -162,6 +184,7 @@ export interface MifHarmonicAssessment extends MifSafetyFlags {
   blockingCodes: MifHarmonicReasonCode[];
   diagnostics: MifHarmonicDiagnostics;
   diagnosticsSummary: string;
+  evidence?: import("./authority.js").HarmonicEvidence;
   doesNotApproveAiReasoning: true;
   analyticalHarmonicInformationOnly: true;
 }

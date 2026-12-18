@@ -171,6 +171,8 @@ jobs:
           tests/unit/ai/market-data/mt5-hfm-mif-closure-session-levels.test.ts
           tests/unit/ai/market-data/mt5-hfm-phase9-od-readonly.test.ts
           tests/unit/ai/market-data/mt5-hfm-phase10-fibonacci.test.ts
+          tests/unit/ai/market-data/mt5-hfm-mif-phase5c-step2-harmonics.test.ts
+          tests/unit/ai/market-data/mt5-hfm-phase11-harmonics.test.ts
           tests/unit/ai/market-data/mt5-hfm-analysis-phase5-unified-ai.test.ts
           tests/unit/ai/market-data/mt5-hfm-mif-phase5c-step1a-fibonacci.test.ts
           tests/unit/ai/market-data/mt5-hfm-engine3-remediation.test.ts
