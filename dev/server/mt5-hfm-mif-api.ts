@@ -4477,6 +4477,10 @@ export async function handleMt5HfmMifApi(
           ),
         });
         const harmonic = assessMifHarmonicPatterns({
+          evaluation: "LIVE", catalog: fibSource?.catalog, instrument: fibSource?.instrument,
+          graph: marketStructure.canonicalSwingGraph, expectedIntervalAuthority: fibSource?.session,
+          currentContext: pressureCurrentContext(adaptHfmHistoricalBars(hist.bars,{symbol,timeframe:tf}).candles,
+            hist.freshness, getHfmQuoteService().getQuote(symbol)?.status ?? null),
           candles, providerSymbol: symbol, timeframe: tf, quality, assessmentTimestamp,
         });
         const unified = assessMifUnifiedChartAnalysis({

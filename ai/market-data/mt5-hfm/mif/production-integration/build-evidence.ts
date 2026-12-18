@@ -1,4 +1,6 @@
 import { applicableFib } from "../analysis/fibonacci/authority.js";
+import { applicableHarmonic } from "../analysis/harmonics/authority.js";
+import { projectTypedHarmonicEvidence } from "../analysis/harmonics/typed-harmonic-evidence.js";
 /**
  * Phase 5D.5/5D.6 — project assessments into strategy evidence refs.
  * Prefers dedicated 5D.6 engines (structure/S-R/liquidity/momentum) over regime projections.
@@ -464,6 +466,7 @@ function usableQuality(q: QualityStatus): boolean {
 
 function ref(partial: {
   fibonacciEvidence?: MifDetectionEvidenceRef["fibonacciEvidence"];
+  harmonicEvidence?: MifDetectionEvidenceRef["harmonicEvidence"];
   evidenceId: string;
   family: MifEvidenceFamily;
   presence: MifEvidencePresence;
@@ -485,6 +488,7 @@ function ref(partial: {
 }): MifDetectionEvidenceRef {
   return {
     ...(partial.fibonacciEvidence ? {fibonacciEvidence:partial.fibonacciEvidence} : {}),
+    ...(partial.harmonicEvidence ? {harmonicEvidence:partial.harmonicEvidence} : {}),
     evidenceId: partial.evidenceId,
     family: partial.family,
     presence: partial.presence,
@@ -698,9 +702,10 @@ export function buildProductionEvidenceRefs(
     && usableQuality(geoQ)
     && (input.chartPatterns.detections?.length ?? 0) > 0;
 
-  const harmonicDetectionCount = input.harmonic?.detections?.length ?? 0;
+  const harmonicDetectionCount = input.harmonic?.detections?.filter((d) => d.eligible && d.prz.convergenceOk).length ?? 0;
   const harPresent =
-    !!input.harmonic && usableQuality(harQ) && harmonicDetectionCount > 0;
+    !!input.harmonic && applicableHarmonic(input.harmonic, input.integrity?.providerSymbol, tf, ts)
+    && usableQuality(harQ) && harmonicDetectionCount > 0;
 
   const structurePartialPresent =
     regimePresent
@@ -944,7 +949,7 @@ export function buildProductionEvidenceRefs(
             sourcePolicyVersion = input.harmonic!.policyVersion;
             sourceAssessmentId = input.harmonic!.assessmentId;
             sourceInputIdentity = input.harmonic!.inputIdentity;
-            notes = `harmonic detections=${harmonicDetectionCount}; status=${input.harmonic!.status}`;
+            notes = `harmonic detections=${harmonicDetectionCount}; status=${input.harmonic!.status}; eligible=${input.harmonic!.evidence?.eligible === true}; reactionBasis=CLOSED_REACTION_BEYOND_D_TOWARD_A; przReversalConfirmed=false`;
           } else if (input.harmonic) {
             presence = "ABSENT";
             qualityStatus = harQ;
@@ -1942,6 +1947,7 @@ export function buildProductionEvidenceRefs(
     out.push(
       ref({
         fibonacciEvidence:family === "FIBONACCI" ? input.fibonacci?.evidence : undefined,
+        harmonicEvidence:family === "HARMONIC_PATTERN" ? projectTypedHarmonicEvidence(input.harmonic) : undefined,
         evidenceId: req.evidenceId,
         family,
         presence,

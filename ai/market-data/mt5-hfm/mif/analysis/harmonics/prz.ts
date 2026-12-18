@@ -1,13 +1,13 @@
 /**
- * Phase 5C Step 2 — Potential Reversal Zone from Fibonacci projections.
- * Analytical reference only — not a reversal guarantee or entry instruction.
+ * Phase 11 — Potential Reversal Zone from Fibonacci projections.
+ * Preserves midpoint-projection min/max union (AD/CD, plus Shark XC).
+ * Convergence is a mandatory eligibility gate. Analytical reference only.
  */
 import type { MifHarmonicOrientation, MifHarmonicPatternRatioPolicy, MifHarmonicPrz } from "./types.js";
 import type { PivotPrices } from "./measure-ratios.js";
 
 function projectAd(prices: PivotPrices, ratio: number, orientation: MifHarmonicOrientation): number {
   const xa = Math.abs(prices.a - prices.x);
-  // Bullish D below A by AD*XA; Bearish D above A.
   return orientation === "BULLISH" ? prices.a - ratio * xa : prices.a + ratio * xa;
 }
 
@@ -17,10 +17,22 @@ function projectCd(prices: PivotPrices, ratio: number, orientation: MifHarmonicO
 }
 
 function midOrExact(range: { min: number | null; max: number | null; exact: number | null }): number | null {
-  if (range.exact != null) return range.exact;
-  if (range.min != null && range.max != null) return (range.min + range.max) / 2;
+  if (range.exact != null) return Number.isFinite(range.exact) ? range.exact : null;
+  if (range.min != null && range.max != null && Number.isFinite(range.min) && Number.isFinite(range.max)) {
+    return (range.min + range.max) / 2;
+  }
   return null;
 }
+
+const EMPTY: MifHarmonicPrz = {
+  low: null,
+  high: null,
+  width: null,
+  widthAtr: null,
+  contributingProjections: [],
+  convergenceOk: false,
+  analyticalReferenceOnly: true,
+};
 
 /**
  * PRZ from AD and CD (and CD/XC for Shark) target projections.
@@ -34,21 +46,23 @@ export function computePrz(input: {
   maxPrzWidthAtr: number;
   minPrzProjections: number;
 }): MifHarmonicPrz {
+  if (![input.prices.x, input.prices.a, input.prices.b, input.prices.c, input.prices.d].every(Number.isFinite)) {
+    return EMPTY;
+  }
+  if (!(input.atr > 0) || !Number.isFinite(input.atr) || !(input.maxPrzWidthAtr > 0) || !Number.isFinite(input.maxPrzWidthAtr)) {
+    return EMPTY;
+  }
   const projections: Array<{ id: string; price: number }> = [];
   const adTarget = midOrExact(input.ratioPolicy.adOfXa);
   const cdTarget = midOrExact(input.ratioPolicy.cdOfBc);
 
   if (adTarget != null) {
-    projections.push({
-      id: "AD_XA_PROJ",
-      price: projectAd(input.prices, adTarget, input.orientation),
-    });
+    const price = projectAd(input.prices, adTarget, input.orientation);
+    if (Number.isFinite(price)) projections.push({ id: "AD_XA_PROJ", price });
   }
   if (cdTarget != null) {
-    projections.push({
-      id: "CD_BC_PROJ",
-      price: projectCd(input.prices, cdTarget, input.orientation),
-    });
+    const price = projectCd(input.prices, cdTarget, input.orientation);
+    if (Number.isFinite(price)) projections.push({ id: "CD_BC_PROJ", price });
   }
   if (input.ratioPolicy.cdOfXc) {
     const xcTarget = midOrExact(input.ratioPolicy.cdOfXc);
@@ -58,37 +72,33 @@ export function computePrz(input: {
         input.orientation === "BULLISH"
           ? input.prices.c - xcTarget * xc
           : input.prices.c + xcTarget * xc;
-      projections.push({ id: "CD_XC_PROJ", price });
+      if (Number.isFinite(price)) projections.push({ id: "CD_XC_PROJ", price });
     }
   }
 
-  // Also include observed D as a measured point (not a projection), for width context only —
-  // do not count it as a contributing projection for convergence.
   if (projections.length < input.minPrzProjections) {
-    return {
-      low: null,
-      high: null,
-      width: null,
-      widthAtr: null,
-      contributingProjections: projections,
-      convergenceOk: false,
-      analyticalReferenceOnly: true,
-    };
+    return { ...EMPTY, contributingProjections: projections };
   }
 
-  const prices = projections.map((p) => p.price).filter((p) => Number.isFinite(p));
+  const prices = projections.map((p) => p.price);
+  if (prices.some((p) => !Number.isFinite(p))) {
+    return { ...EMPTY, contributingProjections: projections };
+  }
   const low = Math.min(...prices);
   const high = Math.max(...prices);
   const width = high - low;
-  const widthAtr = input.atr > 0 ? width / input.atr : null;
+  if (![low, high, width].every(Number.isFinite) || width < 0) {
+    return { ...EMPTY, contributingProjections: projections };
+  }
+  const widthAtr = width / input.atr;
   const convergenceOk =
-    widthAtr != null && widthAtr <= input.maxPrzWidthAtr && projections.length >= input.minPrzProjections;
+    Number.isFinite(widthAtr) && widthAtr <= input.maxPrzWidthAtr && projections.length >= input.minPrzProjections;
 
   return {
     low,
     high,
     width,
-    widthAtr,
+    widthAtr: Number.isFinite(widthAtr) ? widthAtr : null,
     contributingProjections: projections,
     convergenceOk,
     analyticalReferenceOnly: true,

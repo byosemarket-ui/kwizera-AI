@@ -241,6 +241,7 @@ function fromGeometricDetection(
 function fromHarmonicDetection(
   d: MifHarmonicDetection,
   evidenceId: string | null,
+  assessmentEligible: boolean,
 ): ResolvedPattern {
   const przOk =
     d.prz.low != null
@@ -251,6 +252,10 @@ function fromHarmonicDetection(
     d.pivots.length === 5
     && d.pivots.every((p) => p.role === "X" || p.role === "A" || p.role === "B" || p.role === "C" || p.role === "D")
     && d.allRequiredRatiosPassed;
+  const confirmedEligible = assessmentEligible
+    && d.lifecycle === "CONFIRMED"
+    && d.eligible === true
+    && d.prz.convergenceOk === true;
 
   return {
     family: "HARMONIC",
@@ -258,9 +263,14 @@ function fromHarmonicDetection(
     patternId: d.detectionIdentity,
     orientation: d.orientation,
     confirmationDirection: null,
-    confirmationMet: d.lifecycle === "CONFIRMED",
-    sourceLifecycle: d.lifecycle,
-    completionState: mapCompletionState(d.lifecycle, null, d.lifecycle === "CONFIRMED", null),
+    confirmationMet: confirmedEligible,
+    sourceLifecycle: confirmedEligible ? d.lifecycle : (d.lifecycle === "CONFIRMED" ? "FORMING" : d.lifecycle),
+    completionState: mapCompletionState(
+      confirmedEligible ? d.lifecycle : (d.lifecycle === "CONFIRMED" ? "FORMING" : d.lifecycle),
+      null,
+      confirmedEligible,
+      null,
+    ),
     przValid: przOk,
     przTouched: null,
     xabcdValid: xabcdOk,
@@ -324,7 +334,11 @@ function collectPatterns(context: MifOpportunityDetectionContext): ResolvedPatte
   }
   if (context.harmonic?.detections?.length) {
     for (const d of context.harmonic.detections) {
-      out.push(fromHarmonicDetection(d, harEv?.evidenceId ?? "pc.harmonic"));
+      out.push(fromHarmonicDetection(
+        d,
+        harEv?.evidenceId ?? "pc.harmonic",
+        context.harmonic.evidence?.eligible === true,
+      ));
     }
   }
 
@@ -527,8 +541,18 @@ function evaluatePatternCompletion(context: MifOpportunityDetectionContext): {
     };
   }
 
-  // Harmonic-specific gates.
+  // Harmonic-specific gates. Notes-only v1 CONFIRMED is untrusted.
   if (actionable.family === "HARMONIC") {
+    const harmonicEligible = context.harmonic?.evidence?.eligible === true
+      && (context.harmonic.detections ?? []).some((d) =>
+        d.eligible === true && d.lifecycle === "CONFIRMED" && d.prz.convergenceOk === true);
+    if (actionable.completionState === "CONFIRMED" && !harmonicEligible) {
+      return {
+        candidate: null,
+        warnings: [...warnings, "harmonic v2 eligibility required"],
+        diagnostics: "notes-only or ineligible harmonic CONFIRMED cannot complete",
+      };
+    }
     if (actionable.xabcdValid === false) {
       return {
         candidate: null,

@@ -1,7 +1,10 @@
 /**
- * Phase 5C Step 2 — evaluate an explicit XABCD candidate (testable without swings).
+ * Phase 11 — evaluate an explicit XABCD candidate (testable without swings).
+ * Non-convergent ratio-fit geometry is retained as reference-only, not eligible.
  */
+import { createHash } from "node:crypto";
 import type { StructureCandle } from "../../../../../forex-structure/types.js";
+import { stableSerialize } from "../../quality/stable-identity.js";
 import { evaluateHarmonicLifecycle } from "./lifecycle.js";
 import { findMatchingPatternTypes } from "./measure-ratios.js";
 import { computePrz } from "./prz.js";
@@ -24,13 +27,17 @@ export function evaluateHarmonicCandidate(input: {
   candles: readonly StructureCandle[];
   allowConfirmed: boolean;
   structureInvalidated?: boolean;
+  authorityBound?: boolean;
 }): MifHarmonicDetection[] {
   const roles = ["X", "A", "B", "C", "D"] as const;
   if (input.pivots.length !== 5) return [];
   for (let i = 0; i < 5; i++) {
-    if (input.pivots[i]?.role !== roles[i]) return [];
+    const p = input.pivots[i];
+    if (p?.role !== roles[i]) return [];
+    if (!p || !Number.isFinite(p.price) || !Number.isFinite(p.timeSec) || !Number.isSafeInteger(p.index) || p.index < 0) {
+      return [];
+    }
   }
-  // Chronology + alternation
   for (let i = 0; i < 4; i++) {
     const a = input.pivots[i]!;
     const b = input.pivots[i + 1]!;
@@ -68,6 +75,13 @@ export function evaluateHarmonicCandidate(input: {
       candles: input.candles,
       allowConfirmed: input.allowConfirmed,
     });
+    const geometryId = createHash("sha256").update(stableSerialize({
+      patternType: m.patternType,
+      orientation: input.orientation,
+      pivots: input.pivots.map((p) => ({ swingId: p.swingId, role: p.role, price: p.price, index: p.index, timeSec: p.timeSec })),
+      ratios: m.ratios,
+      prz: { low: prz.low, high: prz.high, projections: prz.contributingProjections, convergenceOk: prz.convergenceOk },
+    }), "utf8").digest("hex");
     const detectionIdentity = computeHarmonicDetectionIdentity({
       patternType: m.patternType,
       orientation: input.orientation,
@@ -77,7 +91,12 @@ export function evaluateHarmonicCandidate(input: {
       policyVersion: input.policy.policyVersion,
       engineVersion: MIF_HARMONIC_PATTERNS_ENGINE_VERSION,
       confirmationCandleOpenTimeSec: life.confirmationCandleOpenTimeSec,
+      geometryId,
     });
+    const eligible = input.authorityBound === true
+      && life.lifecycle === "CONFIRMED"
+      && prz.convergenceOk
+      && m.allRequiredRatiosPassed;
     out.push({
       patternType: m.patternType,
       orientation: input.orientation,
@@ -88,6 +107,13 @@ export function evaluateHarmonicCandidate(input: {
       prz,
       geometryFit: m.geometryFit,
       detectionIdentity,
+      eligible,
+      referenceOnly: !eligible,
+      reactionBasis: life.reactionBasis,
+      przReversalConfirmed: false,
+      przInteractionObserved: false,
+      usableUtc: input.pivots.find((p) => p.role === "D")?.usableUtc ?? null,
+      geometryId,
     });
   }
   return out;

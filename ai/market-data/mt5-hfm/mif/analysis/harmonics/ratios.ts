@@ -1,7 +1,11 @@
 /**
- * Phase 5C Step 2 — versioned harmonic Fibonacci ratio tables (Carney-style).
+ * Phase 5C Step 2 / Phase 11 — versioned harmonic Fibonacci ratio tables.
  * Ranges are explicit policy inputs — not universal market laws.
  * Exact ratios use exactTol rather than silent rounding.
+ *
+ * Shark project convention (P11-F015, owner-preserved): XABCD labels plus
+ * required CD/XC. This is not rewritten to 0-X-A-B-C and is not claimed
+ * equivalent to every external Shark definition.
  */
 import type { MifHarmonicPatternRatioPolicy, MifHarmonicRatioRange } from "./types.js";
 
@@ -13,7 +17,7 @@ function band(min: number, max: number): MifHarmonicRatioRange {
   return { min, max, exact: null, exactTol: 0 };
 }
 
-/** Built-in ratio policies for mif-hfm-harmonic-patterns@1.0.0 */
+/** Built-in ratio policies. Numerical bands remain MIF_HARMONIC_RATIO_TABLE_V1. */
 export const MIF_HARMONIC_RATIO_TABLE_V1: readonly MifHarmonicPatternRatioPolicy[] = [
   {
     patternType: "GARTLEY",
@@ -53,7 +57,33 @@ export const MIF_HARMONIC_RATIO_TABLE_V1: readonly MifHarmonicPatternRatioPolicy
   },
 ];
 
-export function ratioPasses(measured: number, range: MifHarmonicRatioRange): {
+/**
+ * Inclusive comparison slack tied to IEEE representable inputs.
+ * This does not widen Carney/project bands; it only absorbs ulp error at exact endpoints.
+ */
+export function harmonicRatioCompareEpsilon(measured: number, bound: number): number {
+  const scale = Math.max(1, Math.abs(measured), Math.abs(bound));
+  return 64 * Number.EPSILON * scale;
+}
+
+/**
+ * Reconstruction slack from admitted IEEE prices.
+ * Bound is derived from price magnitude and the ratio denominator; it does not widen policy bands.
+ */
+export function harmonicRatioReconstructionSlack(
+  prices: readonly number[],
+  denominator: number | null,
+  measured: number | null,
+  bound: number,
+): number {
+  const base = harmonicRatioCompareEpsilon(measured ?? 0, bound);
+  if (denominator == null || !(denominator > 0) || measured == null || !Number.isFinite(measured)) return base;
+  const mag = Math.max(1, ...prices.filter((p) => Number.isFinite(p)).map((p) => Math.abs(p)));
+  const recon = (32 * Number.EPSILON * mag * (1 + Math.abs(measured))) / denominator;
+  return Math.max(base, recon);
+}
+
+export function ratioPasses(measured: number, range: MifHarmonicRatioRange, slack?: number): {
   passed: boolean;
   deviation: number | null;
 } {
@@ -61,11 +91,20 @@ export function ratioPasses(measured: number, range: MifHarmonicRatioRange): {
     return { passed: false, deviation: null };
   }
   if (range.exact != null) {
+    if (!Number.isFinite(range.exact) || !Number.isFinite(range.exactTol) || range.exactTol < 0) {
+      return { passed: false, deviation: null };
+    }
     const deviation = Math.abs(measured - range.exact);
-    return { passed: deviation <= range.exactTol, deviation };
+    const eps = slack ?? harmonicRatioCompareEpsilon(measured, range.exact);
+    return { passed: deviation <= range.exactTol + eps, deviation };
   }
   if (range.min != null && range.max != null) {
-    const passed = measured >= range.min && measured <= range.max;
+    if (!Number.isFinite(range.min) || !Number.isFinite(range.max) || range.min > range.max) {
+      return { passed: false, deviation: null };
+    }
+    const epsLo = slack ?? harmonicRatioCompareEpsilon(measured, range.min);
+    const epsHi = slack ?? harmonicRatioCompareEpsilon(measured, range.max);
+    const passed = measured + epsLo >= range.min && measured - epsHi <= range.max;
     const deviation = passed
       ? 0
       : measured < range.min
@@ -77,8 +116,16 @@ export function ratioPasses(measured: number, range: MifHarmonicRatioRange): {
 }
 
 export function legRatio(from: number, to: number, baseFrom: number, baseTo: number): number | null {
+  if (![from, to, baseFrom, baseTo].every(Number.isFinite)) return null;
   const leg = Math.abs(to - from);
   const base = Math.abs(baseTo - baseFrom);
-  if (!(base > 0) || !Number.isFinite(leg)) return null;
-  return leg / base;
+  if (!(base > 0) || !Number.isFinite(leg) || !Number.isFinite(base)) return null;
+  const ratio = leg / base;
+  return Number.isFinite(ratio) ? ratio : null;
+}
+
+export function legLength(from: number, to: number): number | null {
+  if (![from, to].every(Number.isFinite)) return null;
+  const leg = Math.abs(to - from);
+  return Number.isFinite(leg) ? leg : null;
 }

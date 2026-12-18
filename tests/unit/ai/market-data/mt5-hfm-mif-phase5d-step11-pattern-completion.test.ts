@@ -143,6 +143,23 @@ function pcContext(over: Partial<MifOpportunityDetectionContext> = {}): MifOppor
   };
 }
 
+function eligibleHarmonic(orientation: "BULLISH" | "BEARISH", patternType: "GARTLEY" | "BAT" | "BUTTERFLY" | "CRAB" | "SHARK") {
+  const pivots = (["X", "A", "B", "C", "D"] as const).map((role, i) => ({
+    role, swingId: `${role}:${i}`, kind: (i % 2 === 0 ? (orientation === "BULLISH" ? "LOW" : "HIGH") : (orientation === "BULLISH" ? "HIGH" : "LOW")) as "HIGH" | "LOW",
+    price: 100 + i, timeSec: 1_700_000_000 + i * 3600, index: i * 5, status: "CONFIRMED" as const,
+  }));
+  return {
+    evidence: { eligible: true },
+    detections: [{
+      patternType, orientation, lifecycle: "CONFIRMED", pivots, ratios: [], allRequiredRatiosPassed: true,
+      prz: { low: 102.14, high: 102.445, width: 0.305, widthAtr: 0.3, contributingProjections: [], convergenceOk: true, analyticalReferenceOnly: true },
+      geometryFit: 1, detectionIdentity: "HAR_1", eligible: true, referenceOnly: false,
+      reactionBasis: "CLOSED_REACTION_BEYOND_D_TOWARD_A", przReversalConfirmed: false, przInteractionObserved: false,
+      usableUtc: 1_700_020_000, geometryId: "g1",
+    }],
+  };
+}
+
 function harmonicEvidence(over: {
   lifecycle?: string;
   orientation?: string;
@@ -219,6 +236,7 @@ describe("Phase 5D Step11 — geometric and harmonic completions", () => {
 
   it("produces BUY on valid bullish harmonic confirmation", () => {
     const ctx = pcContext({
+      harmonic: eligibleHarmonic("BULLISH", "BAT") as never,
       evidence: harmonicEvidence({ orientation: "BULLISH", patternType: "BAT" }),
       evidenceSummary: baseSummary({
         evidence: [
@@ -248,6 +266,7 @@ describe("Phase 5D Step11 — geometric and harmonic completions", () => {
 
   it("produces SELL on valid bearish harmonic confirmation", () => {
     const ctx = pcContext({
+      harmonic: eligibleHarmonic("BEARISH", "CRAB") as never,
       evidence: harmonicEvidence({ orientation: "BEARISH", patternType: "CRAB" }),
       evidenceSummary: baseSummary({
         regimeDirection: "DOWN",

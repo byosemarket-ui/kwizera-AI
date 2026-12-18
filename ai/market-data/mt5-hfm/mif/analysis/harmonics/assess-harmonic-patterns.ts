@@ -1,6 +1,7 @@
 /**
- * Phase 5C Step 2 — assessMifHarmonicPatterns public entry.
+ * Phase 11 — assessMifHarmonicPatterns public entry.
  * Deterministic harmonic XABCD patterns only. No LLM. No execution.
+ * Strict LIVE/HISTORICAL_AS_OF consumes admitted observations and the A1 graph.
  */
 import { DEFAULT_STRUCTURE_PARAMS, mergeStructureParams } from "../../../../../forex-structure/params.js";
 import { detectSwings } from "../../../../../forex-structure/swings.js";
@@ -15,18 +16,26 @@ import {
   evaluateMifAnalyticalQualityGate,
   type MifQualityGateSource,
 } from "../quality/assessment-quality-gate.js";
+import { qualityAssessmentSeriesMatches } from "../quality/quality-series-bind.js";
+import { graphSwingsToStructureSwings } from "../market-structure/swing-graph.js";
 import { resolvePatternAtr } from "../patterns/atr.js";
 import {
   MIF_HAR_ADAPTER_BLOCKED,
+  MIF_HAR_ADMISSION_DENIED,
   MIF_HAR_ATR_UNAVAILABLE,
+  MIF_HAR_DETECTIONS_CAP,
+  MIF_HAR_GRAPH_NOT_APPLICABLE,
   MIF_HAR_INSUFFICIENT_SWINGS,
   MIF_HAR_NO_CANDIDATES,
   MIF_HAR_OK,
   MIF_HAR_POLICY_INVALID,
   MIF_HAR_POLICY_UNAVAILABLE,
+  MIF_HAR_PRZ_NONCONVERGENT,
   MIF_HAR_QUALITY_BLOCKED,
   MIF_HAR_QUALITY_DISALLOWS_CONFIRMED,
   MIF_HAR_QUALITY_MISSING,
+  MIF_HAR_QUALITY_SERIES_MISMATCH,
+  MIF_HAR_SELECTOR_INVALID,
   type MifHarmonicReasonCode,
 } from "./codes.js";
 import {
@@ -45,11 +54,16 @@ import {
   validateMifHarmonicPolicy,
   type MifHarmonicPolicyRegistry,
 } from "./policies.js";
-import { selectXabcdWindows, swingToHarmonicPivot } from "./select-xabcd.js";
+import { selectXabcdWindowsDetailed, swingToHarmonicPivot } from "./select-xabcd.js";
 import {
   compareHarmonicDetections,
   computeHarmonicInputIdentity,
 } from "./stable-identity.js";
+import {
+  publicationHarmonic,
+  qualifyHarmonic,
+  type HarmonicContext,
+} from "./authority.js";
 import type {
   MifHarmonicAssessment,
   MifHarmonicAssessmentStatus,
@@ -58,7 +72,7 @@ import type {
   MifHarmonicPolicy,
 } from "./types.js";
 
-export interface AssessMifHarmonicPatternsInput {
+export interface AssessMifHarmonicPatternsInput extends HarmonicContext {
   candles: readonly MifCanonicalCandle[];
   providerSymbol: string;
   timeframe: string;
@@ -91,7 +105,7 @@ function resolvePolicy(input: AssessMifHarmonicPatternsInput): {
       });
       return { policy: null, findings };
     }
-    return { policy: input.policy, findings };
+    return { policy: Object.freeze(structuredClone(input.policy)), findings };
   }
   const policyId = input.policyId ?? MIF_HARMONIC_PATTERNS_POLICY_ID;
   const policyVersion = input.policyVersion ?? MIF_HARMONIC_PATTERNS_POLICY_VERSION;
@@ -134,6 +148,9 @@ function buildAssessment(input: {
   candles: readonly MifCanonicalCandle[];
   assessmentTimestamp: string;
   assessmentId?: string;
+  graphIdentity?: string | null;
+  evaluation?: string | null;
+  cutoff?: number | null;
 }): MifHarmonicAssessment {
   const policyForIdentity = input.policy ?? MIF_POLICY_HFM_HARMONIC_PATTERNS;
   const inputIdentity = computeHarmonicInputIdentity({
@@ -147,6 +164,9 @@ function buildAssessment(input: {
     candles: input.candles,
     qualityInputIdentity: input.qualityRef.inputIdentity,
     detections: input.detections,
+    graphIdentity: input.graphIdentity,
+    evaluation: input.evaluation,
+    cutoff: input.cutoff,
   });
   const warningCodes = input.findings.filter((f) => f.severity === "warning").map((f) => f.code);
   const blockingCodes = input.findings.filter((f) => f.severity === "blocking").map((f) => f.code);
@@ -154,8 +174,9 @@ function buildAssessment(input: {
     contractId: MIF_HARMONIC_PATTERNS_CONTRACT_ID,
     contractVersion: MIF_HARMONIC_PATTERNS_CONTRACT_VERSION,
     scope: "step2-harmonic-patterns",
-    assessmentId: input.assessmentId ?? `har:${inputIdentity.slice(0, 16)}`,
+    assessmentId: `har:${inputIdentity}`,
     inputIdentity,
+    traceId: input.assessmentId,
     providerId: MIF_PROVIDER_ID,
     providerSymbol: String(input.providerSymbol || "").trim().toUpperCase(),
     timeframe: String(input.timeframe || "").trim(),
@@ -181,21 +202,36 @@ function buildAssessment(input: {
   };
 }
 
+function finish(
+  input: AssessMifHarmonicPatternsInput,
+  q: ReturnType<typeof qualifyHarmonic>,
+  built: MifHarmonicAssessment,
+  policy: MifHarmonicPolicy | null,
+): MifHarmonicAssessment {
+  built.evidence = publicationHarmonic(input, q, built, policy);
+  return structuredClone(built);
+}
+
 /**
  * Detect Gartley / Bat / Butterfly / Crab / Shark on HFM_MT5 canonical candles.
  */
 export function assessMifHarmonicPatterns(
   input: AssessMifHarmonicPatternsInput,
 ): MifHarmonicAssessment {
+  if (!Array.isArray(input.candles) || input.candles.length > 1200) {
+    throw new RangeError("A11 window exceeds 1200");
+  }
+  const q = qualifyHarmonic(input);
   const providerSymbol = String(input.providerSymbol || "").trim().toUpperCase();
   const timeframe = String(input.timeframe || "").trim();
   const assessmentTimestamp = input.assessmentTimestamp ?? new Date().toISOString();
   const instrument = input.instrument ?? null;
-  const candles = input.candles ?? [];
+  const candles = q.strict ? q.candles : (input.candles ?? []);
+  const meta = { graphIdentity: q.graph?.graphIdentity ?? null, evaluation: q.evaluation, cutoff: q.cutoff };
 
   const { policy, findings: policyFindings } = resolvePolicy(input);
   if (!policy) {
-    return buildAssessment({
+    return finish(input, q, buildAssessment({
       providerSymbol,
       timeframe,
       instrument,
@@ -217,7 +253,8 @@ export function assessMifHarmonicPatterns(
       candles,
       assessmentTimestamp,
       assessmentId: input.assessmentId,
-    });
+      ...meta,
+    }), null);
   }
 
   const gate = evaluateMifAnalyticalQualityGate({
@@ -231,69 +268,70 @@ export function assessMifHarmonicPatterns(
     assessmentId: gate.qualityAssessmentId,
   };
   const findings: MifHarmonicFinding[] = [...policyFindings];
-  const allowConfirmed = gate.allowsConfirmedAnchors;
-  const allowForming = policy.allowedQualityStatusesForForming.includes(gate.qualityStatus);
+  const seriesBound = !input.quality || qualityAssessmentSeriesMatches(input.quality, input.candles ?? [], providerSymbol, timeframe);
+  const allowConfirmed = gate.allowsConfirmedAnchors && seriesBound && (!q.strict || (!q.reasons.length && qualityRef.status === "VALID"));
+  const allowForming = policy.allowedQualityStatusesForForming.includes(gate.qualityStatus) && seriesBound;
 
-  if (!gate.present) {
+  if (!seriesBound) {
     findings.push({
-      code: MIF_HAR_QUALITY_MISSING,
+      code: MIF_HAR_QUALITY_SERIES_MISMATCH,
       severity: "blocking",
-      message: gate.message,
+      message: "quality assessment is not bound to the evaluated series",
     });
-    return buildAssessment({
-      providerSymbol,
-      timeframe,
-      instrument,
-      policy,
-      status: "INSUFFICIENT_DATA",
-      findings,
-      qualityRef,
+    return finish(input, q, buildAssessment({
+      providerSymbol, timeframe, instrument, policy, status: "BLOCKED", findings, qualityRef,
       detections: [],
       diagnostics: buildHarmonicDiagnostics({
-        reason: gate.message,
-        confirmedSwingCount: 0,
-        provisionalSwingCount: 0,
-        candidateCount: 0,
-        detections: [],
-        atrMethodId: policy.atrMethodId,
-        atrValue: null,
-        atrPeriod: policy.atrPeriod,
+        reason: "quality series mismatch", confirmedSwingCount: 0, provisionalSwingCount: 0,
+        candidateCount: 0, detections: [], atrMethodId: policy.atrMethodId, atrValue: null, atrPeriod: policy.atrPeriod,
       }),
-      candles,
-      assessmentTimestamp,
-      assessmentId: input.assessmentId,
+      candles, assessmentTimestamp, assessmentId: input.assessmentId, ...meta,
+    }), policy);
+  }
+
+  if (q.strict && q.reasons.length) {
+    findings.push({
+      code: q.reasons.includes("QUALITY_SERIES_MISMATCH") ? MIF_HAR_QUALITY_SERIES_MISMATCH
+        : q.reasons.some((r) => /GRAPH/i.test(r)) ? MIF_HAR_GRAPH_NOT_APPLICABLE
+        : MIF_HAR_ADMISSION_DENIED,
+      severity: "blocking",
+      message: q.reasons.join(", "),
     });
+    return finish(input, q, buildAssessment({
+      providerSymbol, timeframe, instrument, policy, status: "BLOCKED", findings, qualityRef,
+      detections: [],
+      diagnostics: buildHarmonicDiagnostics({
+        reason: q.reasons.join(", "), confirmedSwingCount: 0, provisionalSwingCount: 0,
+        candidateCount: 0, detections: [], atrMethodId: policy.atrMethodId, atrValue: null, atrPeriod: policy.atrPeriod,
+      }),
+      candles, assessmentTimestamp, assessmentId: input.assessmentId, ...meta,
+    }), policy);
+  }
+
+  if (!gate.present) {
+    findings.push({ code: MIF_HAR_QUALITY_MISSING, severity: "blocking", message: gate.message });
+    return finish(input, q, buildAssessment({
+      providerSymbol, timeframe, instrument, policy, status: "INSUFFICIENT_DATA", findings, qualityRef,
+      detections: [],
+      diagnostics: buildHarmonicDiagnostics({
+        reason: gate.message, confirmedSwingCount: 0, provisionalSwingCount: 0,
+        candidateCount: 0, detections: [], atrMethodId: policy.atrMethodId, atrValue: null, atrPeriod: policy.atrPeriod,
+      }),
+      candles, assessmentTimestamp, assessmentId: input.assessmentId, ...meta,
+    }), policy);
   }
 
   if (gate.qualityStatus === "BLOCKED") {
-    findings.push({
-      code: MIF_HAR_QUALITY_BLOCKED,
-      severity: "blocking",
-      message: gate.message,
-    });
-    return buildAssessment({
-      providerSymbol,
-      timeframe,
-      instrument,
-      policy,
-      status: "BLOCKED",
-      findings,
-      qualityRef,
+    findings.push({ code: MIF_HAR_QUALITY_BLOCKED, severity: "blocking", message: gate.message });
+    return finish(input, q, buildAssessment({
+      providerSymbol, timeframe, instrument, policy, status: "BLOCKED", findings, qualityRef,
       detections: [],
       diagnostics: buildHarmonicDiagnostics({
-        reason: gate.message,
-        confirmedSwingCount: 0,
-        provisionalSwingCount: 0,
-        candidateCount: 0,
-        detections: [],
-        atrMethodId: policy.atrMethodId,
-        atrValue: null,
-        atrPeriod: policy.atrPeriod,
+        reason: gate.message, confirmedSwingCount: 0, provisionalSwingCount: 0,
+        candidateCount: 0, detections: [], atrMethodId: policy.atrMethodId, atrValue: null, atrPeriod: policy.atrPeriod,
       }),
-      candles,
-      assessmentTimestamp,
-      assessmentId: input.assessmentId,
-    });
+      candles, assessmentTimestamp, assessmentId: input.assessmentId, ...meta,
+    }), policy);
   }
 
   if (!allowConfirmed && !allowForming) {
@@ -302,29 +340,15 @@ export function assessMifHarmonicPatterns(
       severity: "blocking",
       message: "quality status does not allow FORMING or CONFIRMED under policy",
     });
-    return buildAssessment({
-      providerSymbol,
-      timeframe,
-      instrument,
-      policy,
-      status: "INSUFFICIENT_DATA",
-      findings,
-      qualityRef,
+    return finish(input, q, buildAssessment({
+      providerSymbol, timeframe, instrument, policy, status: "INSUFFICIENT_DATA", findings, qualityRef,
       detections: [],
       diagnostics: buildHarmonicDiagnostics({
-        reason: findings[findings.length - 1]!.message,
-        confirmedSwingCount: 0,
-        provisionalSwingCount: 0,
-        candidateCount: 0,
-        detections: [],
-        atrMethodId: policy.atrMethodId,
-        atrValue: null,
-        atrPeriod: policy.atrPeriod,
+        reason: findings[findings.length - 1]!.message, confirmedSwingCount: 0, provisionalSwingCount: 0,
+        candidateCount: 0, detections: [], atrMethodId: policy.atrMethodId, atrValue: null, atrPeriod: policy.atrPeriod,
       }),
-      candles,
-      assessmentTimestamp,
-      assessmentId: input.assessmentId,
-    });
+      candles, assessmentTimestamp, assessmentId: input.assessmentId, ...meta,
+    }), policy);
   }
 
   const adapted = mifCandlesToStructureCandles({
@@ -339,29 +363,15 @@ export function assessMifHarmonicPatterns(
       severity: "blocking",
       message: adapted.issues[0]?.message ?? "structure adapter blocked",
     });
-    return buildAssessment({
-      providerSymbol,
-      timeframe,
-      instrument,
-      policy,
-      status: "BLOCKED",
-      findings,
-      qualityRef,
+    return finish(input, q, buildAssessment({
+      providerSymbol, timeframe, instrument, policy, status: "BLOCKED", findings, qualityRef,
       detections: [],
       diagnostics: buildHarmonicDiagnostics({
-        reason: "adapter blocked",
-        confirmedSwingCount: 0,
-        provisionalSwingCount: 0,
-        candidateCount: 0,
-        detections: [],
-        atrMethodId: policy.atrMethodId,
-        atrValue: null,
-        atrPeriod: policy.atrPeriod,
+        reason: "adapter blocked", confirmedSwingCount: 0, provisionalSwingCount: 0,
+        candidateCount: 0, detections: [], atrMethodId: policy.atrMethodId, atrValue: null, atrPeriod: policy.atrPeriod,
       }),
-      candles,
-      assessmentTimestamp,
-      assessmentId: input.assessmentId,
-    });
+      candles, assessmentTimestamp, assessmentId: input.assessmentId, ...meta,
+    }), policy);
   }
 
   const atrRes = resolvePatternAtr({
@@ -369,44 +379,43 @@ export function assessMifHarmonicPatterns(
     period: policy.atrPeriod,
     methodId: policy.atrMethodId,
   });
-  if (atrRes.atr == null) {
+  if (atrRes.atr == null || !Number.isFinite(atrRes.atr) || !(atrRes.atr > 0)) {
     findings.push({
       code: MIF_HAR_ATR_UNAVAILABLE,
       severity: "blocking",
       message: atrRes.error ?? "ATR unavailable",
     });
-    return buildAssessment({
-      providerSymbol,
-      timeframe,
-      instrument,
-      policy,
-      status: "INSUFFICIENT_DATA",
-      findings,
-      qualityRef,
+    return finish(input, q, buildAssessment({
+      providerSymbol, timeframe, instrument, policy, status: "INSUFFICIENT_DATA", findings, qualityRef,
       detections: [],
       diagnostics: buildHarmonicDiagnostics({
-        reason: atrRes.error ?? "ATR unavailable",
-        confirmedSwingCount: 0,
-        provisionalSwingCount: 0,
-        candidateCount: 0,
-        detections: [],
-        atrMethodId: policy.atrMethodId,
-        atrValue: null,
-        atrPeriod: policy.atrPeriod,
+        reason: atrRes.error ?? "ATR unavailable", confirmedSwingCount: 0, provisionalSwingCount: 0,
+        candidateCount: 0, detections: [], atrMethodId: policy.atrMethodId, atrValue: null, atrPeriod: policy.atrPeriod,
       }),
-      candles,
-      assessmentTimestamp,
-      assessmentId: input.assessmentId,
-    });
+      candles, assessmentTimestamp, assessmentId: input.assessmentId, ...meta,
+    }), policy);
   }
 
   const params = mergeStructureParams(input.structureParams ?? DEFAULT_STRUCTURE_PARAMS);
-  const swings = detectSwings(
-    adapted.structureCandles,
-    adapted.closedCount,
-    params,
-    false,
-  );
+  const swings = q.strict
+    ? graphSwingsToStructureSwings(q.graph?.swings ?? [])
+    : detectSwings(adapted.structureCandles, adapted.closedCount, params, false);
+  if (swings.length > policy.maxSwings) {
+    findings.push({
+      code: MIF_HAR_SELECTOR_INVALID,
+      severity: "blocking",
+      message: "swing count exceeds maxSwings; search withheld without truncation",
+    });
+    return finish(input, q, buildAssessment({
+      providerSymbol, timeframe, instrument, policy, status: "BLOCKED", findings, qualityRef,
+      detections: [],
+      diagnostics: buildHarmonicDiagnostics({
+        reason: "maxSwings exceeded", confirmedSwingCount: 0, provisionalSwingCount: 0,
+        candidateCount: 0, detections: [], atrMethodId: policy.atrMethodId, atrValue: atrRes.atr, atrPeriod: policy.atrPeriod,
+      }),
+      candles, assessmentTimestamp, assessmentId: input.assessmentId, ...meta,
+    }), policy);
+  }
   const confirmedSwingCount = swings.filter((s) => s.status === "CONFIRMED").length;
   const provisionalSwingCount = swings.filter((s) => s.status === "PROVISIONAL").length;
 
@@ -417,38 +426,40 @@ export function assessMifHarmonicPatterns(
       message: "insufficient confirmed swings for XABCD harmonic patterns",
       evidence: { confirmedSwingCount },
     });
-    return buildAssessment({
-      providerSymbol,
-      timeframe,
-      instrument,
-      policy,
-      status: "INSUFFICIENT_DATA",
-      findings,
-      qualityRef,
+    return finish(input, q, buildAssessment({
+      providerSymbol, timeframe, instrument, policy, status: "INSUFFICIENT_DATA", findings, qualityRef,
       detections: [],
       diagnostics: buildHarmonicDiagnostics({
-        reason: "insufficient confirmed swings",
-        confirmedSwingCount,
-        provisionalSwingCount,
-        candidateCount: 0,
-        detections: [],
-        atrMethodId: policy.atrMethodId,
-        atrValue: atrRes.atr,
-        atrPeriod: policy.atrPeriod,
+        reason: "insufficient confirmed swings", confirmedSwingCount, provisionalSwingCount,
+        candidateCount: 0, detections: [], atrMethodId: policy.atrMethodId, atrValue: atrRes.atr, atrPeriod: policy.atrPeriod,
       }),
-      candles,
-      assessmentTimestamp,
-      assessmentId: input.assessmentId,
-    });
+      candles, assessmentTimestamp, assessmentId: input.assessmentId, ...meta,
+    }), policy);
   }
 
-  const windows = selectXabcdWindows(swings, policy, {
+  const selected = selectXabcdWindowsDetailed(swings, policy, {
     tickSize: instrument?.tickSize ?? null,
     includeProvisionalTip: allowForming && !allowConfirmed,
   });
+  if (selected.refusal) {
+    findings.push({
+      code: MIF_HAR_SELECTOR_INVALID,
+      severity: "blocking",
+      message: selected.refusal,
+    });
+    return finish(input, q, buildAssessment({
+      providerSymbol, timeframe, instrument, policy, status: "BLOCKED", findings, qualityRef,
+      detections: [],
+      diagnostics: buildHarmonicDiagnostics({
+        reason: selected.refusal, confirmedSwingCount, provisionalSwingCount,
+        candidateCount: 0, detections: [], atrMethodId: policy.atrMethodId, atrValue: atrRes.atr, atrPeriod: policy.atrPeriod,
+      }),
+      candles, assessmentTimestamp, assessmentId: input.assessmentId, ...meta,
+    }), policy);
+  }
 
   const detections: MifHarmonicDetection[] = [];
-  for (const w of windows) {
+  for (const w of selected.windows) {
     const pivots = [
       swingToHarmonicPivot("X", w.pivots[0]),
       swingToHarmonicPivot("A", w.pivots[1]),
@@ -463,12 +474,39 @@ export function assessMifHarmonicPatterns(
       atr: atrRes.atr,
       candles: adapted.structureCandles,
       allowConfirmed,
+      authorityBound: q.strict && !q.reasons.length && allowConfirmed,
     });
     detections.push(...matched);
   }
 
   detections.sort(compareHarmonicDetections);
-  const capped = detections.slice(0, policy.maxDetections);
+  if (detections.length > policy.maxDetections) {
+    findings.push({
+      code: MIF_HAR_DETECTIONS_CAP,
+      severity: "blocking",
+      message: "detection count exceeds maxDetections; search withheld without truncation",
+      evidence: { detectionCount: detections.length, maxDetections: policy.maxDetections },
+    });
+    return finish(input, q, buildAssessment({
+      providerSymbol, timeframe, instrument, policy, status: "BLOCKED", findings, qualityRef,
+      detections: [],
+      diagnostics: buildHarmonicDiagnostics({
+        reason: "maxDetections exceeded", confirmedSwingCount, provisionalSwingCount,
+        candidateCount: selected.windows.length, detections: [], atrMethodId: policy.atrMethodId,
+        atrValue: atrRes.atr, atrPeriod: policy.atrPeriod,
+      }),
+      candles, assessmentTimestamp, assessmentId: input.assessmentId, ...meta,
+    }), policy);
+  }
+  const capped = detections;
+
+  if (capped.some((d) => d.allRequiredRatiosPassed && !d.prz.convergenceOk)) {
+    findings.push({
+      code: MIF_HAR_PRZ_NONCONVERGENT,
+      severity: "warning",
+      message: "ratio-fit geometry retained as reference-only because PRZ did not converge",
+    });
+  }
 
   if (!allowConfirmed && allowForming) {
     findings.push({
@@ -500,32 +538,18 @@ export function assessMifHarmonicPatterns(
   if (gate.qualityStatus === "DEGRADED") status = "DEGRADED";
   if (capped.length === 0) status = "INSUFFICIENT_DATA";
 
-  return buildAssessment({
-    providerSymbol,
-    timeframe,
-    instrument,
-    policy,
-    status,
-    findings,
-    qualityRef,
+  return finish(input, q, buildAssessment({
+    providerSymbol, timeframe, instrument, policy, status, findings, qualityRef,
     detections: capped,
     diagnostics: buildHarmonicDiagnostics({
-      reason:
-        capped.length === 0
-          ? "no candidates"
-          : `assessed ${capped.length} detection(s); confirmedAllowed=${allowConfirmed}`,
-      confirmedSwingCount,
-      provisionalSwingCount,
-      candidateCount: windows.length,
-      detections: capped,
-      atrMethodId: policy.atrMethodId,
-      atrValue: atrRes.atr,
-      atrPeriod: policy.atrPeriod,
+      reason: capped.length === 0
+        ? "no candidates"
+        : `assessed ${capped.length} detection(s); confirmedAllowed=${allowConfirmed}`,
+      confirmedSwingCount, provisionalSwingCount, candidateCount: selected.windows.length,
+      detections: capped, atrMethodId: policy.atrMethodId, atrValue: atrRes.atr, atrPeriod: policy.atrPeriod,
     }),
-    candles,
-    assessmentTimestamp,
-    assessmentId: input.assessmentId,
-  });
+    candles, assessmentTimestamp, assessmentId: input.assessmentId, ...meta,
+  }), policy);
 }
 
 export type { MifHarmonicReasonCode };

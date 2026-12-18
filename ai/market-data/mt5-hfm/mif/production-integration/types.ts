@@ -130,6 +130,7 @@ export interface MifProductionTfAssessmentSnapshot {
   regimeBreakoutState?: string | null;
   regimeLimitations?: readonly string[] | null;
   fibonacciEvidence?: import("../analysis/fibonacci/authority.js").FibEvidence;
+  harmonicEvidence?: import("../analysis/harmonics/typed-harmonic-evidence.js").MifTypedHarmonicEvidence;
   fibonacciStatus: string | null;
   chartPatternsStatus: string | null;
   harmonicStatus: string | null;

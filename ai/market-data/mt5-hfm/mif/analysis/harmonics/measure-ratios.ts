@@ -1,8 +1,9 @@
 /**
  * Phase 5C Step 2 — pattern-specific Fibonacci ratio measurement.
  * Measured values are never silently rounded to force a match.
+ * Distinct legs: XA=|A−X|, AD=|D−A|, CD=|D−C|, XC=|C−X|.
  */
-import { legRatio, ratioPasses } from "./ratios.js";
+import { harmonicRatioReconstructionSlack, legLength, legRatio, ratioPasses } from "./ratios.js";
 import type {
   MifHarmonicPatternRatioPolicy,
   MifHarmonicPatternType,
@@ -22,7 +23,12 @@ export function measureHarmonicRatios(
   prices: PivotPrices,
   ratioPolicy: MifHarmonicPatternRatioPolicy,
 ): MifHarmonicRatioMeasurement[] {
-  // AB relative to XA; BC to AB; CD to BC; AD to XA; (Shark) CD to XC.
+  const ab = legLength(prices.a, prices.b);
+  const xa = legLength(prices.x, prices.a);
+  const bc = legLength(prices.b, prices.c);
+  const cd = legLength(prices.c, prices.d);
+  const ad = legLength(prices.a, prices.d);
+  const xc = legLength(prices.x, prices.c);
   const abOfXa = legRatio(prices.a, prices.b, prices.x, prices.a);
   const bcOfAb = legRatio(prices.b, prices.c, prices.a, prices.b);
   const cdOfBc = legRatio(prices.c, prices.d, prices.b, prices.c);
@@ -32,18 +38,22 @@ export function measureHarmonicRatios(
   const specs: Array<{
     id: MifHarmonicRatioMeasurement["id"];
     measured: number | null;
+    numerator: number | null;
+    denominator: number | null;
     range: typeof ratioPolicy.abOfXa;
     required: boolean;
   }> = [
-    { id: "AB_XA", measured: abOfXa, range: ratioPolicy.abOfXa, required: true },
-    { id: "BC_AB", measured: bcOfAb, range: ratioPolicy.bcOfAb, required: true },
-    { id: "CD_BC", measured: cdOfBc, range: ratioPolicy.cdOfBc, required: true },
-    { id: "AD_XA", measured: adOfXa, range: ratioPolicy.adOfXa, required: true },
+    { id: "AB_XA", measured: abOfXa, numerator: ab, denominator: xa, range: ratioPolicy.abOfXa, required: true },
+    { id: "BC_AB", measured: bcOfAb, numerator: bc, denominator: ab, range: ratioPolicy.bcOfAb, required: true },
+    { id: "CD_BC", measured: cdOfBc, numerator: cd, denominator: bc, range: ratioPolicy.cdOfBc, required: true },
+    { id: "AD_XA", measured: adOfXa, numerator: ad, denominator: xa, range: ratioPolicy.adOfXa, required: true },
   ];
   if (ratioPolicy.cdOfXc) {
     specs.push({
       id: "CD_XC",
       measured: cdOfXc,
+      numerator: cd,
+      denominator: xc,
       range: ratioPolicy.cdOfXc,
       required: true,
     });
@@ -53,21 +63,34 @@ export function measureHarmonicRatios(
     if (s.measured == null || !Number.isFinite(s.measured)) {
       return {
         id: s.id,
-        measured: Number.NaN,
+        measured: null,
+        numerator: s.numerator,
+        denominator: s.denominator,
         expectedMin: s.range.min,
         expectedMax: s.range.max,
         expectedExact: s.range.exact,
+        exactTol: s.range.exactTol,
         deviation: null,
         passed: false,
       };
     }
-    const { passed, deviation } = ratioPasses(s.measured, s.range);
+    const bound = s.range.exact ?? s.range.max ?? s.range.min ?? 0;
+    const slack = harmonicRatioReconstructionSlack(
+      [prices.x, prices.a, prices.b, prices.c, prices.d],
+      s.denominator,
+      s.measured,
+      bound,
+    );
+    const { passed, deviation } = ratioPasses(s.measured, s.range, slack);
     return {
       id: s.id,
       measured: s.measured,
+      numerator: s.numerator,
+      denominator: s.denominator,
       expectedMin: s.range.min,
       expectedMax: s.range.max,
       expectedExact: s.range.exact,
+      exactTol: s.range.exactTol,
       deviation,
       passed: s.required ? passed : true,
     };
@@ -86,7 +109,6 @@ export function geometryFitFromRatios(ratios: readonly MifHarmonicRatioMeasureme
       score += 1;
       continue;
     }
-    // Smaller deviation → higher fit; clamp.
     const tol = r.expectedExact != null
       ? Math.max(r.expectedExact * 0.05, 0.02)
       : r.expectedMax != null && r.expectedMin != null
@@ -107,6 +129,7 @@ export function findMatchingPatternTypes(
   geometryFit: number;
   ratioPolicy: MifHarmonicPatternRatioPolicy;
 }> {
+  if (![prices.x, prices.a, prices.b, prices.c, prices.d].every(Number.isFinite)) return [];
   const out: Array<{
     patternType: MifHarmonicPatternType;
     ratios: MifHarmonicRatioMeasurement[];

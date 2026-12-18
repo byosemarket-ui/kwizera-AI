@@ -1,4 +1,6 @@
 import { applicableFib } from "../fibonacci/authority.js";
+import { applicableHarmonic, harmonicDetectionEligible } from "../harmonics/authority.js";
+import { projectTypedHarmonicEvidence } from "../harmonics/typed-harmonic-evidence.js";
 /**
  * Phase 5C Step 3 — per-timeframe context normalization from existing assessments.
  * Does not recompute swings/ATR/patterns — references source evidence only.
@@ -121,8 +123,9 @@ export function normalizeTimeframeContext(
   }
 
   const harmonicOrientations: string[] = [];
-  if (harmonic) {
+  if (harmonic?.evidence?.eligible === true) {
     for (const d of harmonic.detections) {
+      if (!harmonicDetectionEligible(d)) continue;
       harmonicOrientations.push(d.orientation === "BULLISH" ? "UP" : "DOWN");
     }
   }
@@ -176,6 +179,7 @@ export function normalizeTimeframeContext(
     regimeComposite,
     patternDirections,
     harmonicOrientations,
+    harmonicEvidence: projectTypedHarmonicEvidence(harmonic),
     fibonacciEvidence:fibonacci?.evidence,
     fibonacciPresent:
       fibonacci != null && applicableFib(fibonacci,sources.providerSymbol,timeframe)

@@ -77,6 +77,7 @@ export type MifMarketStructureEvidenceClass =
 
 export interface MifDetectionEvidenceRef {
   fibonacciEvidence?: import("../analysis/fibonacci/authority.js").FibEvidence;
+  harmonicEvidence?: import("../analysis/harmonics/typed-harmonic-evidence.js").MifTypedHarmonicEvidence;
   evidenceId: string;
   family: MifEvidenceFamily;
   presence: MifEvidencePresence;

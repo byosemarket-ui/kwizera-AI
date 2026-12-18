@@ -1,4 +1,6 @@
 import { applicableFib } from "../fibonacci/authority.js";
+import { applicableHarmonic } from "../harmonics/authority.js";
+import { projectTypedHarmonicEvidence } from "../harmonics/typed-harmonic-evidence.js";
 import { currentPressureVote } from "../buyer-seller-pressure/current-authority.js";
 /**
  * Phase 06 — assessMifDeepTechnicalIntelligence (HFM_MT5).
@@ -167,6 +169,7 @@ function snapshotFromBundle(
     fibonacciAssessmentId: bundle.fibonacci?.assessmentId ?? null,
     chartPatternAssessmentId: bundle.chartPatterns?.assessmentId ?? null,
     harmonicAssessmentId: bundle.harmonic?.assessmentId ?? null,
+    harmonicEvidence: projectTypedHarmonicEvidence(bundle.harmonic),
     unifiedAssessmentId: bundle.unified?.assessmentId ?? null,
     pressureAssessmentId: bundle.buyerSellerPressure?.assessmentId ?? null,
     pressureDominantSide: bundle.buyerSellerPressure?.dominantSide ?? null,
@@ -205,7 +208,10 @@ function capabilityMatrix(
     // empty patternIds is a valid NO_MATCH, not partial implementation.
     candlestickPatterns: "IMPLEMENTED",
     chartPatterns: has(primary?.chartPatterns) ? "REUSED_AND_VERIFIED" : "INSUFFICIENT_DATA",
-    harmonicPatterns: has(primary?.harmonic) ? "REUSED_AND_VERIFIED" : "INSUFFICIENT_DATA",
+    harmonicPatterns: applicableHarmonic(primary?.harmonic, symbol, primary?.timeframe, at)
+      && primary?.marketStructure?.canonicalSwingGraph?.graphIdentity === primary?.harmonic?.evidence?.graphIdentity
+      && primary?.integrity?.inputIdentity === primary?.harmonic?.qualityRef.inputIdentity
+      ? "REUSED_AND_VERIFIED" : "INSUFFICIENT_DATA",
     elliottWave: "NOT_IMPLEMENTED",
     momentumRocRsi: has(primary?.momentum) ? "REUSED_AND_VERIFIED" : "INSUFFICIENT_DATA",
     momentumMacdAdxBb: "NOT_IMPLEMENTED",

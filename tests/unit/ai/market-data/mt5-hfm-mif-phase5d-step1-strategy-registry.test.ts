@@ -229,7 +229,7 @@ describe("Phase 5D Step1 — eligibility", () => {
             qualityStatus: "VALID",
             closedCandleSatisfied: true,
             sourceAssessmentId: "har",
-            sourceContractId: "kwizera.mif.harmonic-patterns.v1",
+            sourceContractId: "kwizera.mif.harmonic-patterns.v2",
           },
         ],
         availableTimeframeRoles: ["SETUP_DEVELOPMENT"],

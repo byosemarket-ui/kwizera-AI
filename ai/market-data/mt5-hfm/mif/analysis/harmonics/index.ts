@@ -1,5 +1,5 @@
 /**
- * Phase 5C Step 2 — harmonic pattern public barrel.
+ * Phase 11 — harmonic pattern public barrel.
  */
 export * from "./contracts.js";
 export * from "./codes.js";
@@ -13,4 +13,6 @@ export * from "./lifecycle.js";
 export * from "./stable-identity.js";
 export * from "./diagnostics.js";
 export * from "./evaluate-candidate.js";
+export * from "./authority.js";
+export * from "./typed-harmonic-evidence.js";
 export * from "./assess-harmonic-patterns.js";

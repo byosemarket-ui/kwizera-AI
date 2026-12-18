@@ -1,6 +1,6 @@
 /**
- * Phase 5C Step 2 — versioned harmonic pattern policy.
- * Ratio tables are Carney-style ranges, versioned — not universal market laws.
+ * Phase 11 — versioned harmonic pattern policy.
+ * Ratio tables remain MIF_HARMONIC_RATIO_TABLE_V1. Shark keeps XABCD + CD/XC.
  */
 import { MIF_PROVIDER_ID } from "../../canonical/types.js";
 import {
@@ -10,6 +10,8 @@ import {
 } from "./contracts.js";
 import { MIF_HARMONIC_RATIO_TABLE_V1 } from "./ratios.js";
 import type { MifHarmonicPolicy, MifHarmonicPolicyValidation } from "./types.js";
+
+const QUALITY_STATUSES = new Set(["VALID", "WARNING", "DEGRADED", "BLOCKED", "MISSING"]);
 
 export const MIF_POLICY_HFM_HARMONIC_PATTERNS: MifHarmonicPolicy = {
   policyId: MIF_HARMONIC_PATTERNS_POLICY_ID,
@@ -25,6 +27,7 @@ export const MIF_POLICY_HFM_HARMONIC_PATTERNS: MifHarmonicPolicy = {
   minPrzProjections: 2,
   patternRatios: MIF_HARMONIC_RATIO_TABLE_V1,
   maxDetections: 20,
+  maxSwings: 1200,
 };
 
 export function validateMifHarmonicPolicy(
@@ -38,7 +41,7 @@ export function validateMifHarmonicPolicy(
   if (policy.atrMethodId !== MIF_HARMONIC_ATR_METHOD_ID) {
     errors.push(`atrMethodId must be ${MIF_HARMONIC_ATR_METHOD_ID}`);
   }
-  if (!(policy.atrPeriod >= 2) || !Number.isInteger(policy.atrPeriod)) {
+  if (!(policy.atrPeriod >= 2) || !Number.isInteger(policy.atrPeriod) || !Number.isFinite(policy.atrPeriod)) {
     errors.push("atrPeriod must be integer >= 2");
   }
   if (policy.requireConfirmedSwingsForConfirmed !== true) {
@@ -46,13 +49,15 @@ export function validateMifHarmonicPolicy(
   }
   if (
     !policy.allowedQualityStatusesForConfirmed?.length
-    || policy.allowedQualityStatusesForConfirmed.includes("MISSING" as never)
-    || policy.allowedQualityStatusesForConfirmed.includes("BLOCKED")
+    || policy.allowedQualityStatusesForConfirmed.some((s) => s !== "VALID")
   ) {
     errors.push("allowedQualityStatusesForConfirmed invalid");
   }
-  if (!policy.allowedQualityStatusesForForming?.length) {
-    errors.push("allowedQualityStatusesForForming empty");
+  if (
+    !policy.allowedQualityStatusesForForming?.length
+    || policy.allowedQualityStatusesForForming.some((s) => !QUALITY_STATUSES.has(s) || s === "MISSING" || s === "BLOCKED")
+  ) {
+    errors.push("allowedQualityStatusesForForming invalid");
   }
   if (!(policy.minBarsBetweenPivots >= 1) || !Number.isInteger(policy.minBarsBetweenPivots)) {
     errors.push("minBarsBetweenPivots must be integer >= 1");
@@ -63,8 +68,11 @@ export function validateMifHarmonicPolicy(
   if (!(policy.minPrzProjections >= 1) || !Number.isInteger(policy.minPrzProjections)) {
     errors.push("minPrzProjections must be integer >= 1");
   }
-  if (!(policy.maxDetections >= 1) || !Number.isInteger(policy.maxDetections)) {
-    errors.push("maxDetections must be integer >= 1");
+  if (!(policy.maxDetections >= 1) || !Number.isInteger(policy.maxDetections) || policy.maxDetections > 80) {
+    errors.push("maxDetections must be integer 1..80");
+  }
+  if (!(policy.maxSwings >= 5) || !Number.isInteger(policy.maxSwings) || policy.maxSwings > 1200) {
+    errors.push("maxSwings must be integer 5..1200");
   }
   if (!policy.patternRatios?.length) {
     errors.push("patternRatios empty");
@@ -72,6 +80,20 @@ export function validateMifHarmonicPolicy(
     const types = new Set(policy.patternRatios.map((p) => p.patternType));
     for (const t of ["GARTLEY", "BAT", "BUTTERFLY", "CRAB", "SHARK"] as const) {
       if (!types.has(t)) errors.push(`missing ratio policy for ${t}`);
+    }
+    if (types.size !== 5 || policy.patternRatios.length !== 5) {
+      errors.push("patternRatios must contain exactly the five registered families");
+    }
+    for (const row of policy.patternRatios) {
+      for (const range of [row.abOfXa, row.bcOfAb, row.cdOfBc, row.adOfXa, row.cdOfXc].filter(Boolean)) {
+        const r = range!;
+        if (r.exact != null && (!Number.isFinite(r.exact) || !Number.isFinite(r.exactTol) || r.exactTol < 0)) {
+          errors.push(`invalid exact range for ${row.patternType}`);
+        }
+        if (r.min != null && r.max != null && (!(r.min > 0) || !(r.max >= r.min) || !Number.isFinite(r.min) || !Number.isFinite(r.max))) {
+          errors.push(`invalid band for ${row.patternType}`);
+        }
+      }
     }
   }
   return { ok: errors.length === 0, errors };
@@ -87,7 +109,7 @@ export class MifHarmonicPolicyRegistry {
     if (this.byKey.has(key) && !opts?.allowOverwrite) {
       throw new Error(`duplicate harmonic policy ${key}`);
     }
-    this.byKey.set(key, policy);
+    this.byKey.set(key, Object.freeze(structuredClone(policy)));
   }
 
   get(policyId: string, policyVersion: string): MifHarmonicPolicy | null {
