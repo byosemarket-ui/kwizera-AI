@@ -79,6 +79,7 @@ export interface MifProductionTfSeriesInput {
  * Never fabricates OHLC.
  */
 export interface MifProductionPipelineFromSeriesInput {
+  fibCatalog?: import("../analysis/fibonacci/authority.js").FibContext["catalog"];
   requestId?: string | null;
   providerId?: string;
   providerSymbol: string;
@@ -128,6 +129,7 @@ export interface MifProductionTfAssessmentSnapshot {
   regimeVolatility?: string | null;
   regimeBreakoutState?: string | null;
   regimeLimitations?: readonly string[] | null;
+  fibonacciEvidence?: import("../analysis/fibonacci/authority.js").FibEvidence;
   fibonacciStatus: string | null;
   chartPatternsStatus: string | null;
   harmonicStatus: string | null;

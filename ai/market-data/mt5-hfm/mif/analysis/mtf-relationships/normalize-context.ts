@@ -1,3 +1,4 @@
+import { applicableFib } from "../fibonacci/authority.js";
 /**
  * Phase 5C Step 3 — per-timeframe context normalization from existing assessments.
  * Does not recompute swings/ATR/patterns — references source evidence only.
@@ -175,8 +176,9 @@ export function normalizeTimeframeContext(
     regimeComposite,
     patternDirections,
     harmonicOrientations,
+    fibonacciEvidence:fibonacci?.evidence,
     fibonacciPresent:
-      fibonacci != null
+      fibonacci != null && applicableFib(fibonacci,sources.providerSymbol,timeframe)
       && ((fibonacci.retracements?.length ?? 0) > 0 || (fibonacci.extensions?.length ?? 0) > 0),
     unifiedStatus: unified?.status ?? null,
     qualityStatus,

@@ -109,6 +109,7 @@ export interface MifMtfNormalizedContext {
   regimeComposite: string | null;
   patternDirections: string[];
   harmonicOrientations: string[];
+  fibonacciEvidence?: import("../fibonacci/authority.js").FibEvidence;
   fibonacciPresent: boolean;
   unifiedStatus: string | null;
   qualityStatus: MifAnalyticalQualityStatus | "MISSING";

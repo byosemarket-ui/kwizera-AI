@@ -170,6 +170,9 @@ jobs:
           tests/unit/ai/market-data/mt5-hfm-phase04-opportunity-lifecycle.test.ts
           tests/unit/ai/market-data/mt5-hfm-mif-closure-session-levels.test.ts
           tests/unit/ai/market-data/mt5-hfm-phase9-od-readonly.test.ts
+          tests/unit/ai/market-data/mt5-hfm-phase10-fibonacci.test.ts
+          tests/unit/ai/market-data/mt5-hfm-analysis-phase5-unified-ai.test.ts
+          tests/unit/ai/market-data/mt5-hfm-mif-phase5c-step1a-fibonacci.test.ts
           tests/unit/ai/market-data/mt5-hfm-engine3-remediation.test.ts
           tests/unit/ai/market-data/mt5-hfm-mif-phase5d5-production-integration.test.ts
           tests/unit/ai/market-data/mt5-hfm-phase9-step92-f027-material-revision-authority.test.ts

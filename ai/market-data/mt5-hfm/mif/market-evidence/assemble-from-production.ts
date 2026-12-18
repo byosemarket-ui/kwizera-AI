@@ -49,7 +49,12 @@ export function assembleEvidenceFromProduction(
   // Phase 01: catalog evidence refs first so truncation preserves groundable IDs
   // (tc.regime, etc.) and ABSENT presence remains visible to Charts AI.
   const items: MifUnifiedMarketEvidence[] = [];
+  const projected = new Set<string>();
   for (const ref of input.result.evidenceRefs ?? []) {
+    const proof = ref.family === "FIBONACCI" ? input.result.timeframeSnapshots?.find(s =>
+      s.fibonacciEvidence?.assessmentId === ref.sourceAssessmentId && s.timeframe === ref.timeframe)?.fibonacciEvidence : undefined;
+    if (proof && projected.has(proof.assessmentId)) continue;
+    if (proof) projected.add(proof.assessmentId);
     items.push(
       adaptDetectionEvidenceRefToEvidence(ref, {
         providerSymbol: input.result.providerSymbol,
@@ -59,6 +64,7 @@ export function assembleEvidenceFromProduction(
         snapshotId,
       }),
     );
+    if (proof) items[items.length-1]!.fibonacciEvidence = proof;
   }
 
   items.push(adaptProductionResultToEvidence(input.result, opts));

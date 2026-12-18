@@ -50,8 +50,8 @@ export function adaptFibonacciToEvidence(
   assessment: MifFibonacciAssessment,
   opts?: { analysisId?: string | null; runId?: string | null; snapshotId?: string | null },
 ): MifUnifiedMarketEvidence {
-  const direction = mapBuySellToDirection(assessment.orientation ?? null);
-  const levels = [
+  const direction = "NEUTRAL" as const;
+  const levels = !assessment.evidence?.eligible ? [] : [
     ...assessment.retracements.map((l, i) => ({
       id: `retracement_${i}_${l.ratio}`,
       kind: "retracement",
@@ -68,7 +68,7 @@ export function adaptFibonacciToEvidence(
     })),
   ];
 
-  return buildUnifiedEvidence({
+  const item = buildUnifiedEvidence({
     sourceEngine: assessment.engineId,
     engineVersion: assessment.engineVersion,
     evidenceType: "FIBONACCI",
@@ -129,6 +129,7 @@ export function adaptFibonacciToEvidence(
       levelCount: levels.length,
     },
   });
+  return {...item, fibonacciEvidence:assessment.evidence};
 }
 
 export function adaptChartPatternsToEvidence(

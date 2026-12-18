@@ -136,6 +136,7 @@ export interface MifUnifiedSourceRefs {
     contractVersion: string;
   } | null;
   fibonacci: {
+    evidence?: MifFibonacciAssessment["evidence"];
     assessmentId: string;
     inputIdentity: string;
     status: MifFibonacciAssessment["status"];

@@ -7,8 +7,8 @@
  * 2. Enumerate adjacent pairs (i, i+1) that form a valid impulse:
  *    - BULLISH: LOW → HIGH with high.price > low.price
  *    - BEARISH: HIGH → LOW with high.price > low.price
- * 3. Select the pair with the greatest end index (latest impulse end).
- *    Tie-break: greater end time, then BULLISH before BEARISH, then swingId.
+ * 3. Reject ambiguous chronology or repeated source keys. Time and index must agree.
+ *    Choose the latest remaining adjacent impulse.
  *
  * PROVISIONAL / FORMING swings are never selected as confirmed anchors.
  */
@@ -48,11 +48,21 @@ function compareConfirmed(a: StructureSwing, b: StructureSwing): number {
 export function listConfirmedImpulseCandidates(
   swings: readonly StructureSwing[],
 ): MifFibImpulseCandidate[] {
+  if (!Array.isArray(swings) || swings.length > 2400 || swings.some(s => !s ||
+    !["CONFIRMED", "PROVISIONAL"].includes(s.status))) return [];
   const confirmed = swings
     .filter((s) => s.status === "CONFIRMED")
     .slice()
     .sort(compareConfirmed);
 
+  const seen = new Set<string>();
+  for (const [i, s] of confirmed.entries()) {
+    const prev = confirmed[i-1];
+    if (!toConfirmedAnchor(s) || typeof s.id !== "string" || !s.id.trim() || seen.has(s.id)
+      || !Number.isSafeInteger(s.index) || s.index < 0 || !Number.isSafeInteger(s.time)
+      || (prev && (prev.time >= s.time || prev.index >= s.index || !Number.isFinite(prev.price-s.price)))) return [];
+    seen.add(s.id);
+  }
   const out: MifFibImpulseCandidate[] = [];
   for (let i = 0; i + 1 < confirmed.length; i += 1) {
     const a = toConfirmedAnchor(confirmed[i]!);
@@ -85,15 +95,6 @@ export function listConfirmedImpulseCandidates(
   return out;
 }
 
-function compareCandidates(a: MifFibImpulseCandidate, b: MifFibImpulseCandidate): number {
-  if (a.endIndex !== b.endIndex) return a.endIndex - b.endIndex;
-  if (a.endTimeSec !== b.endTimeSec) return a.endTimeSec - b.endTimeSec;
-  if (a.orientation !== b.orientation) {
-    return a.orientation === "BULLISH" ? -1 : 1;
-  }
-  return a.anchorB.swingId.localeCompare(b.anchorB.swingId);
-}
-
 /**
  * Deterministic selection: latest adjacent confirmed impulse under documented policy.
  */
@@ -105,16 +106,13 @@ export function selectLatestAdjacentConfirmedImpulse(
   confirmedCount: number;
   provisionalCount: number;
 } {
+  if (!Array.isArray(swings) || swings.length > 2400 || swings.some(s => !s))
+    return { selected: null, candidates: [], confirmedCount: 0, provisionalCount: 0 };
   const confirmedCount = swings.filter((s) => s.status === "CONFIRMED").length;
   const provisionalCount = swings.filter((s) => s.status === "PROVISIONAL").length;
   const candidates = listConfirmedImpulseCandidates(swings);
   if (candidates.length === 0) {
     return { selected: null, candidates, confirmedCount, provisionalCount };
   }
-  let best = candidates[0]!;
-  for (let i = 1; i < candidates.length; i += 1) {
-    const c = candidates[i]!;
-    if (compareCandidates(c, best) > 0) best = c;
-  }
-  return { selected: best, candidates, confirmedCount, provisionalCount };
+  return { selected:candidates.at(-1)!, candidates, confirmedCount, provisionalCount };
 }

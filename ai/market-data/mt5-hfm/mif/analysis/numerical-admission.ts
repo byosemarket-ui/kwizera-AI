@@ -518,6 +518,13 @@ export function admitNumericalObservations(input: {
 
   // CLOSED-only content identity — FORMING tip must not masquerade as consumed closed change.
   const closedOnly = admitted.filter((c) => c.candleState === "CLOSED");
+  // A10 consumes the entire graph window. Preserve first-match semantics
+  // without hashing every source observation for each selected revision.
+  const byKey = new Map<string,MifCanonicalCandle>();
+  for (const row of raw) {
+    const key = computeObservationRevisionKey(toObsSlice(row));
+    if (key && !byKey.has(key)) byKey.set(key,row);
+  }
   const exactAdmitted = selectExactAdmittedObservations(
     admitted.map(toObsSlice),
     raw.map(toObsSlice),
@@ -525,7 +532,7 @@ export function admitNumericalObservations(input: {
     // Map back to original candle objects by revision key when possible.
     const key = computeObservationRevisionKey(slice);
     if (!key) return admitted[idx]!;
-    const match = raw.find((c) => computeObservationRevisionKey(toObsSlice(c)) === key);
+    const match = byKey.get(key);
     return match ?? admitted[idx]!;
   });
 
