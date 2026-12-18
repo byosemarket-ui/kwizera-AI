@@ -602,6 +602,39 @@ describe("P11 controlled bound-quality Gartley path", () => {
     expect(dti.capabilityMatrix.harmonicPatterns).toBe("REUSED_AND_VERIFIED");
     expect(assessment.detections.every((d) => d.przReversalConfirmed === false)).toBe(true);
   });
+
+  it("publishes causal usable times onto detections and typed consumer evidence", () => {
+    const x = harmonicFractalSeries("GARTLEY", "XAUUSD", "H1", 1, "LIVE");
+    const assessment = har(x);
+    expect(assessment.evidence?.eligible).toBe(true);
+    const dAnchor = assessment.evidence?.anchors?.find((a) => a.role === "D");
+    expect(dAnchor?.usableUtc).toEqual(expect.any(Number));
+    expect(dAnchor?.confirmationCloseUtc).toEqual(expect.any(Number));
+    const hit = assessment.detections.find((d) => d.patternType === "GARTLEY" && d.eligible);
+    expect(hit?.usableUtc).toBe(dAnchor?.usableUtc);
+    expect(hit?.pivots.every((p) => typeof p.usableUtc === "number" && typeof p.confirmationIndex === "number")).toBe(true);
+    const typed = projectTypedHarmonicEvidence(assessment);
+    expect(typed?.detections[0]?.usableUtc).toBe(dAnchor?.usableUtc);
+    expect(typed?.anchors?.find((a) => a.role === "D")?.usableUtc).toBe(dAnchor?.usableUtc);
+    expect(typed?.detections[0]?.pivots.every((p) => p.usableUtc != null)).toBe(true);
+    const dti = mif.assessMifDeepTechnicalIntelligence({
+      providerSymbol: "XAUUSD",
+      primaryTimeframe: "H1",
+      assessmentTimestamp: x.assessmentTimestamp,
+      timeframeBundles: [{
+        timeframe: "H1",
+        tipCandleState: "CLOSED",
+        integrity: x.quality.assessment,
+        harmonic: assessment,
+        fibonacci: null,
+        marketStructure: null,
+        regime: null,
+        chartPatterns: null,
+        unified: null,
+      }],
+    } as never);
+    expect(dti.timeframeSnapshots[0]?.harmonicEvidence?.detections[0]?.usableUtc).toBe(dAnchor?.usableUtc);
+  });
 });
 
 describe("P11 F008 notes-only harmonic completion withheld", () => {
