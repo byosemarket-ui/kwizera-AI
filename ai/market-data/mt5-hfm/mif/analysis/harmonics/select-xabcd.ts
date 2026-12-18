@@ -68,13 +68,16 @@ function chronologyConflicts(pool: readonly StructureSwing[]): string | null {
     ids.add(s.id);
     const key = `${s.index}:${s.time}`;
     const prior = keys.get(key);
-    if (prior && prior.id !== s.id) return "CONFLICTING_SAME_KEY";
-    keys.set(key, s);
+    // Same-kind duplicates at one bar are conflicting input. Opposite-kind A1
+    // fractals on one bar are ambiguous order, not a malformed series: refuse
+    // only windows that would have to order those two pivots.
+    if (prior && prior.id !== s.id && prior.kind === s.kind) return "CONFLICTING_SAME_KEY";
+    if (!prior) keys.set(key, s);
   }
   for (let i = 1; i < pool.length; i++) {
     const a = pool[i - 1]!;
     const b = pool[i]!;
-    if (a.index === b.index && a.kind !== b.kind) return "AMBIGUOUS_SAME_BAR_ORDER";
+    if (a.index === b.index && a.kind !== b.kind) continue;
     if (!(a.index < b.index && a.time < b.time) && !(a.time === b.time && a.index === b.index && a.id === b.id)) {
       if (a.index >= b.index || a.time >= b.time) return "NON_INCREASING_CHRONOLOGY";
     }

@@ -214,6 +214,25 @@ describe("P11 F003 selector finite admission", () => {
     const shuffled = [good[3]!, good[0]!, good[4]!, good[1]!, good[2]!];
     expect(selectXabcdWindows(shuffled, MIF_POLICY_HFM_HARMONIC_PATTERNS).length).toBeGreaterThan(0);
   });
+
+  it("does not block later adjacent windows when A1 emits opposite-kind swings on one bar", () => {
+    const good = [
+      swing("x", "LOW", 100, 0, T0),
+      swing("a", "HIGH", 110, 5, T0 + 5 * STEP),
+      swing("b", "LOW", 103.82, 10, T0 + 10 * STEP),
+      swing("c", "HIGH", 106.91, 15, T0 + 15 * STEP),
+      swing("d", "LOW", 102.14, 20, T0 + 20 * STEP),
+    ];
+    const dual = [
+      swing("pre-high", "HIGH", 111, 22, T0 + 22 * STEP),
+      swing("same-high", "HIGH", 108, 24, T0 + 24 * STEP),
+      swing("same-low", "LOW", 107.2, 24, T0 + 24 * STEP),
+      ...good.map((s) => ({ ...s, id: `later-${s.id}`, index: s.index + 30, time: s.time + 30 * STEP })),
+    ];
+    const selected = selectXabcdWindows(dual, MIF_POLICY_HFM_HARMONIC_PATTERNS);
+    expect(selected.length).toBeGreaterThan(0);
+    expect(selected.every((w) => !(w.pivots.some((p) => p.id === "same-high") && w.pivots.some((p) => p.id === "same-low")))).toBe(true);
+  });
 });
 
 describe("P11 F007/F008 PRZ and lifecycle honesty", () => {
