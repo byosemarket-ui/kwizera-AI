@@ -1,3 +1,4 @@
+import { unsafeOutcomeClaim } from "../../analysis/reasoning/outcome-claims.js";
 /**
  * Phase 5E Step 3 — schema + evidence grounding validation for AI output.
  * Rejects invented evidence IDs, prices as execution levels, fabricated probabilities.
@@ -301,9 +302,10 @@ export function validateAndGroundMifAiReasoningOutput(
       .test(e),
   );
   const missingRequired = errors.some((e) => e.startsWith("missing_or_empty="));
-  const ok = !hard && !missingRequired && parsed.ok;
+  if (unsafeOutcomeClaim(o)) errors.push("unsupported_outcome_claim");
+  const ok = !errors.includes("unsupported_outcome_claim") && !hard && !missingRequired && parsed.ok;
 
-  return { ok, output, errors };
+  return { ok, output:errors.includes("unsupported_outcome_claim") ? null : output, errors };
 }
 
 export function tryParseModelJson(raw: string): ReturnType<typeof parseJsonObject> {

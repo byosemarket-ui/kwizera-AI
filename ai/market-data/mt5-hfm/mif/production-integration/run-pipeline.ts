@@ -1,3 +1,4 @@
+import { awaitObservedSecond, loadFibCatalog } from "../analysis/fibonacci/catalog.js";
 import { pressureCurrentContext } from "../analysis/buyer-seller-pressure/assess-buyer-seller-pressure.js";
 import { getHfmQuoteService } from "../../quote-service.js";
 /**
@@ -212,6 +213,8 @@ function qualityGate(input: {
 }
 
 function assessOneTf(input: {
+  instrument?: import("../canonical/instrument.js").MifCanonicalInstrument | null;
+  fibCatalog?: import("../analysis/fibonacci/authority.js").FibContext["catalog"];
   openSchedule?: MifProductionTfSeriesInput["openSchedule"];
   pressureCurrentContext?: MifProductionTfSeriesInput["pressureCurrentContext"];
   symbol: string;
@@ -324,6 +327,10 @@ function assessOneTf(input: {
     assessmentTimestamp: input.assessmentTimestamp,
   });
   const fibonacci = assessMifFibonacci({
+    evaluation: input.fibCatalog?.historical ? "HISTORICAL_AS_OF" : "LIVE",
+    currentContext:input.pressureCurrentContext, catalog:input.fibCatalog, instrument:input.instrument,
+    graph:marketStructure.canonicalSwingGraph, openSchedule:input.openSchedule,
+    expectedIntervalAuthority:input.expectedIntervalAuthority,
     candles: [...input.candles],
     providerSymbol: input.symbol,
     timeframe: input.timeframe,
@@ -766,6 +773,7 @@ export function runMifHfmOpportunityPipelineFromSeries(
         candles: adapted.candles,
         openSchedule: series.openSchedule,
         pressureCurrentContext: series.pressureCurrentContext,
+        instrument: input.instrument, fibCatalog:input.fibCatalog,
         assessmentTimestamp,
         expectedIntervalAuthority: sessionAuthority,
       });
@@ -828,6 +836,7 @@ export function runMifHfmOpportunityPipelineFromSeries(
             .map((f) => f.code)),
         ],
         fibonacciStatus: bundle.fibonacci.status,
+        fibonacciEvidence:bundle.fibonacci.evidence,
         chartPatternsStatus: bundle.chartPatterns.status,
         harmonicStatus: bundle.harmonic.status,
         unifiedStatus: bundle.unified.status,
@@ -933,6 +942,7 @@ export function runMifHfmOpportunityPipelineFromSeries(
         candles: adapted.candles,
         openSchedule: series.openSchedule,
         pressureCurrentContext: series.pressureCurrentContext,
+        instrument: input.instrument, fibCatalog:input.fibCatalog,
         assessmentTimestamp,
         expectedIntervalAuthority: sessionAuthority,
       });
@@ -1735,6 +1745,7 @@ export async function runMifHfmOpportunityPipelineLive(
     }
   }
 
+  const fibSource = input.revisionCutoffUtcSec == null ? await loadFibCatalog(symbol).catch(() => null) : null;
   let sessionAuthority: MifExpectedIntervalAuthority | null = null;
   try {
     const { getHfmCatalogService } = await import("../../catalog-service.js");
@@ -1752,6 +1763,7 @@ export async function runMifHfmOpportunityPipelineLive(
 
   // P09-F025: live default cutoff is post-fetch (not request-start), unless caller
   // supplied an explicit historical assessmentTimestamp.
+  if (input.revisionCutoffUtcSec == null && !input.assessmentTimestamp) await awaitObservedSecond(series);
   const assessmentTimestamp = input.revisionCutoffUtcSec != null
     ? new Date(input.revisionCutoffUtcSec * 1000).toISOString()
     : input.assessmentTimestamp ?? new Date().toISOString();
@@ -1765,6 +1777,7 @@ export async function runMifHfmOpportunityPipelineLive(
       series,
       assessmentTimestamp,
       maxCandleAgeSec: input.maxCandleAgeSec,
+      instrument:fibSource?.instrument, fibCatalog:fibSource?.catalog,
       expectedIntervalAuthority: sessionAuthority,
     },
     { persist: input.revisionCutoffUtcSec == null && input.persist !== false },

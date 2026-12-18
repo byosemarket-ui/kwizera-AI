@@ -65,7 +65,7 @@ export function adaptDetectionEvidenceRefToEvidence(
   },
 ): MifUnifiedMarketEvidence {
   const evidenceId = String(ref.evidenceId || "").trim();
-  return buildUnifiedEvidence({
+  const item = buildUnifiedEvidence({
     sourceEngine: ref.sourceEngine ?? "mif-production-evidence-ref",
     engineVersion: ref.sourceContractVersion ?? "1.0.0",
     evidenceType: mapEvidenceFamilyToType(ref.family),
@@ -143,6 +143,7 @@ export function adaptDetectionEvidenceRefToEvidence(
       sourceAssessmentId: ref.sourceAssessmentId,
     },
   });
+  return ref.fibonacciEvidence ? {...item, fibonacciEvidence: ref.fibonacciEvidence} : item;
 }
 
 const MAX_RANKED_ITEMS = 24;

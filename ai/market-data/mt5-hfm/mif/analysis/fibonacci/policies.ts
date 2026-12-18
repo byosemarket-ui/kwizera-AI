@@ -19,7 +19,7 @@ export const MIF_FIBONACCI_EXTENSION_RATIOS_V1 = [
 ] as const;
 
 /**
- * Built-in policy `mif-hfm-fibonacci@1.0.0`.
+ * Built-in policy `mif-hfm-fibonacci@2.0.0`.
  * Confirmed anchors require VALID quality only (WARNING/DEGRADED do not upgrade).
  */
 export const MIF_POLICY_HFM_FIBONACCI: MifFibonacciPolicy = {
@@ -39,12 +39,35 @@ export const MIF_POLICY_HFM_FIBONACCI: MifFibonacciPolicy = {
   requirePositiveImpulseRange: true,
 };
 
+function snapshot(policy: MifFibonacciPolicy): MifFibonacciPolicy {
+  return Object.freeze({
+    ...policy,
+    retracementRatios: Object.freeze([...policy.retracementRatios]),
+    extensionRatios: Object.freeze([...policy.extensionRatios]),
+    allowedQualityStatusesForConfirmedAnchors: Object.freeze([...policy.allowedQualityStatusesForConfirmedAnchors]),
+  }) as MifFibonacciPolicy;
+}
+Object.freeze(MIF_FIBONACCI_EXTENSION_RATIOS_V1);
+Object.freeze(MIF_FIBONACCI_RETRACEMENT_RATIOS_V1);
+Object.freeze(MIF_POLICY_HFM_FIBONACCI.allowedQualityStatusesForConfirmedAnchors);
+Object.freeze(MIF_POLICY_HFM_FIBONACCI);
+
 export function validateMifFibonacciPolicy(
   policy: MifFibonacciPolicy | null | undefined,
 ): MifFibonacciPolicyValidation {
   const errors: string[] = [];
   if (!policy) {
     return { ok: false, errors: ["policy missing"] };
+  }
+  if (typeof policy.policyId !== "string" || typeof policy.policyVersion !== "string" ||
+      typeof policy.requireInstrumentMetadata !== "boolean" ||
+      typeof policy.levelPrecisionMismatchElevatesWarning !== "boolean" ||
+      Object.keys(policy).some(key => !Object.hasOwn(MIF_POLICY_HFM_FIBONACCI, key)))
+    errors.push("unsupported policy shape");
+  const allowed = policy.allowedQualityStatusesForConfirmedAnchors;
+  if (!Array.isArray(allowed) || allowed.length > 3 || new Set(allowed).size !== allowed.length ||
+      allowed.some(x => !["VALID","WARNING","DEGRADED"].includes(x))) {
+    return { ok: false, errors: ["invalid quality statuses"] };
   }
   if (!policy.policyId || !String(policy.policyId).trim()) {
     errors.push("policyId missing");
@@ -87,7 +110,7 @@ export function validateMifFibonacciPolicy(
   }
 
   const validateRatios = (label: string, ratios: readonly number[], min: number, max: number) => {
-    if (!Array.isArray(ratios) || ratios.length === 0) {
+    if (!Array.isArray(ratios) || ratios.length === 0 || ratios.length > 32) {
       errors.push(`${label} missing`);
       return;
     }
@@ -98,7 +121,7 @@ export function validateMifFibonacciPolicy(
         errors.push(`${label} contains non-finite ratio`);
         continue;
       }
-      if (r <= min || r >= max) {
+      if (r <= min || r >= max || r > Number.MAX_SAFE_INTEGER) {
         errors.push(`${label} ratio ${r} outside (${min}, ${max})`);
       }
       if (seen.has(r)) errors.push(`${label} duplicate ratio ${r}`);
@@ -136,7 +159,7 @@ export class MifFibonacciPolicyRegistry {
     if (this.byKey.has(key) && !opts?.allowOverwrite) {
       throw new Error(`duplicate Fibonacci policy ${key}`);
     }
-    this.byKey.set(key, policy);
+    this.byKey.set(key, snapshot(policy));
   }
 
   get(policyId: string, policyVersion: string): MifFibonacciPolicy | null {

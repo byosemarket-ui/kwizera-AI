@@ -1,3 +1,4 @@
+import { applicableFib } from "../fibonacci/authority.js";
 import { currentPressureVote } from "../buyer-seller-pressure/current-authority.js";
 /**
  * Phase 06 — assessMifDeepTechnicalIntelligence (HFM_MT5).
@@ -137,7 +138,7 @@ function snapshotFromBundle(
   const missing: string[] = [];
   if (!bundle.marketStructure) missing.push("marketStructure");
   if (!bundle.regime) missing.push("regime");
-  if (!bundle.fibonacci) missing.push("fibonacci");
+  if (!applicableFib(bundle.fibonacci)) missing.push("fibonacci");
   if (!bundle.buyerSellerPressure) missing.push("buyerSellerPressure");
 
   const available = !!(bundle.marketStructure || bundle.regime || bundle.momentum);
@@ -162,6 +163,7 @@ function snapshotFromBundle(
     supportResistanceAssessmentId: bundle.supportResistance?.assessmentId ?? null,
     liquidityAssessmentId: bundle.liquidityReference?.assessmentId ?? null,
     momentumAssessmentId: bundle.momentum?.assessmentId ?? null,
+    fibonacciEvidence: bundle.fibonacci?.evidence,
     fibonacciAssessmentId: bundle.fibonacci?.assessmentId ?? null,
     chartPatternAssessmentId: bundle.chartPatterns?.assessmentId ?? null,
     harmonicAssessmentId: bundle.harmonic?.assessmentId ?? null,
@@ -186,6 +188,7 @@ function snapshotFromBundle(
 }
 
 function capabilityMatrix(
+  symbol: string, at: string,
   primary: HfmDeepTechnicalTimeframeBundle | null,
 ): HfmDeepTechnicalCapabilityMatrix {
   const has = (x: unknown) => !!x;
@@ -195,7 +198,9 @@ function capabilityMatrix(
     supportResistance: has(primary?.supportResistance) ? "REUSED_AND_VERIFIED" : "INSUFFICIENT_DATA",
     supplyDemandZones: "PARTIALLY_IMPLEMENTED",
     liquidity: has(primary?.liquidityReference) ? "REUSED_AND_VERIFIED" : "INSUFFICIENT_DATA",
-    fibonacci: has(primary?.fibonacci) ? "REUSED_AND_VERIFIED" : "INSUFFICIENT_DATA",
+    fibonacci: applicableFib(primary?.fibonacci,symbol,primary?.timeframe,at)
+      && primary?.marketStructure?.canonicalSwingGraph?.graphIdentity === primary?.fibonacci?.evidence?.graphIdentity
+      && primary?.integrity?.inputIdentity === primary?.fibonacci?.qualityRef.inputIdentity ? "REUSED_AND_VERIFIED" : "INSUFFICIENT_DATA",
     // Engine availability ≠ pattern occurrence (P08-F021). Wrapper is always implemented;
     // empty patternIds is a valid NO_MATCH, not partial implementation.
     candlestickPatterns: "IMPLEMENTED",
@@ -287,7 +292,7 @@ export function assessMifDeepTechnicalIntelligence(
         isCalibratedProbability: false,
         analyticalReferenceOnly: true,
       },
-      capabilityMatrix: capabilityMatrix(null),
+      capabilityMatrix: capabilityMatrix(providerSymbol,assessmentTimestamp,null),
       evidenceQuality: "INSUFFICIENT_DATA",
       supportingEvidence: [],
       contradictingEvidence: [],
@@ -492,7 +497,7 @@ export function assessMifDeepTechnicalIntelligence(
       doesNotAverageConflictingFrames: true,
     },
     confluence,
-    capabilityMatrix: capabilityMatrix(primaryBundle),
+    capabilityMatrix: capabilityMatrix(providerSymbol,assessmentTimestamp,primaryBundle),
     evidenceQuality,
     supportingEvidence: supporting,
     contradictingEvidence: contradicting,

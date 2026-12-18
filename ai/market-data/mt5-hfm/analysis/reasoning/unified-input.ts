@@ -161,6 +161,7 @@ function prioritizeMeasurementsForAi(
 
 function summarizeEvidenceItem(e: MifUnifiedMarketEvidence): Record<string, unknown> {
   return {
+    ...(e.fibonacciEvidence ? {fibonacciEvidence:e.fibonacciEvidence} : {}),
     evidenceId: e.evidenceId,
     evidenceType: e.evidenceType,
     direction: e.direction,
@@ -537,6 +538,10 @@ export function buildHfmUnifiedAiAnalysisInput(
     const capped = prioritizeEvidenceItemsForCap(evidencePkg.items, maxEvidence);
     if (capped.droppedIds.length > 0) {
       evidenceTruncated = true;
+      for (const row of evidencePkg.items) {
+        if (row.fibonacciEvidence && capped.droppedIds.includes(row.evidenceId))
+          warnings.push("Fibonacci omitted "+row.fibonacciEvidence.levelSetId+" ratios="+row.fibonacciEvidence.levels.map(l=>l.ratio).join(","));
+      }
       warnings.push(`evidence_truncated_to_${maxEvidence}_of_${evidencePkg.items.length}`);
       warnings.push(
         `evidence_dropped_ids_sample=${capped.droppedIds.slice(0, 12).join(",")}`,

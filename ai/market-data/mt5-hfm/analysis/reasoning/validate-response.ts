@@ -1,3 +1,5 @@
+import { unsafeOutcomeClaim } from "./outcome-claims.js";
+export { unsafeOutcomeClaim } from "./outcome-claims.js";
 /**
  * Phase 5 — strict validation of HFM AI reasoning model output (schema v1.2).
  * Missing sections are marked NOT_PROVIDED (never synthetic NEUTRAL/MODERATE conclusions).
@@ -774,6 +776,7 @@ export function validateHfmReasoningModelResponse(input: {
   instrument?: HfmReasoningInstrumentMeta | null;
   grounding?: HfmReasoningGroundingContext | null;
 }): { ok: true; result: HfmReasoningValidatedResult } | { ok: false; code: string; error: string } {
+  if (unsafeOutcomeClaim(input.raw)) return {ok:false, code:"INVALID_MODEL_RESPONSE", error:"Unsupported outcome claim"};
   const expectedWithAnalysis = {
     ...input.expected,
     analysisId: input.expected.analysisId ?? input.grounding?.analysisId ?? input.expected.contextId,
@@ -1148,21 +1151,6 @@ export function validateHfmReasoningModelResponse(input: {
     };
   }
 
-  // Scrub win-probability claims — keep analytical conclusion; never treat as calibrated win rate.
-  const winProbRe = /\b(win\s*probability|probability\s+of\s+(profit|success)|calibrated\s+success\s+rate)\b/i;
-  let summaryClean = summary;
-  if (winProbRe.test(summaryClean)) {
-    summaryClean = summaryClean.replace(winProbRe, "analytical confidence");
-    completenessNotes.push("Scrubbed win-probability wording from decision.summary");
-  }
-  let disagreementReasonClean = disagreementReason;
-  if (disagreementReasonClean && winProbRe.test(disagreementReasonClean)) {
-    disagreementReasonClean = disagreementReasonClean.replace(winProbRe, "analytical confidence");
-    completenessNotes.push("Scrubbed win-probability wording from disagreementReason");
-  }
-  summary = summaryClean;
-  disagreementReason = disagreementReasonClean;
-
   const selectedScenarioId =
     raw.selectedScenarioId === null || raw.selectedScenarioId === undefined || raw.selectedScenarioId === ""
       ? null
@@ -1385,6 +1373,7 @@ export function validateHfmReasoningModelResponse(input: {
     acceptsForExecution: false,
   };
 
+  if (unsafeOutcomeClaim(result)) return {ok:false, code:"INVALID_MODEL_RESPONSE", error:"Unsupported outcome claim"};
   return { ok: true, result };
 }
 

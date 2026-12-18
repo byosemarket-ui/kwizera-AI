@@ -13,7 +13,6 @@ import { isOpenAiVisionEligibleModel } from "../../../../forex-ai/multi-image-op
 import { getHfmCatalogService } from "../../catalog-service.js";
 import { getHfmAnalysisStorage } from "../storage.js";
 import {
-  HFM_REASONING_CONFIDENCE_DEFINITION,
   HFM_REASONING_OPENAI_TIMEOUT_MS,
   HFM_REASONING_PROMPT_VERSION,
   HFM_REASONING_SCHEMA_VERSION,
@@ -39,6 +38,7 @@ import {
 } from "./unified-input.js";
 import {
   buildMockValidReasoningPayload,
+  unsafeOutcomeClaim,
   validateHfmReasoningModelResponse,
 } from "./validate-response.js";
 import {
@@ -459,6 +459,7 @@ export async function runHfmAiReasoning(input: {
         ? Object.keys(chat.data as object).slice(0, 20).join(",")
         : "none";
       // One bounded text-only repair attempt (no images) to reformat into schema.
+      const validationError = validated.error;
       const repair = await gateExclusive.runExclusive(`${evidence.snapshotId}:repair`, async () =>
         openAiChatJson({
           apiKey,
@@ -466,7 +467,7 @@ export async function runHfmAiReasoning(input: {
           system: buildHfmReasoningSystemPrompt(),
           user: [
             "Your previous JSON did not match the required schema v1.2 / prompt v1.3.",
-            `Validation error: ${validated.error}`,
+            `Validation error: ${validationError}`,
             `Observed top-level keys: ${keys}`,
             "Return ONLY a corrected JSON object with the required top-level keys,",
             "including marketDirection (BUY|SELL), executionReadiness, decision{action:BUY|SELL,confidence,confidenceLabel,summary},",
@@ -552,9 +553,8 @@ export async function runHfmAiReasoning(input: {
         fusionFallbackRaw.analysisStatus = "COMPLETED_WITH_GAPS";
         (fusionFallbackRaw.decision as Record<string, unknown>).summary =
           `Deterministic directional fusion fallback (${fusionDir}). ` +
-          `Model response rejected: ${validated.error}. ` +
-          "Analytical bias only — not execution authorization. " +
-          HFM_REASONING_CONFIDENCE_DEFINITION;
+          `Model response rejected: ${String(validated.error).slice(0, 160)}. ` +
+          "Analytical bias only — not execution authorization.";
         (fusionFallbackRaw.decision as Record<string, unknown>).confidence = Math.min(
           40,
           orchestration?.directionalFusion?.conviction.directionalConvictionScore ?? 25,
@@ -631,6 +631,7 @@ export async function runHfmAiReasoning(input: {
       strongerSide: scenarioPackage?.strongerSide ?? null,
     });
 
+    if (unsafeOutcomeClaim(result)) throw new Error("Unsupported outcome claim");
     record = {
       ...record,
       status: "COMPLETED",

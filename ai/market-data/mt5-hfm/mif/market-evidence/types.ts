@@ -115,6 +115,7 @@ export interface MifEvidenceProvenance {
 }
 
 export interface MifUnifiedMarketEvidence extends MifSafetyFlags {
+  fibonacciEvidence?: import("../analysis/fibonacci/authority.js").FibEvidence;
   contractId: typeof MIF_UNIFIED_MARKET_EVIDENCE_CONTRACT_ID;
   contractVersion: typeof MIF_UNIFIED_MARKET_EVIDENCE_CONTRACT_VERSION;
   evidenceId: string;

@@ -1,3 +1,4 @@
+import { awaitObservedSecond, loadFibCatalog } from "../../ai/market-data/mt5-hfm/mif/analysis/fibonacci/catalog.js";
 import { randomUUID } from "node:crypto";
 import { pressureCurrentContext } from "../../ai/market-data/mt5-hfm/mif/analysis/buyer-seller-pressure/assess-buyer-seller-pressure.js";
 import { getHfmQuoteService } from "../../ai/market-data/mt5-hfm/quote-service.js";
@@ -4342,6 +4343,7 @@ export async function handleMt5HfmMifApi(
         errors.push(`${tf}:${err instanceof Error ? err.message : String(err)}`);
       }
     }
+    if (!explicitAssessmentTimestamp) await awaitObservedSecond(technicalLoaded.map(x=>x.hist));
     const assessmentTimestamp = explicitAssessmentTimestamp ?? new Date().toISOString();
     const technicalGate = evaluateMifHttpAnalyticalGate({
       symbol,
@@ -4358,6 +4360,7 @@ export async function handleMt5HfmMifApi(
       sendMifPolicyRefusal(res, sendJson, technicalGate);
       return true;
     }
+    const fibSource = !explicitAssessmentTimestamp ? await loadFibCatalog(symbol).catch(() => null) : null;
     for (const { tf, hist } of technicalLoaded) {
       try {
         if (!hist.available || !hist.bars?.length) {
@@ -4378,6 +4381,7 @@ export async function handleMt5HfmMifApi(
         });
         const candles = adapted.candles;
         const integrity = assessMifDataIntegrity({
+          expectedIntervalAuthority:fibSource?.session,
           candles: [...candles],
           providerSymbol: symbol,
           timeframe: tf,
@@ -4450,6 +4454,10 @@ export async function handleMt5HfmMifApi(
           assessmentTimestamp,
         });
         const fibonacci = assessMifFibonacci({
+          evaluation:"LIVE", catalog:fibSource?.catalog, instrument:fibSource?.instrument,
+          graph:marketStructure.canonicalSwingGraph, expectedIntervalAuthority:fibSource?.session,
+          currentContext:pressureCurrentContext(adaptHfmHistoricalBars(hist.bars,{symbol,timeframe:tf}).candles,
+            hist.freshness,getHfmQuoteService().getQuote(symbol)?.status ?? null),
           candles, providerSymbol: symbol, timeframe: tf, quality, assessmentTimestamp,
         });
         const chartPatterns = assessMifChartPatterns({

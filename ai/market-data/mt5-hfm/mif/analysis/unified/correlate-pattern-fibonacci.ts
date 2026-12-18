@@ -1,3 +1,4 @@
+import { applicableFib } from "../fibonacci/authority.js";
 /**
  * Phase 5C Step 1C — deterministic pattern boundary ↔ Fibonacci level correlation.
  *
@@ -201,6 +202,9 @@ export function correlatePatternFibonacci(input: {
   referenceTimeSec: number | null;
   atrUsed: number | null;
 } {
+  // Detached legacy geometry is readable here. Publication is gated by the unified assessment.
+  if (input.fibonacci.evidence && !applicableFib(input.fibonacci,input.pattern.providerSymbol,input.pattern.timeframe,input.pattern.assessmentTimestamp))
+    return {relationships:[], referenceTimeSec:null, atrUsed:null};
   const referenceTimeSec = input.fibonacci.anchorB?.timeSec ?? null;
   const atrUsed =
     typeof input.pattern.diagnostics.atrValue === "number"

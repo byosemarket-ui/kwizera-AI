@@ -1,3 +1,4 @@
+import { applicableFib } from "../fibonacci/authority.js";
 /**
  * Phase 5C Step 1C — assessMifUnifiedChartAnalysis public entry.
  * Consumes existing pattern + Fibonacci assessments. Does not rewrite them.
@@ -408,6 +409,7 @@ export function assessMifUnifiedChartAnalysis(
       contractVersion: pattern.contractVersion,
     },
     fibonacci: {
+      evidence:fibonacci.evidence,
       assessmentId: fibonacci.assessmentId,
       inputIdentity: fibonacci.inputIdentity,
       status: fibonacci.status,
@@ -445,7 +447,9 @@ export function assessMifUnifiedChartAnalysis(
     });
   }
 
-  if (!compat.ok) {
+  // Legacy detached records preserve source quality for readback, without new confluence.
+  const detached = !fibonacci.evidence && fibonacci.engineVersion === "1.0.0";
+  if (!compat.ok || (!detached && !applicableFib(fibonacci,pattern.providerSymbol,pattern.timeframe,assessmentTimestamp))) {
     findings.push({
       code: MIF_UCA_SOURCE_INCOMPATIBLE,
       severity: "blocking",
@@ -489,7 +493,8 @@ export function assessMifUnifiedChartAnalysis(
     });
   }
 
-  const { relationships, referenceTimeSec, atrUsed } = correlatePatternFibonacci({
+  const { relationships, referenceTimeSec, atrUsed } = detached
+    ? {relationships:[],referenceTimeSec:null,atrUsed:null} : correlatePatternFibonacci({
     pattern,
     fibonacci,
     policy,

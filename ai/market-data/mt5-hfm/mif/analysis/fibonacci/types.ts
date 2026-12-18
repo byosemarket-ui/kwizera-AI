@@ -1,5 +1,5 @@
 /**
- * Phase 5C Step 1A — Fibonacci analysis types (kwizera.mif.fibonacci.v1).
+ * Phase 5C Step 1A — Fibonacci analysis types (kwizera.mif.fibonacci.v2).
  */
 import type { MifCanonicalInstrument } from "../../canonical/instrument.js";
 import type { MifProviderId, MifSafetyFlags } from "../../canonical/types.js";
@@ -98,9 +98,11 @@ export interface MifFibonacciDiagnostics {
 }
 
 export interface MifFibonacciAssessment extends MifSafetyFlags {
-  contractId: typeof MIF_FIBONACCI_CONTRACT_ID;
-  contractVersion: typeof MIF_FIBONACCI_CONTRACT_VERSION;
+  contractId: typeof MIF_FIBONACCI_CONTRACT_ID | "kwizera.mif.fibonacci.v1";
+  contractVersion: typeof MIF_FIBONACCI_CONTRACT_VERSION | "1.0.0";
   scope: "step1a-fibonacci";
+  evidence?: import("./authority.js").FibEvidence;
+  traceId?: string;
   assessmentId: string;
   inputIdentity: string;
   providerId: MifProviderId;

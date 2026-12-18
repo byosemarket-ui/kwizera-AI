@@ -137,6 +137,7 @@ export function buildMifAiReasoningContext(
     hasAnyFinite: hasAnyFiniteLevel,
     candidateId: focusCand?.candidateId ?? null,
   };
+  const projectedFib = new Set<string>();
   const evidenceSummaries = evidence.map((e: MifDetectionEvidenceRef) => {
     const measurements = Array.isArray(e.measurements) ? e.measurements : [];
     const graphIdentity =
@@ -174,6 +175,8 @@ export function buildMifAiReasoningContext(
         consumedSeries != null ? String(consumedSeries) : null,
       primaryAvailabilityStatus:
         availability != null ? String(availability) : null,
+      ...(e.fibonacciEvidence && !projectedFib.has(e.fibonacciEvidence.assessmentId)
+        && projectedFib.add(e.fibonacciEvidence.assessmentId) ? {fibonacciEvidence:e.fibonacciEvidence} : {}),
       ...(producerHints ? { producerHints } : {}),
     };
   });
@@ -242,6 +245,11 @@ export function buildMifAiReasoningContext(
     );
   }
 
+  for (const row of r.timeframeSnapshots ?? []) {
+    const proof = row.fibonacciEvidence;
+    if (proof && !projectedFib.has(proof.assessmentId)) knownLimitations.push(
+      "Fibonacci omitted "+proof.assessmentId+" "+proof.lifecycle+" ratios="+proof.levels.map(l=>l.ratio).join(","));
+  }
   const mandatoryContextIncomplete =
     limitationPack.overflow || criticalEvidenceOverflow;
 

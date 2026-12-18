@@ -1,3 +1,4 @@
+import { applicableFib } from "../analysis/fibonacci/authority.js";
 /**
  * Phase 5D.5/5D.6 — project assessments into strategy evidence refs.
  * Prefers dedicated 5D.6 engines (structure/S-R/liquidity/momentum) over regime projections.
@@ -462,6 +463,7 @@ function usableQuality(q: QualityStatus): boolean {
 }
 
 function ref(partial: {
+  fibonacciEvidence?: MifDetectionEvidenceRef["fibonacciEvidence"];
   evidenceId: string;
   family: MifEvidenceFamily;
   presence: MifEvidencePresence;
@@ -482,6 +484,7 @@ function ref(partial: {
   levels?: readonly MifDetectionEvidenceLevel[];
 }): MifDetectionEvidenceRef {
   return {
+    ...(partial.fibonacciEvidence ? {fibonacciEvidence:partial.fibonacciEvidence} : {}),
     evidenceId: partial.evidenceId,
     family: partial.family,
     presence: partial.presence,
@@ -684,7 +687,7 @@ export function buildProductionEvidenceRefs(
     && input.mtf.directional.relation !== "UNKNOWN";
 
   const fibPresent =
-    !!input.fibonacci
+    !!input.fibonacci && applicableFib(input.fibonacci,input.integrity?.providerSymbol,tf,ts) && input.fibonacci.qualityRef.inputIdentity === input.integrity?.inputIdentity
     && usableQuality(fibQ)
     && ((input.fibonacci.retracements?.length ?? 0) > 0
       || (input.fibonacci.extensions?.length ?? 0) > 0
@@ -851,7 +854,7 @@ export function buildProductionEvidenceRefs(
                 `swingId=${fib.anchorB.swingId};status=CONFIRMED`,
               ));
             }
-            for (const r of fib.retracements.slice(0, 8)) {
+            for (const r of fib.retracements) {
               levels.push(lvl(
                 `fib.ret.${r.ratio}`,
                 "FIBONACCI_RETRACEMENT",
@@ -861,7 +864,7 @@ export function buildProductionEvidenceRefs(
               ));
               measurements.push(meas(`fibRetracement_${r.ratio}`, r.price, "price", `ratio=${r.ratio}`));
             }
-            for (const e of fib.extensions.slice(0, 4)) {
+            for (const e of fib.extensions) {
               levels.push(lvl(
                 `fib.ext.${e.ratio}`,
                 "FIBONACCI_EXTENSION",
@@ -1938,6 +1941,7 @@ export function buildProductionEvidenceRefs(
     // Prefer primary unified tip timeframe role INTERMEDIATE for primary TF
     out.push(
       ref({
+        fibonacciEvidence:family === "FIBONACCI" ? input.fibonacci?.evidence : undefined,
         evidenceId: req.evidenceId,
         family,
         presence,

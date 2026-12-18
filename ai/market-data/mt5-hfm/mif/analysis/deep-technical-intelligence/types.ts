@@ -137,6 +137,7 @@ export interface HfmDeepTechnicalTimeframeSnapshot {
   supportResistanceAssessmentId: string | null;
   liquidityAssessmentId: string | null;
   momentumAssessmentId: string | null;
+  fibonacciEvidence?: import("../fibonacci/authority.js").FibEvidence;
   fibonacciAssessmentId: string | null;
   chartPatternAssessmentId: string | null;
   harmonicAssessmentId: string | null;

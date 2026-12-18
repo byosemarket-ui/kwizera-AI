@@ -8,7 +8,9 @@ import type { StructureRuleParams } from "../../../../../forex-structure/types.j
 import type { MifCanonicalCandle } from "../../canonical/candle.js";
 import type { MifCanonicalInstrument } from "../../canonical/instrument.js";
 import { MIF_PROVIDER_ID } from "../../canonical/types.js";
-import { precisionOk, tickAligned } from "../../../quote-validation.js";
+import { qualify, publication, type FibContext } from "./authority.js";
+import { graphSwingsToStructureSwings } from "../market-structure/swing-graph.js";
+import { fibAligned } from "./levels.js";
 import { checkPricesAgainstInstrument } from "../../quality/instrument/price-precision.js";
 import type { MifStep1DataIntegrityAssessment } from "../../quality/types.js";
 import type { MifUnifiedQualityAssessment } from "../../quality/unified/types.js";
@@ -60,7 +62,7 @@ import type {
   MifFibonacciPolicy,
 } from "./types.js";
 
-export interface AssessMifFibonacciInput {
+export interface AssessMifFibonacciInput extends FibContext {
   candles: readonly MifCanonicalCandle[];
   providerSymbol: string;
   timeframe: string;
@@ -73,7 +75,7 @@ export interface AssessMifFibonacciInput {
     | { kind: "step1-data-integrity"; assessment: MifStep1DataIntegrityAssessment }
     | { kind: "step3-unified-quality"; assessment: MifUnifiedQualityAssessment }
     | null;
-  /** When omitted, uses built-in mif-hfm-fibonacci@1.0.0 if registry not supplied. */
+  /** When omitted, uses built-in mif-hfm-fibonacci@2.0.0 if registry not supplied. */
   policy?: MifFibonacciPolicy | null;
   policyId?: string;
   policyVersion?: string;
@@ -254,6 +256,25 @@ function mapQualityFinding(
  * Assess Fibonacci retracement/extension levels from confirmed HFM_MT5 swings.
  */
 export function assessMifFibonacci(input: AssessMifFibonacciInput): MifFibonacciAssessment {
+  if (!Array.isArray(input.candles) || input.candles.length > 1200) throw new RangeError("A10 window exceeds 1200");
+  if ((input.openSchedule?.expectedOpens?.length ?? 0) > 100000) throw new RangeError("A10 schedule exceeds bound");
+  const q = qualify(input);
+  const { policy } = resolvePolicy(input);
+  const base = { ...input, candles:q.candles };
+  let result: MifFibonacciAssessment;
+  try {
+    result = calculate(base, q);
+  } catch (error) {
+    if (!(error instanceof RangeError)) throw error;
+    q.reasons.push("UNREPRESENTABLE_GEOMETRY");
+    result = calculate({...base, quality:null},q);
+    result.status = "BLOCKED";
+  }
+  result.evidence = publication(input,q,result,policy);
+  return structuredClone(result);
+}
+
+function calculate(input: AssessMifFibonacciInput, q: ReturnType<typeof qualify>): MifFibonacciAssessment {
   const providerSymbol = String(input.providerSymbol || "").trim().toUpperCase();
   const timeframe = String(input.timeframe || "").trim();
   const assessmentTimestamp = input.assessmentTimestamp ?? new Date().toISOString();
@@ -489,7 +510,8 @@ export function assessMifFibonacci(input: AssessMifFibonacciInput): MifFibonacci
   }
 
   const params = mergeStructureParams(input.structureParams ?? DEFAULT_STRUCTURE_PARAMS);
-  const swings = detectSwings(
+  // Legacy standalone geometry is display-only. Strict contexts never select independent pivots.
+  const swings = q.reasons.length ? [] : q.strict ? graphSwingsToStructureSwings(q.graph?.swings ?? []) : detectSwings(
     adapted.structureCandles,
     adapted.closedCount,
     params,
@@ -642,15 +664,19 @@ export function assessMifFibonacci(input: AssessMifFibonacciInput): MifFibonacci
   let levelPrecisionMismatchCount = 0;
   let levelTickMismatchCount = 0;
 
+  const aligned = (ratio:number, kind:string, step:number) => {
+    const fromLow = (orientation === "BULLISH") === (kind === "extension");
+    return fibAligned(fromLow ? low : high, fromLow ? high : low, ratio, step);
+  };
   const annotate = (
     rows: Array<{ ratio: number; price: number }>,
     kind: "retracement" | "extension",
   ): MifFibonacciLevel[] =>
     rows.map((row) => {
       const pOk =
-        digitsUsed == null ? null : precisionOk(row.price, digitsUsed);
+        digitsUsed == null ? null : aligned(row.ratio, kind, Number("1e-"+digitsUsed));
       const tOk =
-        tickSizeUsed == null ? null : tickAligned(row.price, tickSizeUsed);
+        tickSizeUsed == null ? null : aligned(row.ratio, kind, tickSizeUsed);
       if (pOk === false) levelPrecisionMismatchCount += 1;
       if (tOk === false) levelTickMismatchCount += 1;
       return {
@@ -694,6 +720,7 @@ export function assessMifFibonacci(input: AssessMifFibonacciInput): MifFibonacci
   if (findings.some((f) => f.severity === "degraded")) {
     status = "DEGRADED";
   }
+  if (gate.qualityStatus === "DEGRADED") status = "DEGRADED";
   if (gate.qualityStatus === "WARNING" && status === "VALID") {
     // Policy allowed WARNING for anchors — preserve warning, never upgrade quality.
     status = "WARNING";

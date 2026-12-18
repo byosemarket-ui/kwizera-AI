@@ -76,6 +76,7 @@ export type MifMarketStructureEvidenceClass =
   | "REGIME_PROJECTION";
 
 export interface MifDetectionEvidenceRef {
+  fibonacciEvidence?: import("../analysis/fibonacci/authority.js").FibEvidence;
   evidenceId: string;
   family: MifEvidenceFamily;
   presence: MifEvidencePresence;
