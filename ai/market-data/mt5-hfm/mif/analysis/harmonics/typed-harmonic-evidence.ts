@@ -46,6 +46,7 @@ export interface MifTypedHarmonicEvidence {
   detectionCount: number;
   omittedDetectionIds: string[];
   detections: MifTypedHarmonicDetection[];
+  anchors: MifHarmonicDetection["pivots"];
   limitations: string[];
   reasons: string[];
 }
@@ -54,22 +55,29 @@ export function projectTypedHarmonicEvidence(
   assessment: MifHarmonicAssessment | null | undefined,
 ): MifTypedHarmonicEvidence | null {
   if (!assessment) return null;
-  const detections = (assessment.detections ?? []).slice(0, MAX_TYPED_DETECTIONS).map((d) => ({
-    family: d.patternType,
-    orientation: d.orientation,
-    lifecycle: d.lifecycle,
-    eligible: d.eligible === true,
-    referenceOnly: d.referenceOnly !== false,
-    reactionBasis: d.reactionBasis ?? "NONE",
-    przReversalConfirmed: false as const,
-    przInteractionObserved: false as const,
-    geometryId: d.geometryId,
-    detectionIdentity: d.detectionIdentity,
-    usableUtc: d.usableUtc ?? null,
-    pivots: d.pivots,
-    ratios: d.ratios,
-    prz: d.prz,
-  }));
+  const publishedAnchors = assessment.evidence?.anchors ?? [];
+  const detections = (assessment.detections ?? []).slice(0, MAX_TYPED_DETECTIONS).map((d) => {
+    const pivots = (d.pivots ?? []).map((pivot) => {
+      const enriched = publishedAnchors.find((a) => a.swingId === pivot.swingId && a.role === pivot.role);
+      return enriched ? { ...pivot, ...enriched } : pivot;
+    });
+    return {
+      family: d.patternType,
+      orientation: d.orientation,
+      lifecycle: d.lifecycle,
+      eligible: d.eligible === true,
+      referenceOnly: d.referenceOnly !== false,
+      reactionBasis: d.reactionBasis ?? "NONE",
+      przReversalConfirmed: false as const,
+      przInteractionObserved: false as const,
+      geometryId: d.geometryId,
+      detectionIdentity: d.detectionIdentity,
+      usableUtc: d.usableUtc ?? pivots.find((p) => p.role === "D")?.usableUtc ?? null,
+      pivots,
+      ratios: d.ratios,
+      prz: d.prz,
+    };
+  });
   const omitted = (assessment.detections ?? []).slice(MAX_TYPED_DETECTIONS).map((d) => d.detectionIdentity);
   return {
     contractId: MIF_TYPED_HARMONIC_EVIDENCE_CONTRACT_ID,
@@ -93,6 +101,7 @@ export function projectTypedHarmonicEvidence(
     detectionCount: assessment.detections?.length ?? 0,
     omittedDetectionIds: omitted,
     detections,
+    anchors: publishedAnchors,
     limitations: [
       "Analytical harmonic geometry only — not a trade, win probability, or proven PRZ reversal",
       "CONFIRMED means CLOSED reaction beyond D toward A, not PRZ-touch reversal",

@@ -182,6 +182,26 @@ export function publicationHarmonic(
     result.status = "BLOCKED";
     result.detections = [];
     result.diagnosticsSummary = reasons.join(", ");
+  } else if (result.detections.length) {
+    // Publish the same causal confirmation/usable times that authority already computed.
+    // Typed DTI/OD/UME consumers read detections, not a side-channel of evidence.anchors.
+    let anchorOffset = 0;
+    for (const det of result.detections) {
+      const slice = anchors.slice(anchorOffset, anchorOffset + det.pivots.length);
+      anchorOffset += det.pivots.length;
+      det.pivots = det.pivots.map((pivot, i) => {
+        const enriched = slice[i];
+        if (!enriched || enriched.swingId !== pivot.swingId || enriched.role !== pivot.role) return pivot;
+        return {
+          ...pivot,
+          sourceCandleId: enriched.candleId ?? pivot.sourceCandleId ?? null,
+          confirmationIndex: enriched.confirmationIndex ?? null,
+          confirmationCloseUtc: enriched.confirmationCloseUtc ?? null,
+          usableUtc: enriched.usableUtc ?? null,
+        };
+      });
+      det.usableUtc = det.pivots.find((p) => p.role === "D")?.usableUtc ?? null;
+    }
   }
   const eligibleDetections = result.detections.filter((d) => d.eligible && d.prz.convergenceOk && d.lifecycle === "CONFIRMED");
   const eligible = strict && !reasons.length && eligibleDetections.length > 0 && ["VALID", "WARNING"].includes(result.status);
