@@ -138,18 +138,33 @@ export function noteHfmCandleOffsetObservation(input: {
     status: input.status,
     source: "open_session_observation",
   };
+  const authoritative =
+    input.status === "NORMALIZED" &&
+    offsetLooksSane(input.offsetSec) &&
+    nearQuarterHour(input.offsetSec);
   const last = offsetHistory[offsetHistory.length - 1];
+  const stalledDrift =
+    !!last &&
+    next.observedAtBrokerSec <= last.observedAtBrokerSec &&
+    Math.abs(last.offsetSec - next.offsetSec) >= HFM_TRUSTED_OFFSET_REPLACE_DELTA_SEC;
   if (
-    !last ||
-    Math.abs(last.offsetSec - next.offsetSec) >= HFM_TRUSTED_OFFSET_REPLACE_DELTA_SEC ||
-    next.observedAtGmtSec > last.observedAtGmtSec
+    authoritative &&
+    !stalledDrift &&
+    (!last ||
+      Math.abs(last.offsetSec - next.offsetSec) >= HFM_TRUSTED_OFFSET_REPLACE_DELTA_SEC ||
+      next.observedAtGmtSec > last.observedAtGmtSec)
   ) {
     offsetHistory.push(next);
     if (offsetHistory.length > OFFSET_HISTORY_MAX) {
       offsetHistory = offsetHistory.slice(-OFFSET_HISTORY_MAX);
     }
   }
-  if (input.status === "NORMALIZED" || input.status === "PARTIAL") {
+  // P11-F018: only quarter-hour NORMALIZED observations may refresh the trusted
+  // cache or durable archive. PARTIAL / stalled drift must not poison either.
+  if (
+    authoritative &&
+    !stalledDrift
+  ) {
     noteTrustedOpenSessionBrokerUtcOffset({
       offsetSec: input.offsetSec,
       observedAtGmtSec: input.observedAtGmtSec,
@@ -179,8 +194,8 @@ export function ingestHfmSnapshotClocksForCandles(
   const derived = deriveHfmBrokerUtcOffset(input);
   if (
     derived.brokerUtcOffsetSec != null &&
-    (derived.trust === "LIVE_OPEN_SESSION" || derived.trust === "TRUSTED_HISTORICAL") &&
-    (derived.status === "NORMALIZED" || derived.status === "PARTIAL") &&
+    derived.trust === "LIVE_OPEN_SESSION" &&
+    derived.status === "NORMALIZED" &&
     typeof input.brokerTime === "number" &&
     typeof input.gmtTime === "number"
   ) {
@@ -245,6 +260,9 @@ export function selectOffsetForBrokerCandle(brokerOpenTime: number): {
   // Observations that can cover this candle: candle not newer than obs+grace,
   // and not older than max age from observation.
   const candidates = history.filter((o) => {
+    if (!offsetLooksSane(o.offsetSec) || !nearQuarterHour(o.offsetSec) || o.status !== "NORMALIZED") {
+      return false;
+    }
     if (brokerOpenTime > o.observedAtBrokerSec + CANDLE_OBS_GRACE_SEC) return false;
     const age = o.observedAtBrokerSec - brokerOpenTime;
     return age >= 0 && age <= HFM_TRUSTED_OFFSET_MAX_AGE_SEC;

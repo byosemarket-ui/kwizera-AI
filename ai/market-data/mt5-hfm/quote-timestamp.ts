@@ -10,7 +10,10 @@
  * Never hardcode UTC+2.
  */
 
-import type { HfmMarketSessionState } from "./market-session.js";
+import {
+  isMarketSessionClosedLike,
+  type HfmMarketSessionState,
+} from "./market-session.js";
 
 export const HFM_TIMESTAMP_SOURCES = [
   "mt5_tick",
@@ -158,10 +161,57 @@ function asFinitePositive(v: unknown): number | null {
 }
 
 let trustedOffset: HfmTrustedBrokerUtcOffset | null = null;
+/** Last sampled MT5 clocks. Used to detect a stalled TimeCurrent while TimeGMT advances. */
+let lastClockSample: { brokerTime: number; gmtTime: number } | null = null;
 
 /** Test/helpers — reset process-local trusted offset cache. */
 export function resetHfmTrustedBrokerUtcOffsetForTests(): void {
   trustedOffset = null;
+  lastClockSample = null;
+}
+
+function brokerClockStalled(
+  brokerTime: number | null,
+  gmtTime: number | null,
+): boolean {
+  if (brokerTime == null || gmtTime == null || lastClockSample == null) return false;
+  // TimeCurrent frozen or repeating while TimeGMT advances is closed-session drift,
+  // even when gmt−broker has not yet crossed the legacy 1h freeze lag.
+  // HFM TimeCurrent is ahead of GMT, so that lag test stays false for hours after close.
+  return (
+    brokerTime <= lastClockSample.brokerTime &&
+    gmtTime - lastClockSample.gmtTime > HFM_OFFSET_SAMPLE_SKEW_MAX_SEC
+  );
+}
+
+function noteClockSample(brokerTime: number | null, gmtTime: number | null): void {
+  if (brokerTime == null || gmtTime == null) return;
+  lastClockSample = { brokerTime, gmtTime };
+}
+
+function closedLikeOffsetFallback(
+  brokerTime: number | null,
+  gmtTime: number | null,
+  reasonUnavailable: string,
+): HfmBrokerUtcOffsetResult {
+  if (trustedOffsetStillValid(gmtTime)) {
+    return {
+      brokerUtcOffsetSec: trustedOffset!.offsetSec,
+      measuredDeltaSec:
+        brokerTime != null && gmtTime != null ? brokerTime - gmtTime : null,
+      status: "PARTIAL",
+      reason: "TRUSTED_OFFSET_FROM_OPEN_SESSION_WHILE_CLOSED",
+      trust: "TRUSTED_HISTORICAL",
+    };
+  }
+  return {
+    brokerUtcOffsetSec: null,
+    measuredDeltaSec:
+      brokerTime != null && gmtTime != null ? brokerTime - gmtTime : null,
+    status: "UNAVAILABLE",
+    reason: reasonUnavailable,
+    trust: "NONE",
+  };
 }
 
 export function getHfmTrustedBrokerUtcOffset(): HfmTrustedBrokerUtcOffset | null {
@@ -210,29 +260,27 @@ export function deriveHfmBrokerUtcOffset(
   const brokerTime = asFinitePositive(input.brokerTime);
   const gmtTime = asFinitePositive(input.gmtTime);
   const session = input.marketSessionState ?? null;
+  const previousClock = lastClockSample;
+  const stalled = brokerClockStalled(brokerTime, gmtTime);
+  noteClockSample(brokerTime, gmtTime);
+  const brokerAdvanced =
+    previousClock == null || (brokerTime != null && brokerTime > previousClock.brokerTime);
 
-  // B1.1 critical guard: when TimeCurrent is frozen vs TimeGMT, brokerTime-gmtTime
-  // is closed-session drift — never a timezone. Trading breaks with advancing clocks
-  // still allow live derivation.
-  if (input.brokerClockFrozen === true) {
-    if (trustedOffsetStillValid(gmtTime)) {
-      return {
-        brokerUtcOffsetSec: trustedOffset!.offsetSec,
-        measuredDeltaSec:
-          brokerTime != null && gmtTime != null ? brokerTime - gmtTime : null,
-        status: "PARTIAL",
-        reason: "TRUSTED_OFFSET_FROM_OPEN_SESSION_WHILE_CLOSED",
-        trust: "TRUSTED_HISTORICAL",
-      };
-    }
-    return {
-      brokerUtcOffsetSec: null,
-      measuredDeltaSec:
-        brokerTime != null && gmtTime != null ? brokerTime - gmtTime : null,
-      status: "UNAVAILABLE",
-      reason: "BROKER_CLOCK_FROZEN_OFFSET_UNTRUSTED",
-      trust: "NONE",
-    };
+  // B1.1 / P11-F018: frozen, stalled, or closed-like clocks must not mint a live
+  // timezone from brokerTime−gmtTime. Reuse a previously trusted open-session
+  // offset only. Trading-break drift is not an offset observation.
+  if (
+    input.brokerClockFrozen === true ||
+    stalled ||
+    (session != null && isMarketSessionClosedLike(session))
+  ) {
+    return closedLikeOffsetFallback(
+      brokerTime,
+      gmtTime,
+      input.brokerClockFrozen === true || stalled
+        ? "BROKER_CLOCK_FROZEN_OFFSET_UNTRUSTED"
+        : "SESSION_CLOSED_OFFSET_UNTRUSTED",
+    );
   }
 
   if (brokerTime == null && gmtTime == null) {
@@ -308,8 +356,29 @@ export function deriveHfmBrokerUtcOffset(
     liveReason = "OFFSET_NOT_QUARTER_HOUR_ALIGNED";
   }
 
-  // Only promote to trusted cache when session is open (or unknown-but-advancing).
-  if (session == null || session === "MARKET_OPEN" || session === "SESSION_UNKNOWN") {
+  // Keep the trusted open-session offset unless this sample is a quarter-hour
+  // live confirmation on an advancing broker clock. The first sample after close
+  // can still be later than the previous open observation while the delta drifts.
+  if (trustedOffsetStillValid(gmtTime)) {
+    const openLike =
+      session == null || session === "MARKET_OPEN" || session === "SESSION_UNKNOWN";
+    const credibleLive =
+      openLike && brokerAdvanced && liveStatus === "NORMALIZED";
+    if (!credibleLive) {
+      return closedLikeOffsetFallback(
+        brokerTime,
+        gmtTime,
+        "BROKER_CLOCK_FROZEN_OFFSET_UNTRUSTED",
+      );
+    }
+  }
+
+  // Only promote a quarter-hour NORMALIZED sample. PARTIAL drift must never
+  // replace the trusted open-session offset used after the clock stalls.
+  if (
+    liveStatus === "NORMALIZED" &&
+    (session == null || session === "MARKET_OPEN" || session === "SESSION_UNKNOWN")
+  ) {
     const prev = trustedOffset;
     if (
       !prev ||

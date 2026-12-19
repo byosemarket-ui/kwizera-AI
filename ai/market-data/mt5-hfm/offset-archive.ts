@@ -12,6 +12,7 @@ import {
   HFM_TRUSTED_OFFSET_MAX_AGE_SEC,
   HFM_TRUSTED_OFFSET_REPLACE_DELTA_SEC,
   HFM_OFFSET_QUARTER_HOUR_SEC,
+  HFM_MAX_TRUSTED_BROKER_UTC_OFFSET_SEC,
 } from "./quote-timestamp.js";
 
 export const HFM_OFFSET_ARCHIVE_SCHEMA_VERSION = 1 as const;
@@ -337,6 +338,10 @@ export function noteHfmOffsetArchiveObservation(input: {
   if (!Number.isFinite(input.offsetSec) || !Number.isFinite(input.observedAtBrokerSec)) {
     return null;
   }
+  // P11-F018: never persist a non-timezone sample as a new historical era.
+  if (input.status !== "NORMALIZED" || !isHfmAuthoritativeOffsetSec(input.offsetSec)) {
+    return null;
+  }
 
   ensureHfmOffsetArchiveLoadedSync();
   const brokerSec = Math.trunc(input.observedAtBrokerSec);
@@ -364,6 +369,13 @@ export function noteHfmOffsetArchiveObservation(input: {
     if (
       last.observedAtBrokerSec === next.observedAtBrokerSec &&
       last.offsetSec === next.offsetSec
+    ) {
+      return { ...last };
+    }
+    // Broker clock did not advance: a changed offset is closed-session drift, not DST.
+    if (
+      next.observedAtBrokerSec <= last.observedAtBrokerSec &&
+      Math.abs(last.offsetSec - next.offsetSec) >= HFM_TRUSTED_OFFSET_REPLACE_DELTA_SEC
     ) {
       return { ...last };
     }
@@ -398,6 +410,41 @@ function nearQuarterHour(offsetSec: number): boolean {
   return rem <= 1 || Math.abs(rem - HFM_OFFSET_QUARTER_HOUR_SEC) <= 1;
 }
 
+/** Quarter-hour timezone offsets within the ±14h trust bound. */
+export function isHfmAuthoritativeOffsetSec(offsetSec: number): boolean {
+  return (
+    Number.isFinite(offsetSec) &&
+    Math.abs(offsetSec) <= HFM_MAX_TRUSTED_BROKER_UTC_OFFSET_SEC &&
+    nearQuarterHour(offsetSec)
+  );
+}
+
+/**
+ * Historical authority eras. Drops non-timezone offsets and closed-clock drift
+ * eras whose broker confirmation time did not advance past the previous era.
+ * A later era with an advanced broker clock remains, so genuine DST conflicts
+ * still fail closed.
+ */
+export function authoritativeHfmOffsetArchiveObservations(
+  list: HfmOffsetArchiveObservation[],
+): HfmOffsetArchiveObservation[] {
+  const sorted = sortObs(list);
+  const kept: HfmOffsetArchiveObservation[] = [];
+  for (const row of sorted) {
+    if (!isHfmAuthoritativeOffsetSec(row.offsetSec)) continue;
+    const prev = kept[kept.length - 1];
+    if (
+      prev &&
+      row.firstObservedAtBrokerSec <= prev.observedAtBrokerSec &&
+      Math.abs(row.offsetSec - prev.offsetSec) >= HFM_TRUSTED_OFFSET_REPLACE_DELTA_SEC
+    ) {
+      continue;
+    }
+    kept.push(row);
+  }
+  return kept;
+}
+
 /**
  * Lookup historically applicable offset for a broker-domain candle open.
  * Returns null when no covering observation exists or covering observations conflict
@@ -411,7 +458,7 @@ export function lookupHfmOffsetArchiveForBrokerCandle(
   const maxAge = opts?.maxAgeSec ?? HFM_TRUSTED_OFFSET_MAX_AGE_SEC;
   const grace = 3600;
 
-  const covering = memoryArchive.filter((o) => {
+  const covering = authoritativeHfmOffsetArchiveObservations(memoryArchive).filter((o) => {
     const first = o.firstObservedAtBrokerSec;
     const last = o.observedAtBrokerSec;
     // Candle falls inside the confirmed era span (inclusive, with grace).

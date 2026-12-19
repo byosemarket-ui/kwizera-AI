@@ -176,6 +176,7 @@ jobs:
           tests/unit/ai/market-data/mt5-hfm-analysis-phase5-unified-ai.test.ts
           tests/unit/ai/market-data/mt5-hfm-mif-phase5c-step1a-fibonacci.test.ts
           tests/unit/ai/market-data/mt5-hfm-engine3-remediation.test.ts
+          tests/unit/ai/market-data/mt5-hfm-offset-archive-f018.test.ts
           tests/unit/ai/market-data/mt5-hfm-mif-phase5d5-production-integration.test.ts
           tests/unit/ai/market-data/mt5-hfm-phase9-step92-f027-material-revision-authority.test.ts
 
