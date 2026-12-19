@@ -85,6 +85,8 @@ interface HubState {
   /** Last known marketClosed from a successful snapshot (never invented on poll failure). */
   lastKnownMarketClosed: boolean | null;
   lastKnownMarketClosedAt: number | null;
+  /** Last TimeCurrent used for offset ingest. Offset is recorded only after this advances. */
+  lastOffsetBrokerTime: number | null;
   lastPollOutcome: HfmPollOutcome | null;
   pollOutcomeCounts: Record<string, number>;
 }
@@ -110,6 +112,7 @@ const hubState: HubState = {
   candleCycleAt: 0,
   lastKnownMarketClosed: null,
   lastKnownMarketClosedAt: null,
+  lastOffsetBrokerTime: null,
   lastPollOutcome: null,
   pollOutcomeCounts: {},
 };
@@ -368,13 +371,22 @@ async function pollOnce(): Promise<void> {
       inferMarketClosed(brokerTime, gmtTime, { terminalRunning });
     hubState.lastKnownMarketClosed = marketClosed;
     hubState.lastKnownMarketClosedAt = Date.now();
-    // E3-005: propagate Expert snapshot clocks into candle offset history (bounded).
-    ingestHfmSnapshotClocksForCandles({
-      brokerTime,
-      gmtTime,
-      brokerClockFrozen: snap.brokerClockFrozen === true,
-      marketSessionState: marketClosed ? "MARKET_CLOSED" : "MARKET_OPEN",
-    });
+    // E3-005 / P11-F018: ingest clocks only after TimeCurrent advances.
+    // inferMarketClosed(gmt−broker≥1h) stays false for hours after an HFM UTC+2
+    // close, so a non-advancing broker clock must not be labeled MARKET_OPEN.
+    const brokerAdvanced =
+      typeof brokerTime === "number" &&
+      hubState.lastOffsetBrokerTime != null &&
+      brokerTime > hubState.lastOffsetBrokerTime;
+    if (typeof brokerTime === "number") hubState.lastOffsetBrokerTime = brokerTime;
+    if (brokerAdvanced && !marketClosed && snap.brokerClockFrozen !== true) {
+      ingestHfmSnapshotClocksForCandles({
+        brokerTime,
+        gmtTime,
+        brokerClockFrozen: false,
+        marketSessionState: "MARKET_OPEN",
+      });
+    }
     let freshness: Mt5HfmFreshness =
       typeof snap.freshness === "string"
         ? (snap.freshness as Mt5HfmFreshness)
@@ -1024,6 +1036,7 @@ export function stopMt5HfmRealtimeHubForTests(): void {
   hubState.consecutiveFailures = 0;
   hubState.lastKnownMarketClosed = null;
   hubState.lastKnownMarketClosedAt = null;
+  hubState.lastOffsetBrokerTime = null;
   hubState.lastPollOutcome = null;
   hubState.pollOutcomeCounts = {};
   resetHfmSseDistributionForTests();
