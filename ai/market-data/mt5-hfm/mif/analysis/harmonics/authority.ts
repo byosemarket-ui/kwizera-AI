@@ -177,6 +177,16 @@ export function publicationHarmonic(
       confirmationCloseUtc: end != null ? dependencies[end]?.closeUtc ?? null : null, usableUtc, dependencies: deps,
     };
   }));
+  if (strict) {
+    for (const det of result.detections) {
+      if (det.lifecycle !== "CONFIRMED" && det.lifecycle !== "FAILED") continue;
+      const event = det.lifecycleEventIndex;
+      const d = det.pivots.find((p) => p.role === "D");
+      if (!d || event == null || !Number.isSafeInteger(event) || event <= d.index || event >= dependencies.length) {
+        reasons.push("LIFECYCLE_EVENT_NOT_APPLICABLE");
+      }
+    }
+  }
   if (strict && reasons.length) {
     result.findings = result.findings.filter((f) => f.severity !== "info");
     result.status = "BLOCKED";
@@ -200,7 +210,16 @@ export function publicationHarmonic(
           usableUtc: enriched.usableUtc ?? null,
         };
       });
-      det.usableUtc = det.pivots.find((p) => p.role === "D")?.usableUtc ?? null;
+      const d = det.pivots.find((p) => p.role === "D");
+      det.usableUtc = d?.usableUtc ?? null;
+      // The first event also depends on every intervening CLOSED non-event.
+      // Keep anchor usability independent of the later lifecycle decision.
+      if (strict && d && det.usableUtc != null && det.lifecycleEventIndex != null) {
+        for (let i = d.index + 1; i <= det.lifecycleEventIndex; i++) {
+          const dep = dependencies[i]!;
+          det.usableUtc = Math.max(det.usableUtc, dep.closeUtc!, dep.available!);
+        }
+      }
     }
   }
   const eligibleDetections = result.detections.filter((d) => d.eligible && d.prz.convergenceOk && d.lifecycle === "CONFIRMED");

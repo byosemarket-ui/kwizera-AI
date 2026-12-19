@@ -97,7 +97,9 @@ export function evaluateHarmonicCandidate(input: {
       && life.lifecycle === "CONFIRMED"
       && prz.convergenceOk
       && m.allRequiredRatiosPassed;
+    const eventTime = life.confirmationCandleOpenTimeSec ?? life.failureCandleOpenTimeSec;
     out.push({
+      ...(eventTime == null ? {} : { lifecycleEventIndex: input.candles.findIndex((c) => c.time === eventTime) }),
       patternType: m.patternType,
       orientation: input.orientation,
       lifecycle: life.lifecycle,

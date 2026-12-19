@@ -695,3 +695,30 @@ describe("P11 production series typed delivery", () => {
     void computePrz;
   });
 });
+
+describe("Phase 11 causal publication after D confirmation", () => {
+  it.each(["CONFIRMED", "FAILED"] as const)("waits for the CLOSED %s event and its revision", (state) => {
+    const x = harmonicFractalSeries("GARTLEY", "XAUUSD", "H1", 1, "LIVE");
+    const event = 46;
+    const candles = x.candles.map((c, i) => {
+      if (i <= 42) return c;
+      // Right ties preserve D without a premature reaction.
+      const price = i < event ? 2402.14 : state === "FAILED" ? 2400 : 2403;
+      const t = c.openTimeSec + 3600 + (i === event ? 75 : 0);
+      return { ...c, open: price, close: price, high: price + 1, low: price,
+        materialRevisionId: 100 + i, availableAtUtcSec: t, materialRevisionAvailableAtUtcSec: t,
+        receivedAt: iso(t), availableAt: iso(t) };
+    });
+    const args = { ...x, candles, currentContext: pressureCurrentContext(candles, "LIVE", "LIVE") };
+    const quality = { ...x.quality, assessment: integrity(args) };
+    expect(quality.assessment.status).toBe("VALID");
+    const assessment = har({ ...args, quality });
+    const hit = assessment.detections.find((d) => d.patternType === "GARTLEY")!;
+    expect(hit.lifecycle).toBe(state);
+    expect(hit.eligible).toBe(state === "CONFIRMED");
+    const expected = candles[event]!.materialRevisionAvailableAtUtcSec;
+    expect(hit.pivots.find((p) => p.role === "D")?.usableUtc).toBe(candles[44]!.openTimeSec + 3600);
+    expect(hit.usableUtc).toBe(expected);
+    expect(projectTypedHarmonicEvidence(assessment)?.detections[0]?.usableUtc).toBe(expected);
+  });
+});

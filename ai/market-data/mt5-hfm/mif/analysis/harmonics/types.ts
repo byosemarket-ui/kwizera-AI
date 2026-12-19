@@ -132,6 +132,8 @@ export interface MifHarmonicDetection {
   /** Generic CONFIRMED is never a proven PRZ reversal. */
   przReversalConfirmed: false;
   przInteractionObserved: false;
+  /** First CLOSED reaction or breach in the admitted candle sequence. */
+  lifecycleEventIndex?: number;
   usableUtc: number | null;
   geometryId: string;
 }
