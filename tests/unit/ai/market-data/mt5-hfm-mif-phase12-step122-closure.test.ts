@@ -21,6 +21,8 @@ import { readFileSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { runMifHfmOpportunityPipelineFromSeries } from "../../../../ai/market-data/mt5-hfm/mif/production-integration/run-pipeline.js";
 import { buildFixturePair } from "./fixtures/unified-authority-fixture";
+import { calculateConfluence } from "../../../../ai/market-data/mt5-hfm/mif/analysis/unified/calculate-confluence";
+import { MIF_POLICY_HFM_UNIFIED_CHART_ANALYSIS } from "../../../../ai/market-data/mt5-hfm/mif/analysis/unified/policies";
 
 type Pair = ReturnType<typeof buildFixturePair>;
 
@@ -180,7 +182,7 @@ describe("P12-F022 joined analysis with no eligible relationship explains itself
       expect(Number.isInteger(v) && v >= 0).toBe(true);
     }
     expect(Object.isFrozen(typed)).toBe(true);
-    const tampered = { ...u, sourceDiagnostics: { ...u.sourceDiagnostics!, relationshipExclusions: { ...s, uniqueCount: -5, exclusionReasonCounts: { "x".repeat(200): 3 } } } };
+    const tampered = { ...u, sourceDiagnostics: { ...u.sourceDiagnostics!, relationshipExclusions: { ...s, uniqueCount: -5, exclusionReasonCounts: { ["x".repeat(200)]: 3 } } } };
     const t2 = projectTypedUnifiedEvidence(tampered as never);
     if (t2?.sourceDiagnostics?.relationshipExclusions) {
       expect(t2.sourceDiagnostics.relationshipExclusions.uniqueCount).toBe(0);
@@ -525,5 +527,51 @@ describe("P12-F021 every production assembly of A9 supplies instrument metadata"
     expect(sites.length).toBeGreaterThanOrEqual(2);
     expect(sites.filter((s) => !s.ok)).toEqual([]);
     expect(sites.map((s) => s.file).sort()).toEqual(expect.arrayContaining(["production-integration/run-pipeline.ts", "server/mt5-hfm-mif-api.ts"]));
+  });
+});
+
+describe("P12-F023 confluence grade thresholds (policy boundaries, pure function)", () => {
+  const rel = (i: number) => ({ eligible: true, withinTolerance: false, patternReference: { available: true }, exclusionReasons: [], normalizedDistance: null, id: `r${i}` });
+  const group = (i: number, direction: "BULLISH" | "BEARISH" | "NONE" = "BULLISH") => ({ id: `g${i}`, direction, memberRelationshipIds: [`r${i}`] });
+  const grade = (comparable: number, groups: number, conflicted = false) =>
+    calculateConfluence({
+      relationships: Array.from({ length: comparable }, (_, i) => rel(i)) as never,
+      groups: Array.from({ length: groups }, (_, i) => group(i)) as never,
+      conflicts: conflicted ? ([{ id: "c" }] as never) : [],
+      policy: MIF_POLICY_HFM_UNIFIED_CHART_ANALYSIS,
+      qualityStatus: "VALID",
+    }).grade;
+
+  it("policy defaults are the documented thresholds", () => {
+    expect(MIF_POLICY_HFM_UNIFIED_CHART_ANALYSIS.strongMinHits).toBe(2);
+    expect(MIF_POLICY_HFM_UNIFIED_CHART_ANALYSIS.strongMinAlignmentRatio).toBe(0.3);
+    expect(MIF_POLICY_HFM_UNIFIED_CHART_ANALYSIS.moderateMinHits).toBe(1);
+  });
+
+  it("STRONG needs >=2 independent groups AND alignment ratio >= 0.3 (boundary exact)", () => {
+    expect(grade(10, 3)).toBe("STRONG"); // 0.30 exactly
+    expect(grade(10, 2)).toBe("MODERATE"); // 0.20 < 0.30
+    expect(grade(6, 2)).toBe("STRONG"); // 0.333
+    expect(grade(7, 2)).toBe("MODERATE"); // 0.2857 < 0.30
+    expect(grade(2, 2)).toBe("STRONG"); // 1.0
+  });
+
+  it("MODERATE for one independent group; a single group can never be STRONG", () => {
+    expect(grade(1, 1)).toBe("MODERATE");
+    expect(grade(10, 1)).toBe("MODERATE");
+  });
+
+  it("NONE with comparisons but no support; INSUFFICIENT_DATA with no comparable evidence", () => {
+    expect(grade(5, 0)).toBe("NONE");
+    expect(grade(0, 0)).toBe("INSUFFICIENT_DATA");
+  });
+
+  it("opposing confirmed directions always grade CONFLICTED, never STRONG", () => {
+    expect(grade(2, 2, true)).toBe("CONFLICTED");
+    expect(grade(10, 3, true)).toBe("CONFLICTED");
+  });
+
+  it("copies do not raise the grade: more raw comparisons with one dependency group stay MODERATE", () => {
+    for (const n of [1, 2, 5, 10, 64]) expect(grade(n, 1)).toBe(n === 1 ? "MODERATE" : "MODERATE");
   });
 });
