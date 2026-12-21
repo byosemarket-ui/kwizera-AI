@@ -58,6 +58,7 @@ import {
   type MifUnifiedChartAnalysisPolicyRegistry,
 } from "./policies.js";
 import { aggregateUnifiedStatus, deriveUnifiedQualityStatus, stricterStatus } from "./quality.js";
+import { buildUnifiedSourceDiagnostics } from "./source-diagnostics.js";
 import { computeIdentityParts, computeUnifiedChartAnalysisInputIdentity } from "./stable-identity.js";
 import type {
   MifConfluenceAssessment,
@@ -70,6 +71,7 @@ import type {
   MifUnifiedConflict,
   MifUnifiedCoverage,
   MifUnifiedDependencyGroup,
+  MifUnifiedSourceDiagnostics,
   MifUnifiedSourceRefs,
 } from "./types.js";
 
@@ -208,6 +210,8 @@ interface BuildInput {
   confluence: MifConfluenceAssessment;
   preservedPatternLifecycles: MifUnifiedChartAnalysisAssessment["preservedPatternLifecycles"];
   diagnostics: MifUnifiedChartAnalysisAssessment["diagnostics"];
+  /** P12-F017 — descriptive only; not part of identity. */
+  sourceDiagnostics?: MifUnifiedSourceDiagnostics | null;
   assessmentTimestamp: string;
   traceId: string | null;
 }
@@ -276,6 +280,7 @@ function buildAssessment(input: BuildInput): MifUnifiedChartAnalysisAssessment {
     blockingCodes: input.findings.filter((f) => f.severity === "blocking").map((f) => f.code),
     diagnostics: input.diagnostics,
     diagnosticsSummary: input.diagnostics.overallStatusReason,
+    sourceDiagnostics: input.sourceDiagnostics ?? null,
     placesOrders: false,
     mutatesBroker: false,
     acceptsForExecution: false,
@@ -608,6 +613,12 @@ function assessInner(input: AssessMifUnifiedChartAnalysisInput): MifUnifiedChart
     expectedServer: input.expectedServer,
   });
   findings.push(...join.findings);
+  let sourceDiagnostics: MifUnifiedSourceDiagnostics | null = null;
+  try {
+    sourceDiagnostics = buildUnifiedSourceDiagnostics(pattern, fibonacci, join);
+  } catch {
+    sourceDiagnostics = null; // diagnostics are descriptive only and must never affect the assessment
+  }
 
   const shellParts = (
     status: MifUnifiedChartAnalysisStatus,
@@ -645,6 +656,7 @@ function assessInner(input: AssessMifUnifiedChartAnalysisInput): MifUnifiedChart
         atrUsed: null,
         referenceTimeSec: null,
       }),
+      sourceDiagnostics,
       assessmentTimestamp: tsOut,
       traceId,
     });
@@ -811,6 +823,7 @@ function assessInner(input: AssessMifUnifiedChartAnalysisInput): MifUnifiedChart
       atrUsed: correlation.atrUsed,
       referenceTimeSec: correlation.referenceTimeSec,
     }),
+    sourceDiagnostics,
     assessmentTimestamp: tsOut,
     traceId,
   });

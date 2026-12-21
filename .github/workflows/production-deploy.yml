@@ -193,6 +193,9 @@ jobs:
           tests/unit/ai/market-data/mt5-hfm-mif-phase12-step122-unified-typed-chain.test.ts
           tests/unit/ai/market-data/mt5-hfm-mif-phase12-step122-ai-grounding.test.ts
           tests/unit/ai/market-data/mt5-hfm-mif-phase12-step122-integration.test.ts
+          tests/unit/ai/market-data/mt5-hfm-mif-phase12-step122-closure.test.ts
+          tests/unit/ai/market-data/mt5-hfm-mif-phase5c-step2-integration-safety.test.ts
+          tests/unit/ai/market-data/mt5-hfm-mif-phase5c-step3-integration-safety.test.ts
           tests/unit/ai/market-data/mt5-hfm-mif-phase5c-step3-mtf-relationships.test.ts
           tests/unit/ai/market-data/mt5-hfm-mif-phase5d-step11-pattern-completion.test.ts
           tests/unit/ai/market-data/mt5-hfm-directional-fusion.test.ts

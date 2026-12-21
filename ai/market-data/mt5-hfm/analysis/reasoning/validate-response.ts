@@ -6,6 +6,7 @@ export { unsafeOutcomeClaim } from "./outcome-claims.js";
  * Evidence IDs and price levels are grounded against the unified input allow-list.
  */
 import { normalizeHfmReasoningConfidence } from "./confidence.js";
+import { fibonacciPriceClaimErrors } from "../../mif/ai-market-reasoning/unified-claims.js";
 import {
   HFM_REASONING_CONFIDENCE_DEFINITION,
   HFM_REASONING_DISCLAIMER,
@@ -1183,6 +1184,15 @@ export function validateHfmReasoningModelResponse(input: {
         tickSize: input.grounding.tickSize ?? input.instrument?.tickSize ?? null,
       },
     });
+    // P12-F019: free-text Fibonacci price claims face the same allowlist as the structured levels.
+    for (const claim of fibonacciPriceClaimErrors(
+      [summary, explanation, bullishAssessment.summary, bearishAssessment.summary, disagreementReason ?? ""]
+        .filter((t): t is string => typeof t === "string" && t.length > 0),
+      input.grounding.allowedPrices,
+    )) {
+      g.errors.push(claim.replace(/^fabricated_fibonacci_level=/, "invented_price=text_fibonacci:"));
+    }
+    if (g.errors.length && !g.code) g.code = "INVENTED_PRICE_REJECTED";
     if (g.errors.length) {
       return {
         ok: false,

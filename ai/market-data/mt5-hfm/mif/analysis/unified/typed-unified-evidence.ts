@@ -22,6 +22,7 @@ import type {
   MifUnifiedChartAnalysisAssessment,
   MifUnifiedChartAnalysisStatus,
   MifUnifiedEvaluationScope,
+  MifUnifiedSourceDiagnostics,
 } from "./types.js";
 
 export const MIF_TYPED_UNIFIED_EVIDENCE_CONTRACT_ID = "kwizera.mif.typed-unified-evidence.v1" as const;
@@ -171,7 +172,36 @@ export interface MifTypedUnifiedEvidence {
   coverageComplete: boolean;
   limitations: string[];
   reasons: string[];
+  /**
+   * P12-F017 — which source / predicate refused and whether a source simply found nothing.
+   * Additive and descriptive: absent for legacy assessments, never used to decide eligibility.
+   */
+  sourceDiagnostics: MifUnifiedSourceDiagnostics | null;
   analyticalReferenceOnly: true;
+}
+
+function boundedSourceDiagnostics(d: MifUnifiedSourceDiagnostics | null | undefined): MifUnifiedSourceDiagnostics | null {
+  if (!d || typeof d !== "object") return null;
+  const cap = (v: readonly string[] | undefined) => (Array.isArray(v) ? v.slice(0, 8).map((x) => String(x).slice(0, 80)) : []);
+  return {
+    exclusionClass: d.exclusionClass,
+    joinKind: d.joinKind,
+    pattern: {
+      ...d.pattern,
+      authorityReasons: cap(d.pattern?.authorityReasons),
+      blockingCodes: cap(d.pattern?.blockingCodes),
+      withholdingReasons: cap(d.pattern?.withholdingReasons),
+    },
+    fibonacci: {
+      ...d.fibonacci,
+      reasons: cap(d.fibonacci?.reasons),
+      blockingCodes: cap(d.fibonacci?.blockingCodes),
+    },
+    joinFindings: (Array.isArray(d.joinFindings) ? d.joinFindings : []).slice(0, 8).map((f) => ({
+      code: String(f.code).slice(0, 80),
+      message: String(f.message).slice(0, 120),
+    })),
+  };
 }
 
 export function projectTypedUnifiedEvidence(
@@ -260,6 +290,7 @@ export function projectTypedUnifiedEvidence(
       ...(u.coverage?.limitations ?? []),
     ],
     reasons: [...new Set([...v.reasons, ...(u.blockingCodes ?? []), ...(u.warningCodes ?? [])])],
+    sourceDiagnostics: v.verified ? boundedSourceDiagnostics(u.sourceDiagnostics) : null,
     analyticalReferenceOnly: true,
   } as MifTypedUnifiedEvidence);
 }
