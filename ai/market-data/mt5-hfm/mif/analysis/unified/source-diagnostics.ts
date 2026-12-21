@@ -14,6 +14,7 @@ import type {
   MifUnifiedExclusionClass,
   MifUnifiedFibonacciSourceOutcome,
   MifUnifiedPatternSourceOutcome,
+  MifUnifiedRelationshipExclusionSummary,
   MifUnifiedSourceDiagnostics,
 } from "./types.js";
 
@@ -24,6 +25,43 @@ const codes = (values: readonly unknown[] | null | undefined): string[] =>
   [...new Set((values ?? []).filter((v): v is string => typeof v === "string" && v.length > 0 && v.length <= 80))]
     .sort()
     .slice(0, MAX_ITEMS);
+
+const boundedCounts = (counts: Map<string, number>): Record<string, number> => {
+  const out: Record<string, number> = {};
+  for (const key of [...counts.keys()].sort().slice(0, MAX_ITEMS)) out[key] = counts.get(key)!;
+  return out;
+};
+
+/**
+ * P12-F022 — explain a joined analysis that produced no eligible relationship. Counts of the unique
+ * relationships by source lifecycle and by exclusion reason; enumerated codes only, bounded.
+ */
+export function summarizeRelationshipExclusions(
+  relationships: readonly { eligible: boolean; sourceLifecycle: unknown; exclusionReasons: readonly string[] }[],
+): MifUnifiedRelationshipExclusionSummary {
+  const lifecycles = new Map<string, number>();
+  const reasons = new Map<string, number>();
+  let eligible = 0;
+  for (const r of relationships) {
+    const life = typeof r.sourceLifecycle === "string" && r.sourceLifecycle.length <= 80 ? r.sourceLifecycle : "UNKNOWN";
+    lifecycles.set(life, (lifecycles.get(life) ?? 0) + 1);
+    if (r.eligible) {
+      eligible++;
+      continue;
+    }
+    for (const code of new Set(r.exclusionReasons ?? [])) {
+      if (typeof code !== "string" || code.length === 0 || code.length > 80) continue;
+      reasons.set(code, (reasons.get(code) ?? 0) + 1);
+    }
+  }
+  return {
+    uniqueCount: relationships.length,
+    eligibleCount: eligible,
+    excludedCount: relationships.length - eligible,
+    lifecycleCounts: boundedCounts(lifecycles),
+    exclusionReasonCounts: boundedCounts(reasons),
+  };
+}
 
 export function buildUnifiedSourceDiagnostics(
   pattern: MifChartPatternAssessment,

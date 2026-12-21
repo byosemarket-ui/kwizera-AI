@@ -355,6 +355,21 @@ export interface MifUnifiedSourceDiagnostics {
     levelCount: number;
   };
   joinFindings: Array<{ code: string; message: string }>;
+  /**
+   * P12-F022 — when the join succeeded but no relationship is eligible, say why. Counts only,
+   * enumerated codes only, at most 8 keys per map. Descriptive: never identity, grade or eligibility.
+   */
+  relationshipExclusions?: MifUnifiedRelationshipExclusionSummary;
+}
+
+export interface MifUnifiedRelationshipExclusionSummary {
+  uniqueCount: number;
+  eligibleCount: number;
+  excludedCount: number;
+  /** Source lifecycle of the unique relationships (e.g. CONFIRMED, FORMING). */
+  lifecycleCounts: Record<string, number>;
+  /** `exclusionReasons` of the excluded unique relationships. */
+  exclusionReasonCounts: Record<string, number>;
 }
 
 export interface MifUnifiedChartAnalysisAssessment extends MifSafetyFlags {

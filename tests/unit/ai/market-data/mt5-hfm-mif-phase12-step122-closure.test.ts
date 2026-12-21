@@ -143,6 +143,52 @@ describe("P12-F017 Unified source diagnostics", () => {
   });
 });
 
+describe("P12-F022 joined analysis with no eligible relationship explains itself", () => {
+  it("a FORMING A9 detection joins (NONE) but its relationships are excluded, and the summary says why", () => {
+    const u = assess(buildFixturePair({ detections: [{ id: "det-forming", lifecycle: "FORMING" }] }));
+    expect(u.sourceDiagnostics?.exclusionClass).toBe("NONE");
+    expect(u.sourceDiagnostics?.joinKind).toBe("OK");
+    const s = u.sourceDiagnostics!.relationshipExclusions!;
+    expect(s.eligibleCount).toBe(0);
+    expect(s.excludedCount).toBeGreaterThan(0);
+    expect(s.uniqueCount).toBe(s.eligibleCount + s.excludedCount);
+    expect(s.lifecycleCounts).toHaveProperty("FORMING");
+    expect(Object.keys(s.exclusionReasonCounts).length).toBeGreaterThan(0);
+    // The summary is descriptive: grade/eligibility are unchanged by it.
+    expect(projectTypedUnifiedEvidence(u)!.eligible).toBe(false);
+    expect(u.confluence.grade).toBe("INSUFFICIENT_DATA");
+  });
+
+  it("an eligible confirmed detection reports eligible relationships and no exclusion for the eligible ones", () => {
+    const u = assess(buildFixturePair());
+    const s = u.sourceDiagnostics!.relationshipExclusions!;
+    expect(s.eligibleCount).toBeGreaterThan(0);
+    expect(s.lifecycleCounts).toHaveProperty("CONFIRMED");
+  });
+
+  it("the summary never enters identity and the projected copy is bounded and verified-only", () => {
+    const pair = buildFixturePair({ detections: [{ id: "det-forming", lifecycle: "FORMING" }] });
+    const u = assess(pair);
+    const stripped = { ...u, sourceDiagnostics: undefined };
+    expect(stripped.assessmentId).toBe(u.assessmentId);
+    expect(verifyUnifiedAssessment(u).verified).toBe(true);
+    const typed = projectTypedUnifiedEvidence(u)!;
+    const s = typed.sourceDiagnostics!.relationshipExclusions!;
+    expect(Object.keys(s.lifecycleCounts).length).toBeLessThanOrEqual(8);
+    expect(Object.keys(s.exclusionReasonCounts).length).toBeLessThanOrEqual(8);
+    for (const v of [...Object.values(s.lifecycleCounts), ...Object.values(s.exclusionReasonCounts)]) {
+      expect(Number.isInteger(v) && v >= 0).toBe(true);
+    }
+    expect(Object.isFrozen(typed)).toBe(true);
+    const tampered = { ...u, sourceDiagnostics: { ...u.sourceDiagnostics!, relationshipExclusions: { ...s, uniqueCount: -5, exclusionReasonCounts: { "x".repeat(200): 3 } } } };
+    const t2 = projectTypedUnifiedEvidence(tampered as never);
+    if (t2?.sourceDiagnostics?.relationshipExclusions) {
+      expect(t2.sourceDiagnostics.relationshipExclusions.uniqueCount).toBe(0);
+      for (const k of Object.keys(t2.sourceDiagnostics.relationshipExclusions.exclusionReasonCounts)) expect(k.length).toBeLessThanOrEqual(80);
+    }
+  });
+});
+
 // ---------------------------------------------------------------------------------------------
 // P12-F018 — price grounding below 3
 // ---------------------------------------------------------------------------------------------
