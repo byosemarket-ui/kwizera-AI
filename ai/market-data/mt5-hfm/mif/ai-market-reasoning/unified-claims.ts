@@ -181,7 +181,9 @@ function priceErrors(text: string, authority: PriceAuthority, seen: Set<string>,
  * same Fibonacci price grounding to its free-text fields against the Charts allowlisted prices.
  * Returned keys are `fabricated_fibonacci_level=<quote>`.
  */
-export function fibonacciPriceClaimErrors(texts: readonly string[], allowedPrices: Iterable<number>): string[] {
+export function fibonacciPriceClaimErrors(texts: readonly string[], allowedPrices: Iterable<number> | null | undefined): string[] {
+  // Without an allowlist there is no authority to compare against: no free-text price claim is judged.
+  if (!allowedPrices || typeof (allowedPrices as Iterable<number>)[Symbol.iterator] !== "function") return [];
   const all = [...allowedPrices].filter((v) => typeof v === "number" && Number.isFinite(v));
   const authority: PriceAuthority = { all, byTimeframe: new Map(), ratioPrices: new Map(), ratios: [] };
   const errors: string[] = [];
