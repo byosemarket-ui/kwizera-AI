@@ -4475,6 +4475,9 @@ export async function handleMt5HfmMifApi(
             hist.freshness,
             getHfmQuoteService().getQuote(symbol)?.status ?? null,
           ),
+          // P12-F021: the DTI route assembles its own bundle; A9 must carry the same canonical
+          // instrument as A10, otherwise every live Unified join is UNAVAILABLE.
+          instrument: fibSource?.instrument,
         });
         const harmonic = assessMifHarmonicPatterns({
           evaluation: "LIVE", catalog: fibSource?.catalog, instrument: fibSource?.instrument,

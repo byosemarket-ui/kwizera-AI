@@ -17,7 +17,8 @@ import {
   buildMockValidReasoningPayload,
   validateHfmReasoningModelResponse,
 } from "../../../../ai/market-data/mt5-hfm/analysis/reasoning/validate-response";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { runMifHfmOpportunityPipelineFromSeries } from "../../../../ai/market-data/mt5-hfm/mif/production-integration/run-pipeline.js";
 import { buildFixturePair } from "./fixtures/unified-authority-fixture";
 
@@ -430,5 +431,53 @@ describe("P12-F020 production pipeline supplies instrument metadata to A9 (live 
     expect(u.verified).toBe(true);
     expect(u.eligible).toBe(false);
     expect(u.sourceDiagnostics?.exclusionClass).not.toBe("NONE");
+  });
+});
+describe("P12-F021 every production assembly of A9 supplies instrument metadata", () => {
+  // Production code assembles A9 + A10 in more than one place (OD pipeline, DTI route). Each call
+  // that feeds a Unified join must carry the canonical instrument, or the join is permanently
+  // UNAVAILABLE. This guard fails closed if a new call site omits it.
+  const root = new URL("../../../../", import.meta.url);
+  const walk = (dir: URL, out: string[]): string[] => {
+    for (const e of readdirSync(dir, { withFileTypes: true })) {
+      if (e.name === "node_modules" || e.name === "dist" || e.name.startsWith(".")) continue;
+      const u = new URL(e.name + (e.isDirectory() ? "/" : ""), dir);
+      if (e.isDirectory()) walk(u, out);
+      else if (e.name.endsWith(".ts") && !e.name.endsWith(".d.ts")) out.push(fileURLToPath(u));
+    }
+    return out;
+  };
+  const files = [
+    ...walk(new URL("ai/", root), []),
+    ...walk(new URL("dev/", root), []),
+  ];
+
+  it("finds the known production call sites and each passes `instrument:`", () => {
+    const sites: Array<{ file: string; ok: boolean }> = [];
+    for (const f of files) {
+      const src = readFileSync(f, "utf8");
+      let idx = src.indexOf("assessMifChartPatterns({");
+      while (idx !== -1) {
+        let depth = 0;
+        let end = idx + "assessMifChartPatterns(".length;
+        for (let i = end; i < src.length; i += 1) {
+          const ch = src[i];
+          if (ch === "{") depth += 1;
+          else if (ch === "}") {
+            depth -= 1;
+            if (depth === 0) {
+              end = i;
+              break;
+            }
+          }
+        }
+        const body = src.slice(idx, end);
+        sites.push({ file: f.replace(/\\/g, "/").split("/").slice(-2).join("/"), ok: /\binstrument\s*:/.test(body) });
+        idx = src.indexOf("assessMifChartPatterns({", end);
+      }
+    }
+    expect(sites.length).toBeGreaterThanOrEqual(2);
+    expect(sites.filter((s) => !s.ok)).toEqual([]);
+    expect(sites.map((s) => s.file).sort()).toEqual(expect.arrayContaining(["production-integration/run-pipeline.ts", "server/mt5-hfm-mif-api.ts"]));
   });
 });
