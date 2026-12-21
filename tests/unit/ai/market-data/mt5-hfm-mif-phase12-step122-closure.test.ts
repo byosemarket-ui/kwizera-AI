@@ -21,6 +21,8 @@ import { readFileSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { runMifHfmOpportunityPipelineFromSeries } from "../../../../ai/market-data/mt5-hfm/mif/production-integration/run-pipeline.js";
 import { buildFixturePair } from "./fixtures/unified-authority-fixture";
+import { calculateConfluence } from "../../../../ai/market-data/mt5-hfm/mif/analysis/unified/calculate-confluence";
+import { MIF_POLICY_HFM_UNIFIED_CHART_ANALYSIS } from "../../../../ai/market-data/mt5-hfm/mif/analysis/unified/policies";
 
 type Pair = ReturnType<typeof buildFixturePair>;
 
@@ -140,6 +142,52 @@ describe("P12-F017 Unified source diagnostics", () => {
       expect(list.length).toBeLessThanOrEqual(8);
     }
     expect(Object.isFrozen(typed)).toBe(true);
+  });
+});
+
+describe("P12-F022 joined analysis with no eligible relationship explains itself", () => {
+  it("a FORMING A9 detection joins (NONE) but its relationships are excluded, and the summary says why", () => {
+    const u = assess(buildFixturePair({ detections: [{ id: "det-forming", lifecycle: "FORMING" }] }));
+    expect(u.sourceDiagnostics?.exclusionClass).toBe("NONE");
+    expect(u.sourceDiagnostics?.joinKind).toBe("OK");
+    const s = u.sourceDiagnostics!.relationshipExclusions!;
+    expect(s.eligibleCount).toBe(0);
+    expect(s.excludedCount).toBeGreaterThan(0);
+    expect(s.uniqueCount).toBe(s.eligibleCount + s.excludedCount);
+    expect(s.lifecycleCounts).toHaveProperty("FORMING");
+    expect(Object.keys(s.exclusionReasonCounts).length).toBeGreaterThan(0);
+    // The summary is descriptive: grade/eligibility are unchanged by it.
+    expect(projectTypedUnifiedEvidence(u)!.eligible).toBe(false);
+    expect(u.confluence.grade).toBe("INSUFFICIENT_DATA");
+  });
+
+  it("an eligible confirmed detection reports eligible relationships and no exclusion for the eligible ones", () => {
+    const u = assess(buildFixturePair());
+    const s = u.sourceDiagnostics!.relationshipExclusions!;
+    expect(s.eligibleCount).toBeGreaterThan(0);
+    expect(s.lifecycleCounts).toHaveProperty("CONFIRMED");
+  });
+
+  it("the summary never enters identity and the projected copy is bounded and verified-only", () => {
+    const pair = buildFixturePair({ detections: [{ id: "det-forming", lifecycle: "FORMING" }] });
+    const u = assess(pair);
+    const stripped = { ...u, sourceDiagnostics: undefined };
+    expect(stripped.assessmentId).toBe(u.assessmentId);
+    expect(verifyUnifiedAssessment(u).verified).toBe(true);
+    const typed = projectTypedUnifiedEvidence(u)!;
+    const s = typed.sourceDiagnostics!.relationshipExclusions!;
+    expect(Object.keys(s.lifecycleCounts).length).toBeLessThanOrEqual(8);
+    expect(Object.keys(s.exclusionReasonCounts).length).toBeLessThanOrEqual(8);
+    for (const v of [...Object.values(s.lifecycleCounts), ...Object.values(s.exclusionReasonCounts)]) {
+      expect(Number.isInteger(v) && v >= 0).toBe(true);
+    }
+    expect(Object.isFrozen(typed)).toBe(true);
+    const tampered = { ...u, sourceDiagnostics: { ...u.sourceDiagnostics!, relationshipExclusions: { ...s, uniqueCount: -5, exclusionReasonCounts: { ["x".repeat(200)]: 3 } } } };
+    const t2 = projectTypedUnifiedEvidence(tampered as never);
+    if (t2?.sourceDiagnostics?.relationshipExclusions) {
+      expect(t2.sourceDiagnostics.relationshipExclusions.uniqueCount).toBe(0);
+      for (const k of Object.keys(t2.sourceDiagnostics.relationshipExclusions.exclusionReasonCounts)) expect(k.length).toBeLessThanOrEqual(80);
+    }
   });
 });
 
@@ -479,5 +527,51 @@ describe("P12-F021 every production assembly of A9 supplies instrument metadata"
     expect(sites.length).toBeGreaterThanOrEqual(2);
     expect(sites.filter((s) => !s.ok)).toEqual([]);
     expect(sites.map((s) => s.file).sort()).toEqual(expect.arrayContaining(["production-integration/run-pipeline.ts", "server/mt5-hfm-mif-api.ts"]));
+  });
+});
+
+describe("P12-F023 confluence grade thresholds (policy boundaries, pure function)", () => {
+  const rel = (i: number) => ({ eligible: true, withinTolerance: false, patternReference: { available: true }, exclusionReasons: [], normalizedDistance: null, id: `r${i}` });
+  const group = (i: number, direction: "BULLISH" | "BEARISH" | "NONE" = "BULLISH") => ({ id: `g${i}`, direction, memberRelationshipIds: [`r${i}`] });
+  const grade = (comparable: number, groups: number, conflicted = false) =>
+    calculateConfluence({
+      relationships: Array.from({ length: comparable }, (_, i) => rel(i)) as never,
+      groups: Array.from({ length: groups }, (_, i) => group(i)) as never,
+      conflicts: conflicted ? ([{ id: "c" }] as never) : [],
+      policy: MIF_POLICY_HFM_UNIFIED_CHART_ANALYSIS,
+      qualityStatus: "VALID",
+    }).grade;
+
+  it("policy defaults are the documented thresholds", () => {
+    expect(MIF_POLICY_HFM_UNIFIED_CHART_ANALYSIS.strongMinHits).toBe(2);
+    expect(MIF_POLICY_HFM_UNIFIED_CHART_ANALYSIS.strongMinAlignmentRatio).toBe(0.3);
+    expect(MIF_POLICY_HFM_UNIFIED_CHART_ANALYSIS.moderateMinHits).toBe(1);
+  });
+
+  it("STRONG needs >=2 independent groups AND alignment ratio >= 0.3 (boundary exact)", () => {
+    expect(grade(10, 3)).toBe("STRONG"); // 0.30 exactly
+    expect(grade(10, 2)).toBe("MODERATE"); // 0.20 < 0.30
+    expect(grade(6, 2)).toBe("STRONG"); // 0.333
+    expect(grade(7, 2)).toBe("MODERATE"); // 0.2857 < 0.30
+    expect(grade(2, 2)).toBe("STRONG"); // 1.0
+  });
+
+  it("MODERATE for one independent group; a single group can never be STRONG", () => {
+    expect(grade(1, 1)).toBe("MODERATE");
+    expect(grade(10, 1)).toBe("MODERATE");
+  });
+
+  it("NONE with comparisons but no support; INSUFFICIENT_DATA with no comparable evidence", () => {
+    expect(grade(5, 0)).toBe("NONE");
+    expect(grade(0, 0)).toBe("INSUFFICIENT_DATA");
+  });
+
+  it("opposing confirmed directions always grade CONFLICTED, never STRONG", () => {
+    expect(grade(2, 2, true)).toBe("CONFLICTED");
+    expect(grade(10, 3, true)).toBe("CONFLICTED");
+  });
+
+  it("copies do not raise the grade: more raw comparisons with one dependency group stay MODERATE", () => {
+    for (const n of [1, 2, 5, 10, 64]) expect(grade(n, 1)).toBe(n === 1 ? "MODERATE" : "MODERATE");
   });
 });

@@ -201,6 +201,29 @@ function boundedSourceDiagnostics(d: MifUnifiedSourceDiagnostics | null | undefi
       code: String(f.code).slice(0, 80),
       message: String(f.message).slice(0, 120),
     })),
+    ...(d.relationshipExclusions && typeof d.relationshipExclusions === "object"
+      ? { relationshipExclusions: boundedExclusionSummary(d.relationshipExclusions) }
+      : {}),
+  };
+}
+
+function boundedExclusionSummary(s: NonNullable<MifUnifiedSourceDiagnostics["relationshipExclusions"]>) {
+  const n = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.floor(v) : 0);
+  const map = (m: unknown): Record<string, number> => {
+    const out: Record<string, number> = {};
+    if (m && typeof m === "object") {
+      for (const k of Object.keys(m as Record<string, unknown>).sort().slice(0, 8)) {
+        out[k.slice(0, 80)] = n((m as Record<string, unknown>)[k]);
+      }
+    }
+    return out;
+  };
+  return {
+    uniqueCount: n(s.uniqueCount),
+    eligibleCount: n(s.eligibleCount),
+    excludedCount: n(s.excludedCount),
+    lifecycleCounts: map(s.lifecycleCounts),
+    exclusionReasonCounts: map(s.exclusionReasonCounts),
   };
 }
 

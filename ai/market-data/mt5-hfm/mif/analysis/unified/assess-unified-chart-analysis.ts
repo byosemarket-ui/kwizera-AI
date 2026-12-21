@@ -58,7 +58,20 @@ import {
   type MifUnifiedChartAnalysisPolicyRegistry,
 } from "./policies.js";
 import { aggregateUnifiedStatus, deriveUnifiedQualityStatus, stricterStatus } from "./quality.js";
-import { buildUnifiedSourceDiagnostics } from "./source-diagnostics.js";
+import { buildUnifiedSourceDiagnostics, summarizeRelationshipExclusions } from "./source-diagnostics.js";
+
+/** P12-F022: descriptive only — a failure here can never affect the assessment. */
+function withRelationshipExclusions(
+  d: MifUnifiedSourceDiagnostics | null,
+  relationships: readonly { eligible: boolean; sourceLifecycle: unknown; exclusionReasons: readonly string[] }[],
+): MifUnifiedSourceDiagnostics | null {
+  if (!d) return null;
+  try {
+    return { ...d, relationshipExclusions: summarizeRelationshipExclusions(relationships) };
+  } catch {
+    return d;
+  }
+}
 import { computeIdentityParts, computeUnifiedChartAnalysisInputIdentity } from "./stable-identity.js";
 import type {
   MifConfluenceAssessment,
@@ -823,7 +836,7 @@ function assessInner(input: AssessMifUnifiedChartAnalysisInput): MifUnifiedChart
       atrUsed: correlation.atrUsed,
       referenceTimeSec: correlation.referenceTimeSec,
     }),
-    sourceDiagnostics,
+    sourceDiagnostics: withRelationshipExclusions(sourceDiagnostics, all),
     assessmentTimestamp: tsOut,
     traceId,
   });
