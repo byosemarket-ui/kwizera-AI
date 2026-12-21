@@ -12,10 +12,13 @@ import {
 } from "../../../../ai/market-data/mt5-hfm/mif/index";
 import { validateUnifiedAnalyticalAssertions } from "../../../../ai/market-data/mt5-hfm/mif/ai-market-reasoning/unified-claims";
 import { collectGroundingErrors, isPriceGrounded } from "../../../../ai/market-data/mt5-hfm/analysis/reasoning/grounding";
+import { fibonacciPriceClaimErrors } from "../../../../ai/market-data/mt5-hfm/mif/ai-market-reasoning/unified-claims";
 import {
   buildMockValidReasoningPayload,
   validateHfmReasoningModelResponse,
 } from "../../../../ai/market-data/mt5-hfm/analysis/reasoning/validate-response";
+import { readFileSync } from "node:fs";
+import { runMifHfmOpportunityPipelineFromSeries } from "../../../../ai/market-data/mt5-hfm/mif/production-integration/run-pipeline.js";
 import { buildFixturePair } from "./fixtures/unified-authority-fixture";
 
 type Pair = ReturnType<typeof buildFixturePair>;
@@ -322,6 +325,15 @@ describe("P12-F019 Charts free-text Fibonacci price grounding", () => {
     }
   });
 
+  it("whole-number quotes are prices, counts and periods are not", () => {
+    const allowed = [2315.4];
+    expect(fibonacciPriceClaimErrors(["Fibonacci support is 9999"], allowed)).toEqual(["fabricated_fibonacci_level=9999"]);
+    expect(fibonacciPriceClaimErrors(["The Fibonacci 0.618 level sits at 2315."], allowed)).toEqual([]);
+    expect(fibonacciPriceClaimErrors(["The 200-period EMA aligns with the Fibonacci 0.618 zone over 120 bars."], allowed)).toEqual([]);
+    expect(fibonacciPriceClaimErrors(["Fibonacci level at 2315.00 while price trades at 2318.45."], allowed.concat([2315]))).toEqual([]);
+    expect(fibonacciPriceClaimErrors(["Fibonacci 0.618 at 1.08000."], null)).toEqual([]);
+  });
+
   it("sentences that do not name Fibonacci and ratio-only descriptions are untouched", () => {
     const g = grounding([1.085]);
     for (const text of ["Support was tested near 1.07650 earlier in the session.", "The Fibonacci 0.618 retracement and 1.272 extension are reference ratios."]) {
@@ -359,5 +371,64 @@ describe("P12-F018 Charts structured-price boundary is magnitude independent", (
     expect(bad.code).toBe("INVENTED_PRICE_REJECTED");
     expect(isPriceGrounded(0.99995, new Set([0.99995]), 0.00001)).toBe(true);
     expect(isPriceGrounded(0.9999, new Set([0.99995]), 0.00001)).toBe(false);
+  });
+});
+
+describe("P12-F020 production pipeline supplies instrument metadata to A9 (live Unified join)", () => {
+  const positive = JSON.parse(
+    readFileSync(new URL("./fixtures/unified-pipeline-positive.json", import.meta.url), "utf8"),
+  );
+  const authority = {
+    authorityId: "fixture",
+    authorityVersion: "1",
+    isExpectedOpen: () => "unknown",
+    listExpectedOpensBetween: () => "unsupported",
+  };
+  const run = (instrument: unknown) =>
+    runMifHfmOpportunityPipelineFromSeries(
+      {
+        providerSymbol: positive.providerSymbol,
+        primaryTimeframe: "H1",
+        timeframes: ["H1"],
+        series: [
+          {
+            timeframe: "H1",
+            bars: [],
+            candles: positive.candles,
+            freshness: "LIVE",
+            openSchedule: positive.openSchedule,
+            pressureCurrentContext: positive.currentContext,
+          },
+        ],
+        assessmentTimestamp: positive.assessmentTimestamp,
+        instrument,
+        fibCatalog: positive.catalog,
+        expectedIntervalAuthority: authority,
+        maxCandleAgeSec: null,
+      } as never,
+      { persist: false },
+    );
+  const unifiedOf = (r: ReturnType<typeof run>) =>
+    (r.timeframeSnapshots as Array<{ unifiedEvidence?: Record<string, unknown> }>)[0]!.unifiedEvidence as {
+      verified: boolean;
+      eligible: boolean;
+      relationships?: unknown[];
+      sourceDiagnostics?: { exclusionClass: string; joinKind: string; joinFindings: Array<{ message: string }> };
+    };
+
+  it("a complete controlled series through the real pipeline yields an eligible, verified Unified relationship set", () => {
+    const u = unifiedOf(run(positive.instrument));
+    expect(u.verified).toBe(true);
+    expect(u.eligible).toBe(true);
+    expect((u.relationships ?? []).length).toBeGreaterThan(0);
+    expect(u.sourceDiagnostics?.exclusionClass).toBe("NONE");
+    expect(u.sourceDiagnostics?.joinKind).toBe("OK");
+  });
+
+  it("without instrument metadata the pipeline still fails closed and says exactly why", () => {
+    const u = unifiedOf(run(null));
+    expect(u.verified).toBe(true);
+    expect(u.eligible).toBe(false);
+    expect(u.sourceDiagnostics?.exclusionClass).not.toBe("NONE");
   });
 });

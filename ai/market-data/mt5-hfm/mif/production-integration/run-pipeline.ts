@@ -351,6 +351,9 @@ function assessOneTf(input: {
     requireCanonicalGraph: true,
     marketStructure,
     currentContext: input.pressureCurrentContext,
+    // P12-F020: A9 must carry the same canonical instrument metadata as A10; without it every
+    // production Unified join is UNAVAILABLE ("instrument metadata unavailable on a source").
+    instrument: input.instrument,
   });
   const harmonic = assessMifHarmonicPatterns({
     evaluation: input.fibCatalog?.historical ? "HISTORICAL_AS_OF" : "LIVE",

@@ -120,7 +120,9 @@ function splitSentences(text: string): string[] {
     .filter(Boolean);
 }
 
-const NUMBER_TOKEN = /(?<![\w.:\/-])(\d{1,6}(?:\.\d{1,8})?[eE][+-]?\d{1,3}|\d{1,6}\.\d{1,8})(?!\d)(\s*(?:%|x\b|R\b|pips?\b|points?\b|ATR\b))?/gi;
+const NUMBER_TOKEN = /(?<![\w.:\/-])(\d{1,6}(?:\.\d{1,8})?[eE][+-]?\d{1,3}|\d{1,6}\.\d{1,8}|\d{3,6})(?!\d|\.\d)(\s*(?:%|x\b|R\b|pips?\b|points?\b|ATR\b))?/gi;
+/** A whole-number quote (e.g. gold "2315") is a price; counts/periods ("200-period", "20 bars") are not. */
+const INTEGER_COUNT_CONTEXT = /^\s*-?\s*(?:period|days?|bars?|candles?|ema|sma|ma\b|ticks?|sessions?|weeks?|hours?|minutes?|swings?|touches|times)/i;
 const NON_PRICE_CONTEXT = /\b(spot|current(?:ly)?|last|close[sd]?|bid|ask|entry|target|stop(?:[- ]?loss)?|invalidation|tp|sl|atr|spread|volume|score|confidence|probability|cutoff|trad(?:es|ing|ed)|quot(?:e|ed|ing)|now)\b[^\d]{0,14}$/i;
 /** A different clause ("... while price trades at X") is not part of the Fibonacci statement. */
 const CLAUSE_SPLIT = /\s+(?:while|whereas|but|although|though|however)\s+/i;
@@ -154,6 +156,7 @@ function priceErrors(text: string, authority: PriceAuthority, seen: Set<string>,
         continue;
       }
       if (unit) continue;
+      if (!/[.eE]/.test(raw) && INTEGER_COUNT_CONTEXT.test(sentence.slice((m.index ?? 0) + m[0].length))) continue;
       if (decimals <= 3 && isRatio(value)) { ratiosHere.push(value); continue; }
       if (decimals <= 1 && isRatio(value / 100)) { ratiosHere.push(value / 100); continue; }
       if (NON_PRICE_CONTEXT.test(before)) continue;
