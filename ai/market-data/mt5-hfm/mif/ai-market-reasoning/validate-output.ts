@@ -304,7 +304,7 @@ export function validateAndGroundMifAiReasoningOutput(
   );
   // P12-F012: Unified / Fibonacci assertions must be grounded in cited eligible typed evidence.
   errors.push(...validateUnifiedAnalyticalAssertions(o, ctx));
-  const hardUnified = errors.some((e) => /^(unsupported_confluence|fabricated_fibonacci_level)/.test(e));
+  const hardUnified = errors.some((e) => /^(unsupported_confluence|fabricated_fibonacci_level|fibonacci_price_ratio_mismatch)/.test(e));
   const missingRequired = errors.some((e) => e.startsWith("missing_or_empty="));
   if (unsafeOutcomeClaim(o)) errors.push("unsupported_outcome_claim");
   const ok = !errors.includes("unsupported_outcome_claim") && !hard && !hardUnified && !missingRequired && parsed.ok;

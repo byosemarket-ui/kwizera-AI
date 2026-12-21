@@ -294,6 +294,69 @@ export interface MifUnifiedIdentityParts {
   policyDigest: string;
 }
 
+/**
+ * P12-F017 — bounded, typed explanation of WHY a source did or did not join. It distinguishes a
+ * valid analysis that found nothing (no geometric candidate / no impulse) from a source whose
+ * authority failed, so a generic AUTHORITY_UNAVAILABLE no longer hides the failing predicate.
+ * Diagnostics are descriptive only: they never relax admission, never alter the identity, grade
+ * or eligibility, and carry enumerated codes only (no free text from a source).
+ */
+export type MifUnifiedPatternSourceOutcome =
+  | "ELIGIBLE"
+  | "VALID_NO_PATTERN_CANDIDATE"
+  | "INSUFFICIENT_CONFIRMED_SWINGS"
+  | "AUTHORITY_INELIGIBLE"
+  | "AUTHORITY_MISSING_OR_UNVERIFIED";
+
+export type MifUnifiedFibonacciSourceOutcome =
+  | "ELIGIBLE"
+  | "NO_ELIGIBLE_IMPULSE"
+  | "AUTHORITY_INELIGIBLE"
+  | "EVIDENCE_MISSING";
+
+export type MifUnifiedExclusionClass =
+  | "NONE"
+  | "SOURCE_SCOPE_OR_IDENTITY_MISMATCH"
+  | "NO_PATTERN_CANDIDATE_AND_NO_IMPULSE"
+  | "VALID_NO_PATTERN_CANDIDATE"
+  | "NO_ELIGIBLE_FIBONACCI_IMPULSE"
+  | "PATTERN_AUTHORITY_FAILED"
+  | "FIBONACCI_AUTHORITY_FAILED"
+  | "BOTH_SOURCE_AUTHORITIES_FAILED"
+  | "SOURCE_JOIN_PREDICATE_FAILED";
+
+export interface MifUnifiedSourceDiagnostics {
+  exclusionClass: MifUnifiedExclusionClass;
+  joinKind: "OK" | "UNAVAILABLE" | "MISMATCH";
+  pattern: {
+    outcome: MifUnifiedPatternSourceOutcome;
+    assessmentStatus: string;
+    evaluationScope: string | null;
+    authorityPresent: boolean;
+    authorityVerified: boolean;
+    authorityEligible: boolean;
+    authorityStatus: string | null;
+    authorityReasons: string[];
+    blockingCodes: string[];
+    withholdingReasons: string[];
+    detectionCount: number;
+    eligibleDetectionCount: number;
+  };
+  fibonacci: {
+    outcome: MifUnifiedFibonacciSourceOutcome;
+    assessmentStatus: string;
+    evidencePresent: boolean;
+    evidenceEligible: boolean;
+    lifecycle: string | null;
+    evaluation: string | null;
+    reasons: string[];
+    blockingCodes: string[];
+    impulsePresent: boolean;
+    levelCount: number;
+  };
+  joinFindings: Array<{ code: string; message: string }>;
+}
+
 export interface MifUnifiedChartAnalysisAssessment extends MifSafetyFlags {
   contractId: typeof MIF_CHART_ANALYSIS_CONTRACT_ID;
   contractVersion: typeof MIF_CHART_ANALYSIS_CONTRACT_VERSION;
@@ -336,6 +399,12 @@ export interface MifUnifiedChartAnalysisAssessment extends MifSafetyFlags {
   blockingCodes: MifUnifiedChartAnalysisReasonCode[];
   diagnostics: MifUnifiedChartAnalysisDiagnostics;
   diagnosticsSummary: string;
+  /**
+   * P12-F017 — source-level explanation of the join outcome. Additive and descriptive: not part of
+   * the identity, never used for eligibility. Null when the sources were never examined
+   * (policy/shape/missing-source shells).
+   */
+  sourceDiagnostics?: MifUnifiedSourceDiagnostics | null;
   doesNotApproveAiReasoning: true;
   analyticalIntegrationOnly: true;
 }
