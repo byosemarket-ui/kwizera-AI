@@ -84,6 +84,8 @@ export interface MifAiReasoningContext {
     canonicalGraphIdentity?: string | null;
     consumedSeriesContentIdentity?: string | null;
     primaryAvailabilityStatus?: string | null;
+    /** P12-F010 typed, verified Unified A9 x A10 reference (one per assessment). */
+    unifiedEvidence?: import("../analysis/unified/typed-unified-evidence.js").MifTypedUnifiedEvidence;
     /** Selected producer measurements for candlestick HTTP grounding (wire JSON). */
     producerHints?: Record<string, unknown> | null;
   }[];

@@ -163,6 +163,7 @@ function summarizeEvidenceItem(e: MifUnifiedMarketEvidence): Record<string, unkn
   return {
     ...(e.fibonacciEvidence ? {fibonacciEvidence:e.fibonacciEvidence} : {}),
     ...(e.harmonicEvidence ? {harmonicEvidence:e.harmonicEvidence} : {}),
+    ...(e.unifiedEvidence ? {unifiedEvidence:e.unifiedEvidence} : {}),
     evidenceId: e.evidenceId,
     evidenceType: e.evidenceType,
     direction: e.direction,
@@ -788,7 +789,7 @@ export function buildHfmUnifiedAiAnalysisInput(
           scoreSemantics: fusionPkg.conviction.scoreSemantics,
           executionAuthorizationImplied: false as const,
           familyCapsApplied: fusionPkg.familyCapsApplied,
-          note: "Primary market direction MUST be BUY or SELL. Fusion score is analytical conviction, not win probability, and does not authorize execution.",
+          note: "Primary market direction is BUY or SELL when a supported directional basis exists (never a fabricated default). Fusion score is analytical conviction, not win probability, and does not authorize execution.",
         }
       : null,
     /** Phase 7 economic calendar — informational; never modifies Phase 4 ranking. */

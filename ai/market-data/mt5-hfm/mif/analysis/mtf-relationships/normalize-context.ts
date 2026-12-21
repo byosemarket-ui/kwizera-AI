@@ -1,6 +1,7 @@
 import { applicableFib } from "../fibonacci/authority.js";
 import { applicableHarmonic, harmonicDetectionEligible } from "../harmonics/authority.js";
 import { projectTypedHarmonicEvidence } from "../harmonics/typed-harmonic-evidence.js";
+import { projectTypedUnifiedEvidence, verifyUnifiedAssessment } from "../unified/typed-unified-evidence.js";
 /**
  * Phase 5C Step 3 — per-timeframe context normalization from existing assessments.
  * Does not recompute swings/ATR/patterns — references source evidence only.
@@ -169,6 +170,9 @@ export function normalizeTimeframeContext(
     ?? chartPatterns?.qualityRef?.status
     ?? "MISSING";
 
+  // P12-F011: a detached / re-keyed / wrong-symbol Unified assessment never earns a verified reference.
+  const unifiedVerified = unified != null && verifyUnifiedAssessment(unified, { symbol: sources.providerSymbol, timeframe }).verified;
+
   return {
     timeframe,
     band,
@@ -180,11 +184,12 @@ export function normalizeTimeframeContext(
     patternDirections,
     harmonicOrientations,
     harmonicEvidence: projectTypedHarmonicEvidence(harmonic),
+    unifiedEvidence: projectTypedUnifiedEvidence(unified, { symbol: sources.providerSymbol, timeframe }),
     fibonacciEvidence:fibonacci?.evidence,
     fibonacciPresent:
       fibonacci != null && applicableFib(fibonacci,sources.providerSymbol,timeframe)
       && ((fibonacci.retracements?.length ?? 0) > 0 || (fibonacci.extensions?.length ?? 0) > 0),
-    unifiedStatus: unified?.status ?? null,
+    unifiedStatus: unifiedVerified ? unified?.status ?? null : null,
     qualityStatus,
     tipCandleState: sources.tipCandleState ?? null,
     tipTimebase: sources.tipTimebase ?? null,
@@ -195,7 +200,7 @@ export function normalizeTimeframeContext(
       harmonicAssessmentId: harmonic?.assessmentId ?? null,
       fibonacciAssessmentId: fibonacci?.assessmentId ?? null,
       chartPatternsAssessmentId: chartPatterns?.assessmentId ?? null,
-      unifiedAssessmentId: unified?.assessmentId ?? null,
+      unifiedAssessmentId: unifiedVerified ? unified?.assessmentId ?? null : null,
     },
     evidenceKind,
     limitations,

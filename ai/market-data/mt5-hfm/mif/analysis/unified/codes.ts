@@ -1,5 +1,5 @@
 /**
- * Phase 5C Step 1C — unified chart-analysis reason codes.
+ * Unified chart-analysis reason codes (v2 adds causal-join, lifecycle, bounds and numeric codes).
  */
 
 export const MIF_UCA_POLICY_UNAVAILABLE = "POLICY_UNAVAILABLE" as const;
@@ -16,6 +16,21 @@ export const MIF_UCA_QUALITY_MISSING = "QUALITY_MISSING" as const;
 export const MIF_UCA_NO_RELATIONSHIPS = "NO_RELATIONSHIPS" as const;
 export const MIF_UCA_BOUNDARY_UNAVAILABLE = "BOUNDARY_UNAVAILABLE" as const;
 export const MIF_UCA_OK = "OK" as const;
+// Phase 12 Step 12.2
+export const MIF_UCA_MIXED_EVALUATION_SCOPE = "MIXED_EVALUATION_SCOPE" as const;
+export const MIF_UCA_AUTHORITY_UNAVAILABLE = "AUTHORITY_UNAVAILABLE" as const;
+export const MIF_UCA_GRAPH_MISMATCH = "GRAPH_MISMATCH" as const;
+export const MIF_UCA_CUTOFF_MISMATCH = "CUTOFF_MISMATCH" as const;
+export const MIF_UCA_QUALITY_BINDING_MISMATCH = "QUALITY_BINDING_MISMATCH" as const;
+export const MIF_UCA_SERVER_MISMATCH = "SERVER_MISMATCH" as const;
+export const MIF_UCA_INSTRUMENT_MISMATCH = "INSTRUMENT_MISMATCH" as const;
+export const MIF_UCA_STRICT_CUTOFF_REQUIRED = "STRICT_CUTOFF_REQUIRED" as const;
+export const MIF_UCA_MALFORMED_SOURCE = "MALFORMED_SOURCE" as const;
+export const MIF_UCA_BOUNDS_EXCEEDED = "BOUNDS_EXCEEDED" as const;
+export const MIF_UCA_NUMERIC_UNSUPPORTED = "NUMERIC_UNSUPPORTED" as const;
+export const MIF_UCA_OPPOSING_EVIDENCE = "OPPOSING_EVIDENCE" as const;
+export const MIF_UCA_LEGACY_DESCRIPTIVE_ONLY = "LEGACY_DESCRIPTIVE_ONLY" as const;
+export const MIF_UCA_UNEXPECTED_FAILURE = "UNEXPECTED_FAILURE" as const;
 
 export type MifUnifiedChartAnalysisReasonCode =
   | typeof MIF_UCA_POLICY_UNAVAILABLE
@@ -31,4 +46,18 @@ export type MifUnifiedChartAnalysisReasonCode =
   | typeof MIF_UCA_QUALITY_MISSING
   | typeof MIF_UCA_NO_RELATIONSHIPS
   | typeof MIF_UCA_BOUNDARY_UNAVAILABLE
-  | typeof MIF_UCA_OK;
+  | typeof MIF_UCA_OK
+  | typeof MIF_UCA_MIXED_EVALUATION_SCOPE
+  | typeof MIF_UCA_AUTHORITY_UNAVAILABLE
+  | typeof MIF_UCA_GRAPH_MISMATCH
+  | typeof MIF_UCA_CUTOFF_MISMATCH
+  | typeof MIF_UCA_QUALITY_BINDING_MISMATCH
+  | typeof MIF_UCA_SERVER_MISMATCH
+  | typeof MIF_UCA_INSTRUMENT_MISMATCH
+  | typeof MIF_UCA_STRICT_CUTOFF_REQUIRED
+  | typeof MIF_UCA_MALFORMED_SOURCE
+  | typeof MIF_UCA_BOUNDS_EXCEEDED
+  | typeof MIF_UCA_NUMERIC_UNSUPPORTED
+  | typeof MIF_UCA_OPPOSING_EVIDENCE
+  | typeof MIF_UCA_LEGACY_DESCRIPTIVE_ONLY
+  | typeof MIF_UCA_UNEXPECTED_FAILURE;

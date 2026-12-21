@@ -6,6 +6,7 @@
  */
 import type { MifChartPatternDetection } from "../../analysis/patterns/types.js";
 import type { MifHarmonicDetection } from "../../analysis/harmonics/types.js";
+import { verifyUnifiedAssessment } from "../../analysis/unified/typed-unified-evidence.js";
 import { MIF_OPPORTUNITY_DETECTION_POLICY_VERSION } from "../contracts.js";
 import { buildOpportunityCandidate } from "../build-candidate.js";
 import type {
@@ -359,7 +360,10 @@ function parseConfluence(
     findEvidenceById(context, "pc.fib")
     ?? findEvidenceByFamily(context, "FIBONACCI");
   let grade: string | null = null;
-  if (context.unified?.confluence?.grade) {
+  // P12-F010/F011: only a verified Unified v2 assessment contributes its grade; a detached,
+  // legacy or re-keyed assessment is ignored (never presented as current confluence).
+  const unifiedVerified = !!context.unified && verifyUnifiedAssessment(context.unified).verified;
+  if (unifiedVerified && context.unified?.confluence?.grade) {
     grade = context.unified.confluence.grade;
   } else if (isPresentUsable(fibEv)) {
     grade =
@@ -371,7 +375,7 @@ function parseConfluence(
   return {
     grade,
     evidenceId: fibEv?.evidenceId ?? null,
-    alone: isPresentUsable(fibEv) || !!context.unified?.confluence,
+    alone: isPresentUsable(fibEv) || unifiedVerified,
   };
 }
 

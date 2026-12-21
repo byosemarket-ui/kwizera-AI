@@ -131,6 +131,7 @@ export interface MifProductionTfAssessmentSnapshot {
   regimeLimitations?: readonly string[] | null;
   fibonacciEvidence?: import("../analysis/fibonacci/authority.js").FibEvidence;
   harmonicEvidence?: import("../analysis/harmonics/typed-harmonic-evidence.js").MifTypedHarmonicEvidence;
+  unifiedEvidence?: import("../analysis/unified/typed-unified-evidence.js").MifTypedUnifiedEvidence;
   fibonacciStatus: string | null;
   chartPatternsStatus: string | null;
   harmonicStatus: string | null;

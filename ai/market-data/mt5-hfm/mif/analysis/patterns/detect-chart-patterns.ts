@@ -24,6 +24,10 @@ import { qualityAssessmentSeriesMatches } from "../quality/quality-series-bind.j
 import type { MifMarketStructureAssessment } from "../market-structure/types.js";
 import { validateCanonicalSwingGraphForConsumer } from "../market-structure/swing-graph.js";
 import { resolveComparableClose } from "../market-structure/evidence-availability.js";
+import { tipRevisionKey } from "../buyer-seller-pressure/assess-buyer-seller-pressure.js";
+import { pressureFreshAt, type PressureCurrentContext } from "../buyer-seller-pressure/current-authority.js";
+import type { MifMarketStructureSwingGraph } from "../market-structure/swing-graph.js";
+import { buildPatternCausalAuthority } from "./authority.js";
 import { resolvePatternAtr } from "./atr.js";
 import {
   MIF_PAT_ADAPTER_BLOCKED,
@@ -98,7 +102,13 @@ export interface AssessMifChartPatternsInput {
   openSchedule?: import('../numerical-admission.js').HfmDatedOpenSchedule;
   admissionMode?: NumericalAdmissionMode;
   requireAsOfApplicability?: boolean;
-  currentContext?: { currentFresh?: boolean | null } | null;
+  /**
+   * P12-F001 — production callers pass the same PressureCurrentContext used by A7/A8/A10/A11.
+   * Freshness is DERIVED from it (pressureFreshAt on the closed tip). The legacy boolean
+   * `currentFresh` is honoured only as a descriptive hint for pre-Phase-12 callers and can
+   * never produce a causal LIVE authority.
+   */
+  currentContext?: (Partial<PressureCurrentContext> & { currentFresh?: boolean | null }) | null;
   requireCanonicalGraph?: boolean;
   marketStructure?: MifMarketStructureAssessment | null;
 }
@@ -165,6 +175,7 @@ function buildAssessment(input: {
   swingLineage?: MifChartPatternSwingLineage;
   graphIdentity?: string | null;
   withholdingReasons?: string[];
+  causalAuthority?: MifChartPatternAssessment["causalAuthority"];
 }): MifChartPatternAssessment {
   const policyForIdentity = input.policy ?? MIF_POLICY_HFM_CHART_PATTERNS;
   const inputIdentity = computeChartPatternsInputIdentity({
@@ -216,6 +227,7 @@ function buildAssessment(input: {
     swingLineage: input.swingLineage ?? "INDEPENDENT_GEOMETRY",
     graphIdentity: input.graphIdentity ?? null,
     withholdingReasons: input.withholdingReasons ?? [],
+    causalAuthority: input.causalAuthority ?? null,
     analyticalConfidenceIsNotWinProbability: true,
   };
 }
@@ -695,6 +707,7 @@ export function assessMifChartPatterns(input: AssessMifChartPatternsInput): MifC
   const params = mergeStructureParams(input.structureParams ?? DEFAULT_STRUCTURE_PARAMS);
   let swingLineage: MifChartPatternSwingLineage = "INDEPENDENT_GEOMETRY";
   let graphIdentity: string | null = null;
+  let boundGraph: MifMarketStructureSwingGraph | null = null;
   let swings: StructureSwing[];
   if (input.requireCanonicalGraph) {
     const graph = input.marketStructure?.canonicalSwingGraph ?? null;
@@ -745,6 +758,7 @@ export function assessMifChartPatterns(input: AssessMifChartPatternsInput): MifC
     }
     swingLineage = "A1_CANONICAL_GRAPH";
     graphIdentity = graphValidation.graph.graphIdentity;
+    boundGraph = graphValidation.graph;
     swings = graphSwingsToStructure(graphValidation.graph.swings);
   } else {
     swings = detectSwings(
@@ -872,6 +886,57 @@ export function assessMifChartPatterns(input: AssessMifChartPatternsInput): MifC
   if (gate.qualityStatus === "DEGRADED") status = "DEGRADED";
   if (detections.length === 0) status = "INSUFFICIENT_DATA";
 
+  // P12-F001 — derive current freshness from the production authority (tip-bound), never from a
+  // caller boolean, and publish a self-verifying causal proof with per-detection usable times.
+  const closedForAuthority = workingCandles.filter((c) => c.candleState === "CLOSED");
+  const closedTip = closedForAuthority[closedForAuthority.length - 1] ?? null;
+  const curCtx = input.currentContext ?? null;
+  const hasPressureAuthority =
+    !!curCtx && (curCtx.feedStatus !== undefined || curCtx.seriesFreshness !== undefined || curCtx.intendedRevision !== undefined);
+  const derivedFresh: boolean | null = !curCtx
+    ? null
+    : hasPressureAuthority
+      ? !!closedTip && pressureFreshAt(
+        {
+          feedStatus: curCtx.feedStatus ?? null,
+          seriesFreshness: curCtx.seriesFreshness ?? null,
+          intendedRevision: curCtx.intendedRevision ?? null,
+        },
+        closedTip,
+        tipRevisionKey(closedTip),
+        consumerAsOfSec,
+      )
+      : (curCtx.currentFresh ?? null);
+  const finalFresh = seriesExtendsPastAsOf ? false : derivedFresh;
+  const finalScope: MifChartPatternEvaluationScope =
+    curCtx && finalFresh === true
+      ? "LIVE_CURRENT"
+      : consumerAsOfSec != null && Number.isFinite(consumerAsOfSec)
+        ? "AS_OF_HISTORICAL"
+        : "UNSPECIFIED";
+  const strictAuthority = admissionMode === "strict" && consumerAsOfSec != null && Number.isFinite(consumerAsOfSec);
+  const authorityReasons: string[] = [];
+  if (
+    closedForAuthority.length !== adapted.closedCount
+    || adapted.skippedInputIndexes.length > 0
+    || closedForAuthority.some((c, i) => adapted.structureCandles[i]?.time !== c.openTimeSec)
+  ) authorityReasons.push("STRUCTURE_SERIES_MISALIGNED");
+  const causal = buildPatternCausalAuthority({
+    evaluation: !strictAuthority ? null : hasPressureAuthority && finalScope === "LIVE_CURRENT" ? "LIVE" : "HISTORICAL_AS_OF",
+    cutoff: consumerAsOfSec,
+    providerSymbol,
+    timeframe,
+    closedCandles: closedForAuthority,
+    graph: boundGraph,
+    swingLeft: params.swingLeft,
+    detections,
+    qualityRef,
+    status,
+    graphLineage: swingLineage === "A1_CANONICAL_GRAPH",
+    priorReasons: authorityReasons,
+  });
+  for (const det of detections) det.usableUtc = causal.usableByDetection.get(det.detectionIdentity) ?? null;
+
   return buildAssessment({
     providerSymbol,
     timeframe,
@@ -897,9 +962,12 @@ export function assessMifChartPatterns(input: AssessMifChartPatternsInput): MifC
     assessmentTimestamp,
     assessmentId: input.assessmentId,
     ...extraMeta,
+    evaluationScope: finalScope,
+    currentFresh: finalFresh,
     swingLineage,
     graphIdentity,
     withholdingReasons: [...admission.withholdingReasons],
+    causalAuthority: causal.authority,
   });
 }
 

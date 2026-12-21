@@ -1,5 +1,5 @@
 /**
- * Phase 5C Step 1C — unified chart-analysis types (kwizera.mif.chart-analysis.v1).
+ * Unified chart-analysis types (kwizera.mif.chart-analysis.v2).
  */
 import type { MifCanonicalInstrument } from "../../canonical/instrument.js";
 import type { MifProviderId, MifSafetyFlags } from "../../canonical/types.js";
@@ -37,13 +37,28 @@ export const MIF_UCA_STATUS_PRECEDENCE: readonly MifUnifiedChartAnalysisStatus[]
 
 export type MifConfluenceNormalizationMethod = "atr_or_mid_price";
 
+/**
+ * Confluence grades are descriptive threshold labels — never calibrated probabilities.
+ *  NONE              eligible independent comparisons exist, zero independent supporting groups
+ *  WEAK              0 < independent supporting groups < moderateMinHits
+ *  MODERATE          groups >= moderateMinHits
+ *  STRONG            groups >= strongMinHits and groups / unique eligible comparisons >= ratio
+ *  UNSCORED          eligible sources, but every reference boundary was unavailable
+ *  INCOMPATIBLE      source join failed (scope, graph, cutoff, quality, server, identity)
+ *  INSUFFICIENT_DATA sources missing / not eligible / zero eligible denominator
+ *  CONFLICTED        independent supporting groups with opposing directions (unresolved)
+ *  WITHHELD          bounded or numerically unsupported calculation — completeness not provable
+ */
 export type MifConfluenceGrade =
   | "NONE"
   | "WEAK"
   | "MODERATE"
   | "STRONG"
   | "UNSCORED"
-  | "INCOMPATIBLE";
+  | "INCOMPATIBLE"
+  | "INSUFFICIENT_DATA"
+  | "CONFLICTED"
+  | "WITHHELD";
 
 export interface MifUnifiedChartAnalysisPolicy {
   policyId: string;
@@ -53,7 +68,7 @@ export interface MifUnifiedChartAnalysisPolicy {
   acceptedPatternContractVersion: string;
   acceptedFibonacciContractId: string;
   acceptedFibonacciContractVersion: string;
-  /** Require matching qualityRef.inputIdentity when both present. */
+  /** Must be exactly true — quality-identity matching cannot be disabled. */
   requireMatchingQualityInputIdentity: boolean;
   confluenceNormalizationMethod: MifConfluenceNormalizationMethod;
   /**
@@ -63,14 +78,19 @@ export interface MifUnifiedChartAnalysisPolicy {
    */
   confluenceTolRel: number;
   confluenceTolAtrMult: number;
-  /** Grade thresholds (counts / ratios) — explainable, not trade probabilities. */
+  /** Grade thresholds (independent groups / ratios) — explainable, not trade probabilities. */
   strongMinHits: number;
   strongMinAlignmentRatio: number;
   moderateMinHits: number;
-  /** Quality statuses that permit VALID unified outcome when sources are otherwise ok. */
+  /** Exactly ["VALID"] — a policy can never elevate WARNING/DEGRADED/BLOCKED/MISSING evidence. */
   allowedQualityStatusesForValid: readonly MifAnalyticalQualityStatus[];
   correlationMethodId: string;
   correlationMethodVersion: string;
+  /** Bounds (P12-F008). */
+  maxSourceDetections: number;
+  maxFibonacciLevels: number;
+  maxComparisons: number;
+  maxRetainedRelationships: number;
 }
 
 export interface MifUnifiedChartAnalysisPolicyValidation {
@@ -92,24 +112,49 @@ export interface MifPatternReferencePrice {
   unavailableReason: string | null;
 }
 
+export type MifRelationshipDirection = "BULLISH" | "BEARISH" | "NONE";
+
 export interface MifPatternFibRelationship {
+  /** Content-derived (includes lifecycle, direction and measured geometry). */
   relationshipId: string;
+  /** Lifecycle-free evidence identity used for exact-duplicate suppression. */
+  canonicalKey: string;
   patternReference: MifPatternReferencePrice;
-  fibonacciRatio: number;
-  fibonacciLevelKind: "retracement" | "extension";
-  fibonacciPrice: number;
+  /** null only when the reference boundary was unavailable (never NaN). */
+  fibonacciRatio: number | null;
+  fibonacciLevelKind: "retracement" | "extension" | null;
+  fibonacciPrice: number | null;
+  fibonacciLevelId: string | null;
   absoluteDistance: number | null;
+  effectiveTolerance: number | null;
+  toleranceBranch: "relative" | "atr" | null;
   normalizedDistance: number | null;
   normalizationBasis: "atr" | "mid_price" | "unavailable";
   withinTolerance: boolean;
+  /** Set when arithmetic was unsupported (non-finite / non-positive input); never silently null. */
+  numericReason: string | null;
   precisionOk: boolean | null;
   tickAligned: boolean | null;
   patternAssessmentIdentity: string;
   fibonacciAssessmentIdentity: string;
+  /** P12-F002 — eligibility is separate from geometric measurement. */
+  sourceLifecycle: MifChartPatternLifecycle;
+  direction: MifRelationshipDirection;
+  eligible: boolean;
+  exclusionReasons: string[];
+  patternPivotSwingIds: string[];
+  /** Causal usable UTC: max(pattern detection, Fibonacci anchors). null when not established. */
+  usableUtc: number | null;
+  /** Assigned only to eligible within-tolerance relationships. */
+  dependencyGroupId: string | null;
+  /** Number of exact duplicates folded into this unique relationship. */
+  duplicateCount: number;
 }
 
 export interface MifConfluenceComponents {
+  /** Unique eligible comparisons with an available reference (the confluence denominator). */
   comparisonCount: number;
+  /** Independent supporting groups (the confluence numerator). */
   withinToleranceCount: number;
   unavailableReferenceCount: number;
   alignmentRatio: number | null;
@@ -117,6 +162,17 @@ export interface MifConfluenceComponents {
   qualityStatus: MifAnalyticalQualityStatus;
   precisionOkRatio: number | null;
   tickAlignedRatio: number | null;
+  /** Raw pair evaluations before duplicate suppression / eligibility. */
+  rawComparisonCount: number;
+  uniqueRelationshipCount: number;
+  excludedRelationshipCount: number;
+  /** Within-tolerance relationships that are NOT eligible (diagnostic only). */
+  diagnosticHitCount: number;
+  independentSupportGroupCount: number;
+  sharedDependencyGroupCount: number;
+  bullishSupportGroupCount: number;
+  bearishSupportGroupCount: number;
+  neutralSupportGroupCount: number;
 }
 
 export interface MifConfluenceAssessment {
@@ -127,6 +183,61 @@ export interface MifConfluenceAssessment {
   analyticalReferenceOnly: true;
 }
 
+export interface MifUnifiedConflict {
+  kind: "OPPOSING_CONFIRMED_DIRECTION";
+  bullishGroupIds: string[];
+  bearishGroupIds: string[];
+  /** Intrabar / cross-source order is never inferred. */
+  resolution: "UNRESOLVED_NO_ORDER_AUTHORITY";
+  sameUsableInstant: boolean;
+  affectsGrade: true;
+}
+
+export interface MifUnifiedCoverage {
+  sourceDetectionCount: number;
+  sourceLevelCount: number;
+  rawComparisonCount: number;
+  uniqueRelationshipCount: number;
+  eligibleUniqueCount: number;
+  excludedUniqueCount: number;
+  retainedRelationshipCount: number;
+  omittedRelationshipCount: number;
+  omittedByReason: Record<string, number>;
+  /** false when a bound, numeric limit or unavailable reference prevents a complete grade. */
+  complete: boolean;
+  limitations: string[];
+}
+
+export interface MifUnifiedDependencyGroup {
+  dependencyGroupId: string;
+  memberRelationshipIds: string[];
+  direction: "BULLISH" | "BEARISH" | "NONE" | "CONFLICTED";
+  usableUtc: number | null;
+}
+
+export type MifUnifiedEvaluationScope =
+  | "LIVE_CURRENT"
+  | "HISTORICAL_AS_OF"
+  | "NOT_ELIGIBLE";
+
+export interface MifUnifiedAuthority {
+  /** True only when the full source join succeeded under one evaluation scope. */
+  eligible: boolean;
+  scope: MifUnifiedEvaluationScope;
+  cutoffUtcSec: number | null;
+  /** Historical evidence can never be republished as current directional evidence. */
+  currentPublicationEligible: boolean;
+  reasons: string[];
+  graphIdentity: string | null;
+  qualityInputIdentity: string | null;
+  qualityAssessmentId: string | null;
+  server: string | null;
+  patternAuthorityId: string | null;
+  fibonacciEvidenceId: string | null;
+  fibonacciImpulseId: string | null;
+  usableUtc: number | null;
+}
+
 export interface MifUnifiedSourceRefs {
   pattern: {
     assessmentId: string;
@@ -134,6 +245,9 @@ export interface MifUnifiedSourceRefs {
     status: MifChartPatternAssessment["status"];
     contractId: string;
     contractVersion: string;
+    evaluationScope?: string | null;
+    causalAuthorityId?: string | null;
+    graphIdentity?: string | null;
   } | null;
   fibonacci: {
     evidence?: MifFibonacciAssessment["evidence"];
@@ -142,6 +256,8 @@ export interface MifUnifiedSourceRefs {
     status: MifFibonacciAssessment["status"];
     contractId: string;
     contractVersion: string;
+    evaluation?: string | null;
+    impulseId?: string | null;
   } | null;
   quality: {
     sourceKind: "step1-data-integrity" | "step3-unified-quality" | "derived" | null;
@@ -168,25 +284,46 @@ export interface MifUnifiedChartAnalysisDiagnostics {
   statusPrecedenceApplied: string;
 }
 
+export interface MifUnifiedIdentityParts {
+  sourceEvaluationIdentity: string;
+  graphIdentity: string | null;
+  geometryIdentity: string;
+  relationshipSetIdentity: string;
+  dependencyGroupIdentity: string;
+  eligibilityIdentity: string;
+  policyDigest: string;
+}
+
 export interface MifUnifiedChartAnalysisAssessment extends MifSafetyFlags {
   contractId: typeof MIF_CHART_ANALYSIS_CONTRACT_ID;
   contractVersion: typeof MIF_CHART_ANALYSIS_CONTRACT_VERSION;
   scope: "step1c-unified-chart-analysis";
+  /** `uca:` + full content digest (legacy short alias in identityParts/displayAlias). */
   assessmentId: string;
+  displayAlias: string;
+  /** Request / trace label supplied by the caller. Never participates in identity. */
+  traceId: string | null;
   inputIdentity: string;
+  identityParts: MifUnifiedIdentityParts;
   providerId: MifProviderId;
   providerSymbol: string;
   timeframe: string;
   instrument: MifCanonicalInstrument | null;
   policyId: string | null;
   policyVersion: string | null;
+  policyDigest: string | null;
   engineId: string;
   engineVersion: string;
   assessmentTimestamp: string;
   status: MifUnifiedChartAnalysisStatus;
+  authority: MifUnifiedAuthority;
   /** References only — original assessments are not copied or mutated. */
   sourceRefs: MifUnifiedSourceRefs;
+  /** Bounded, deterministic retained detail (see coverage.omittedRelationshipCount). */
   relationships: MifPatternFibRelationship[];
+  dependencyGroups: MifUnifiedDependencyGroup[];
+  conflicts: MifUnifiedConflict[];
+  coverage: MifUnifiedCoverage;
   confluence: MifConfluenceAssessment;
   /** Pattern lifecycles preserved from source detections (not rewritten). */
   preservedPatternLifecycles: Array<{

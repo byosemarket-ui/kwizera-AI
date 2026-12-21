@@ -555,7 +555,7 @@ describe("P09-F025 canonical A9 execution + graph rejection", () => {
     expect(a9.graphIdentity).toBeTruthy();
   });
 
-  it("DTI REUSED_AND_VERIFIED means assessment present — not confirmed geometric eligibility", () => {
+  it("DTI chartPatterns capability is verified only against the A9 causal authority (P12-F011)", () => {
     const blockedLike = {
       assessmentId: "pat:test-blocked",
       status: "BLOCKED",
@@ -586,7 +586,8 @@ describe("P09-F025 canonical A9 execution + graph rejection", () => {
         candlestickPatternIds: [],
       }],
     } as never);
-    expect(dti.capabilityMatrix.chartPatterns).toBe("REUSED_AND_VERIFIED");
+    // A blocked / authority-less assessment is present but never earns REUSED_AND_VERIFIED.
+    expect(dti.capabilityMatrix.chartPatterns).toBe("UNAVAILABLE");
     expect(blockedLike.status).toBe("BLOCKED");
     // Consumer must not treat capability reuse as confirmed geometry.
     expect(blockedLike.blockingCodes).toContain("GRAPH_INAPPLICABLE");

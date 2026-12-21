@@ -1,6 +1,7 @@
 import { applicableFib } from "../analysis/fibonacci/authority.js";
 import { applicableHarmonic } from "../analysis/harmonics/authority.js";
 import { projectTypedHarmonicEvidence } from "../analysis/harmonics/typed-harmonic-evidence.js";
+import { projectTypedUnifiedEvidence } from "../analysis/unified/typed-unified-evidence.js";
 /**
  * Phase 5D.5/5D.6 — project assessments into strategy evidence refs.
  * Prefers dedicated 5D.6 engines (structure/S-R/liquidity/momentum) over regime projections.
@@ -467,6 +468,7 @@ function usableQuality(q: QualityStatus): boolean {
 function ref(partial: {
   fibonacciEvidence?: MifDetectionEvidenceRef["fibonacciEvidence"];
   harmonicEvidence?: MifDetectionEvidenceRef["harmonicEvidence"];
+  unifiedEvidence?: MifDetectionEvidenceRef["unifiedEvidence"];
   evidenceId: string;
   family: MifEvidenceFamily;
   presence: MifEvidencePresence;
@@ -489,6 +491,7 @@ function ref(partial: {
   return {
     ...(partial.fibonacciEvidence ? {fibonacciEvidence:partial.fibonacciEvidence} : {}),
     ...(partial.harmonicEvidence ? {harmonicEvidence:partial.harmonicEvidence} : {}),
+    ...(partial.unifiedEvidence ? {unifiedEvidence:partial.unifiedEvidence} : {}),
     evidenceId: partial.evidenceId,
     family: partial.family,
     presence: partial.presence,
@@ -583,7 +586,6 @@ export function projectUmeChartPatternsEvidence(
 export function buildProductionEvidenceRefs(
   input: BuildProductionEvidenceInput,
 ): MifDetectionEvidenceRef[] {
-  void input.unified;
   const tip = tipCandleState(input.primaryCandles);
   const closedOrTip = assessmentCandleState(input.primaryCandles) ?? tip;
   const tf = input.primaryTimeframe;
@@ -1948,6 +1950,7 @@ export function buildProductionEvidenceRefs(
       ref({
         fibonacciEvidence:family === "FIBONACCI" ? input.fibonacci?.evidence : undefined,
         harmonicEvidence:family === "HARMONIC_PATTERN" ? projectTypedHarmonicEvidence(input.harmonic) : undefined,
+        unifiedEvidence:family === "GEOMETRIC_PATTERN" ? (projectTypedUnifiedEvidence(input.unified) ?? undefined) : undefined,
         evidenceId: req.evidenceId,
         family,
         presence,

@@ -50,6 +50,7 @@ export function assembleEvidenceFromProduction(
   // (tc.regime, etc.) and ABSENT presence remains visible to Charts AI.
   const items: MifUnifiedMarketEvidence[] = [];
   const projected = new Set<string>();
+  const projectedUnified = new Set<string>();
   for (const ref of input.result.evidenceRefs ?? []) {
     const proof = ref.family === "FIBONACCI" ? input.result.timeframeSnapshots?.find(s =>
       s.fibonacciEvidence?.assessmentId === ref.sourceAssessmentId && s.timeframe === ref.timeframe)?.fibonacciEvidence : undefined;
@@ -70,6 +71,11 @@ export function assembleEvidenceFromProduction(
     );
     if (proof) items[items.length-1]!.fibonacciEvidence = proof;
     if (harProof) items[items.length-1]!.harmonicEvidence = harProof;
+    // P12-F010: one typed Unified reference per assessment — a repeated ref never re-counts it.
+    if (ref.unifiedEvidence && !projectedUnified.has(ref.unifiedEvidence.assessmentId)) {
+      projectedUnified.add(ref.unifiedEvidence.assessmentId);
+      items[items.length-1]!.unifiedEvidence = ref.unifiedEvidence;
+    }
   }
 
   items.push(adaptProductionResultToEvidence(input.result, opts));
