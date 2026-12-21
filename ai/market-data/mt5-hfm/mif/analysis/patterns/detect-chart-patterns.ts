@@ -370,7 +370,12 @@ export function assessMifChartPatterns(input: AssessMifChartPatternsInput): MifC
         && Number.isFinite((c as { openTimeUtc?: number }).openTimeUtc)
           ? (c as { openTimeUtc: number }).openTimeUtc
           : null;
-      if (openUtc != null && openUtc > consumerAsOfSec) return true;
+      // P12-F016: a UTC open is authoritative. `openTimeSec` is in the candle's own time domain
+      // (broker server time in production, typically UTC+2/3) and must never be compared with a UTC
+      // cutoff — doing so marked every live series as "extending past as-of" and made A9 permanently
+      // AS_OF_HISTORICAL in production, so it could never join the LIVE Fibonacci evidence.
+      if (openUtc != null) return openUtc > consumerAsOfSec;
+      if ((c as { timebase?: string }).timebase === "BROKER_SERVER") return false;
       return typeof c.openTimeSec === "number" && c.openTimeSec > consumerAsOfSec;
     });
   const evaluationScope: MifChartPatternEvaluationScope =

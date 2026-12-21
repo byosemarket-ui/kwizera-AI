@@ -506,7 +506,9 @@ describe("P09-F024 A1 graph + A9 after provenance-preserving conversion", () => 
     // three own periods of the cutoff) → genuine LIVE_CURRENT.
     const closed = adapted.candles.filter((c) => c.candleState === "CLOSED");
     const tip = closed[closed.length - 1]!;
-    const liveTimestamp = new Date((T0 + 31 * 3600) * 1000).toISOString();
+    // Cutoff between the tip's UTC open and its broker-domain openTimeSec (+7200 s): the broker-domain
+    // value must never be compared with the UTC cutoff (P12-F016).
+    const liveTimestamp = new Date((T0 + 30 * 3600 + 1800) * 1000).toISOString();
     const liveIntegrity = {
       ...assessMifDataIntegrity({
         candles: adapted.candles,
