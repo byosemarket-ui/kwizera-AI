@@ -474,7 +474,7 @@ export async function runHfmAiReasoning(input: {
             "decisionStatus (may be WAITING_FOR_CONFIRMATION while direction is BUY/SELL),",
             "bullishAssessment, bearishAssessment, deterministicDisagreement, confidenceSemantics,",
             "selectedScenarioId, supportingEvidenceIds, conflictingEvidenceIds.",
-            "Primary direction MUST be BUY or SELL. Do not invent entry prices when setup is not READY.",
+            "Primary direction is BUY or SELL only when supported by evidence; otherwise omit it and use WAITING_FOR_CONFIRMATION. Do not invent entry prices when setup is not READY.",
             "Cite only availableEvidenceIds / availableScenarioIds from the unified input.",
             "Reuse the same market conclusions; do not invent new OHLC or prices.",
             `analysisId=${analysisId}`,
@@ -531,28 +531,32 @@ export async function runHfmAiReasoning(input: {
         })();
 
         // Deterministic fusion fallback — still emit BUY|SELL when model schema fails.
-        const fusionDir =
-          orchestration?.directionalFusion?.conviction.direction
+        // P12-F015: no fabricated BUY — without a supported basis the fallback abstains.
+        const fusionPkg = orchestration?.directionalFusion;
+        const fusionMinimal = fusionPkg?.conviction.tieBreakReason === "DETERMINISTIC_FALLBACK_BUY_MINIMAL";
+        const fusionDir: "BUY" | "SELL" | null =
+          (!fusionMinimal ? fusionPkg?.conviction.direction : null)
           ?? (scenarioPackage?.strongerSide === "BEARISH"
             ? "SELL"
             : scenarioPackage?.strongerSide === "BULLISH"
             ? "BUY"
-            : "BUY");
+            : null);
         const fusionFallbackRaw = buildMockValidReasoningPayload({
           symbol: evidence.symbol,
           contextId: evidence.contextId,
           snapshotId: evidence.snapshotId,
           snapshotHash: evidence.snapshotHash,
           model,
-          action: fusionDir,
+          action: fusionDir ?? "WAITING_FOR_CONFIRMATION",
           analysisId,
         });
         fusionFallbackRaw.decisionStatus = "WAITING_FOR_CONFIRMATION";
-        fusionFallbackRaw.marketDirection = fusionDir;
+        if (fusionDir) fusionFallbackRaw.marketDirection = fusionDir;
+        else delete fusionFallbackRaw.marketDirection;
         fusionFallbackRaw.executionReadiness = "WAITING_FOR_CONFIRMATION";
         fusionFallbackRaw.analysisStatus = "COMPLETED_WITH_GAPS";
         (fusionFallbackRaw.decision as Record<string, unknown>).summary =
-          `Deterministic directional fusion fallback (${fusionDir}). ` +
+          `Deterministic directional fusion fallback (${fusionDir ?? "ABSTAINED"}). ` +
           `Model response rejected: ${String(validated.error).slice(0, 160)}. ` +
           "Analytical bias only — not execution authorization.";
         (fusionFallbackRaw.decision as Record<string, unknown>).confidence = Math.min(

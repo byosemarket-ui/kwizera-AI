@@ -4,6 +4,7 @@ import { unsafeOutcomeClaim } from "../../analysis/reasoning/outcome-claims.js";
  * Rejects invented evidence IDs, prices as execution levels, fabricated probabilities.
  */
 import type { MifAiReasoningContext, MifAiScenario, MifAiValidatedReasoningOutput } from "./types.js";
+import { validateUnifiedAnalyticalAssertions } from "./unified-claims.js";
 
 const SCENARIO_STATUS = new Set([
   "ACTIVE",
@@ -301,9 +302,12 @@ export function validateAndGroundMifAiReasoningOutput(
     /unknown_evidence|invented_execution|invented_price|price_available_without_structured|null_probability_misrepresented|ranking_score_labeled|probability_mismatch|execution_instruction/
       .test(e),
   );
+  // P12-F012: Unified / Fibonacci assertions must be grounded in cited eligible typed evidence.
+  errors.push(...validateUnifiedAnalyticalAssertions(o, ctx));
+  const hardUnified = errors.some((e) => /^(unsupported_confluence|fabricated_fibonacci_level)/.test(e));
   const missingRequired = errors.some((e) => e.startsWith("missing_or_empty="));
   if (unsafeOutcomeClaim(o)) errors.push("unsupported_outcome_claim");
-  const ok = !errors.includes("unsupported_outcome_claim") && !hard && !missingRequired && parsed.ok;
+  const ok = !errors.includes("unsupported_outcome_claim") && !hard && !hardUnified && !missingRequired && parsed.ok;
 
   return { ok, output:errors.includes("unsupported_outcome_claim") ? null : output, errors };
 }

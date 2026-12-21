@@ -139,6 +139,7 @@ export interface HfmDeepTechnicalTimeframeSnapshot {
   momentumAssessmentId: string | null;
   fibonacciEvidence?: import("../fibonacci/authority.js").FibEvidence;
   harmonicEvidence?: import("../harmonics/typed-harmonic-evidence.js").MifTypedHarmonicEvidence | null;
+  unifiedEvidence?: import("../unified/typed-unified-evidence.js").MifTypedUnifiedEvidence | null;
   fibonacciAssessmentId: string | null;
   chartPatternAssessmentId: string | null;
   harmonicAssessmentId: string | null;
@@ -188,6 +189,8 @@ export interface HfmDeepTechnicalCapabilityMatrix {
   fibonacci: HfmCapabilityStatus;
   candlestickPatterns: HfmCapabilityStatus;
   chartPatterns: HfmCapabilityStatus;
+  /** P12-F011: Unified A9 x A10 chart analysis (verified only when authority and identity verify). */
+  unifiedChartAnalysis: HfmCapabilityStatus;
   harmonicPatterns: HfmCapabilityStatus;
   elliottWave: HfmCapabilityStatus;
   momentumRocRsi: HfmCapabilityStatus;

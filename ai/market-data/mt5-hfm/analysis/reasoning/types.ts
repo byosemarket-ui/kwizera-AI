@@ -198,10 +198,20 @@ export interface HfmReasoningValidatedResult {
   analysisId: string;
   marketRegime: string;
   /**
-   * Primary market direction — always BUY or SELL.
+   * Primary market direction — BUY or SELL when a supported directional basis exists; absent
+   * (see directionSupport) when the analysis abstains.
    * Distinct from execution readiness / trade authorization.
    */
   marketDirection?: HfmMarketDirectionPrimary;
+  /**
+   * P12-F015 — whether `marketDirection` rests on a supported directional basis. When ABSTAINED,
+   * `marketDirection` is absent and no BUY default is fabricated.
+   */
+  directionSupport?: {
+    status: "SUPPORTED" | "ABSTAINED";
+    basis: "FUSION" | "MODEL_ACTION" | "STRONGER_SIDE" | "OVERALL_BIAS" | "NONE";
+    reasons: string[];
+  };
   /** Analytical directional conviction (0–100). Not win probability. */
   directionalConviction?: HfmDirectionalConvictionBlock | null;
   /** Separate from marketDirection — never authorizes broker orders. */

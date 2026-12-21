@@ -71,21 +71,36 @@ function resolveDirection(input: {
   action: string;
   overallBias: string | null | undefined;
   strongerSide: string | null | undefined;
-}): "BUY" | "SELL" {
-  if (input.fusion?.conviction.direction === "BUY" || input.fusion?.conviction.direction === "SELL") {
-    return input.fusion.conviction.direction;
+}): { direction: "BUY" | "SELL" | null; basis: HfmDirectionBasis; reasons: string[] } {
+  const reasons: string[] = [];
+  const fusionDir = input.fusion?.conviction.direction;
+  // P12-F015: the fusion's "DETERMINISTIC_FALLBACK_BUY_MINIMAL" tie-break is a fabricated BUY (no
+  // directional evidence of any kind) — it is never treated as support for a direction.
+  const fusionFabricated = input.fusion?.conviction.tieBreakReason === "DETERMINISTIC_FALLBACK_BUY_MINIMAL";
+  if ((fusionDir === "BUY" || fusionDir === "SELL") && !fusionFabricated) {
+    return { direction: fusionDir, basis: "FUSION", reasons };
   }
+  if (fusionFabricated) reasons.push("FUSION_DIRECTION_WAS_MINIMAL_EVIDENCE_FALLBACK");
   const act = String(input.action || "").toUpperCase();
-  if (act === "BUY") return "BUY";
-  if (act === "SELL") return "SELL";
+  if (act === "BUY") return { direction: "BUY", basis: "MODEL_ACTION", reasons };
+  if (act === "SELL") return { direction: "SELL", basis: "MODEL_ACTION", reasons };
   const side = String(input.strongerSide || "").toUpperCase();
-  if (side === "BULLISH") return "BUY";
-  if (side === "BEARISH") return "SELL";
+  if (side === "BULLISH") return { direction: "BUY", basis: "STRONGER_SIDE", reasons };
+  if (side === "BEARISH") return { direction: "SELL", basis: "STRONGER_SIDE", reasons };
   const bias = String(input.overallBias || "").toUpperCase();
-  if (bias === "BULLISH") return "BUY";
-  if (bias === "BEARISH") return "SELL";
-  // Deterministic documented fallback — minimal evidence
-  return "BUY";
+  if (bias === "BULLISH") return { direction: "BUY", basis: "OVERALL_BIAS", reasons };
+  if (bias === "BEARISH") return { direction: "SELL", basis: "OVERALL_BIAS", reasons };
+  // No supported directional basis: abstain instead of defaulting to BUY.
+  reasons.push("NO_SUPPORTED_DIRECTIONAL_BASIS");
+  return { direction: null, basis: "NONE", reasons };
+}
+
+export type HfmDirectionBasis = "FUSION" | "MODEL_ACTION" | "STRONGER_SIDE" | "OVERALL_BIAS" | "NONE";
+
+export interface HfmDirectionSupport {
+  status: "SUPPORTED" | "ABSTAINED";
+  basis: HfmDirectionBasis;
+  reasons: string[];
 }
 
 export function applyPrimaryMarketDirection(input: {
@@ -98,12 +113,22 @@ export function applyPrimaryMarketDirection(input: {
   const originalStatus = String(result.decisionStatus ?? "NOT_PROVIDED");
   const setupStatus = String(result.tradePlan?.setupStatus ?? "NOT_APPLICABLE");
 
-  const marketDirection = resolveDirection({
+  const resolved = resolveDirection({
     fusion: input.fusion,
     action: originalAction,
     overallBias: result.marketOverview?.overallBias,
     strongerSide: input.strongerSide,
   });
+  /** null = abstained (P12-F015): no supported directional basis exists. */
+  const marketDirection: "BUY" | "SELL" | null = resolved.direction;
+  const abstained = marketDirection === null;
+  const fusionUsable = !!input.fusion
+    && input.fusion.conviction.tieBreakReason !== "DETERMINISTIC_FALLBACK_BUY_MINIMAL";
+  const directionSupport: HfmDirectionSupport = {
+    status: abstained ? "ABSTAINED" : "SUPPORTED",
+    basis: resolved.basis,
+    reasons: resolved.reasons,
+  };
 
   const executionReadiness = mapExecutionReadiness({
     originalAction,
@@ -136,7 +161,9 @@ export function applyPrimaryMarketDirection(input: {
     decisionStatus = result.decisionStatus;
   }
 
-  const conviction: HfmDirectionalConvictionView | null = input.fusion
+  const conviction: HfmDirectionalConvictionView | null = abstained
+    ? null
+    : fusionUsable && input.fusion
     ? {
         direction: input.fusion.conviction.direction,
         directionalConvictionScore: input.fusion.conviction.directionalConvictionScore,
@@ -163,7 +190,7 @@ export function applyPrimaryMarketDirection(input: {
         executionAuthorizationImplied: false,
       }
     : {
-        direction: marketDirection,
+        direction: marketDirection as "BUY" | "SELL",
         directionalConvictionScore: 15,
         convictionLabel: "MINIMAL",
         bullishEvidenceScore: marketDirection === "BUY" ? 1 : 0,
@@ -189,14 +216,16 @@ export function applyPrimaryMarketDirection(input: {
         executionAuthorizationImplied: false,
       };
 
-  // Primary action is always BUY|SELL (directional). Readiness lives elsewhere.
-  const action = marketDirection as HfmReasoningDecisionAction;
+  // Directional action only when supported; otherwise the readiness action is preserved (P12-F015).
+  const action = (abstained
+    ? (originalAction === "NO_TRADE" ? "NO_TRADE" : "WAITING_FOR_CONFIRMATION")
+    : marketDirection) as HfmReasoningDecisionAction;
 
   // Trade plan direction follows marketDirection for display, but setupStatus stays readiness.
   const tradePlan = {
     ...result.tradePlan,
     direction:
-      executionReadiness === "SETUP_CONFIRMED"
+      executionReadiness === "SETUP_CONFIRMED" && marketDirection
         ? marketDirection
         : result.tradePlan.direction === "BUY" || result.tradePlan.direction === "SELL"
         ? result.tradePlan.direction
@@ -219,7 +248,8 @@ export function applyPrimaryMarketDirection(input: {
 
   return {
     ...result,
-    marketDirection,
+    ...(marketDirection ? { marketDirection } : { marketDirection: undefined }),
+    directionSupport,
     directionalConviction: conviction,
     executionReadiness,
     decision: {
@@ -227,7 +257,9 @@ export function applyPrimaryMarketDirection(input: {
       action,
       summary:
         result.decision.summary
-        + (originalAction !== action
+        + (abstained
+          ? ` [No supported directional basis — direction withheld (${resolved.reasons.join(", ")}); model/readiness was ${originalAction}/${decisionStatus}.]`
+          : originalAction !== action
           ? ` [Primary direction ${action} from evidence fusion; model/readiness was ${originalAction}/${decisionStatus}.]`
           : ""),
     },

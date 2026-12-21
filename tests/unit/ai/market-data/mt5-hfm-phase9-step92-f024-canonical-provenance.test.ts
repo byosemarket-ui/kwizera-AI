@@ -8,6 +8,7 @@ import { E4_POLICY_ENFORCEMENT_ENV_KEY } from "../../../../ai/market-data/mt5-hf
 import { evaluateMifHttpAnalyticalGate } from "../../../../ai/market-data/mt5-hfm/engine4/enforce/mif-http-gate.js";
 import { historicalBarsAsEvidence } from "../../../../ai/market-data/mt5-hfm/engine4/enforce/mif-http-bar-evidence-adapter.js";
 import { resolveComparableClose } from "../../../../ai/market-data/mt5-hfm/mif/analysis/market-structure/evidence-availability.js";
+import { tipRevisionKey } from "../../../../ai/market-data/mt5-hfm/mif/analysis/buyer-seller-pressure/assess-buyer-seller-pressure.js";
 import { admitNumericalObservations } from "../../../../ai/market-data/mt5-hfm/mif/analysis/numerical-admission.js";
 import { runMifHfmOpportunityPipelineFromSeries } from "../../../../ai/market-data/mt5-hfm/mif/production-integration/run-pipeline.js";
 import {
@@ -496,7 +497,46 @@ describe("P09-F024 A1 graph + A9 after provenance-preserving conversion", () => 
       }),
       currentContext: { currentFresh: true, feedStatus: "LIVE", seriesFreshness: "LIVE" },
     });
-    expect(live.evaluationScope).toBe("LIVE_CURRENT");
+    // P12-F001: a caller-asserted `currentFresh` never produces LIVE_CURRENT — freshness is
+    // derived from the same tip-bound authority the other engines use (no intended revision,
+    // and a tip far older than three periods, so this context is NOT fresh).
+    expect(live.evaluationScope).toBe("AS_OF_HISTORICAL");
+
+    // Fresh, tip-bound current context (intended revision = closed-tip revision, tip within
+    // three own periods of the cutoff) → genuine LIVE_CURRENT.
+    const closed = adapted.candles.filter((c) => c.candleState === "CLOSED");
+    const tip = closed[closed.length - 1]!;
+    const liveTimestamp = new Date((T0 + 31 * 3600) * 1000).toISOString();
+    const liveIntegrity = {
+      ...assessMifDataIntegrity({
+        candles: adapted.candles,
+        providerSymbol: "EURUSD",
+        timeframe: "H1",
+        assessmentTimestamp: liveTimestamp,
+      }),
+      status: "VALID" as const,
+    };
+    const fresh = assessMifChartPatterns({
+      candles: adapted.candles,
+      providerSymbol: "EURUSD",
+      timeframe: "H1",
+      policy: { ...MIF_POLICY_HFM_CHART_PATTERNS, atrPeriod: 3 },
+      quality: { kind: "step1-data-integrity", assessment: liveIntegrity },
+      assessmentTimestamp: liveTimestamp,
+      admissionMode: "strict",
+      requireAsOfApplicability: true,
+      requireCanonicalGraph: true,
+      marketStructure: assessMifMarketStructure({
+        candles: adapted.candles,
+        providerSymbol: "EURUSD",
+        timeframe: "H1",
+        quality: { kind: "step1-data-integrity", assessment: liveIntegrity },
+        assessmentTimestamp: liveTimestamp,
+      }),
+      currentContext: { feedStatus: "LIVE", seriesFreshness: "LIVE", intendedRevision: tipRevisionKey(tip) },
+    });
+    expect(fresh.evaluationScope).toBe("LIVE_CURRENT");
+    expect(fresh.currentFresh).toBe(true);
   });
 
   it("13. D1 duration maps without fabricating MN1 close; W1/D1 continuity remains fail-closed elsewhere", () => {

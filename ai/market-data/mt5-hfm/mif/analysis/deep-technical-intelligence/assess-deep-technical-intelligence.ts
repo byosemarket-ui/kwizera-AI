@@ -1,6 +1,8 @@
 import { applicableFib } from "../fibonacci/authority.js";
 import { applicableHarmonic } from "../harmonics/authority.js";
 import { projectTypedHarmonicEvidence } from "../harmonics/typed-harmonic-evidence.js";
+import { verifiedPatternAuthority } from "../patterns/authority.js";
+import { projectTypedUnifiedEvidence, verifyUnifiedAssessment } from "../unified/typed-unified-evidence.js";
 import { currentPressureVote } from "../buyer-seller-pressure/current-authority.js";
 /**
  * Phase 06 — assessMifDeepTechnicalIntelligence (HFM_MT5).
@@ -27,6 +29,7 @@ import { mapDeepTechnicalMtfAlignment } from "./map-mtf-alignment.js";
 import { mapDeepTechnicalTrendRegime } from "./map-regime-labels.js";
 import { resolveDeepTechnicalIntelligencePolicy } from "./policies.js";
 import type {
+  HfmCapabilityStatus,
   HfmDeepTechnicalCapabilityMatrix,
   HfmDeepTechnicalEvidenceQuality,
   HfmDeepTechnicalTimeframeBundle,
@@ -125,7 +128,12 @@ function levelsDir(
 
 function snapshotFromBundle(
   bundle: HfmDeepTechnicalTimeframeBundle,
+  providerSymbol: string,
 ): HfmDeepTechnicalTimeframeSnapshot {
+  // P12-F011: only a verified, symbol/timeframe-bound Unified assessment is referenced by id.
+  const unifiedState = bundle.unified
+    ? verifyUnifiedAssessment(bundle.unified, { symbol: providerSymbol, timeframe: bundle.timeframe })
+    : null;
   const tip = bundle.tipCandleState
     ?? (bundle.integrity as { tipCandleState?: typeof bundle.tipCandleState } | null | undefined)?.tipCandleState
     ?? null;
@@ -170,7 +178,8 @@ function snapshotFromBundle(
     chartPatternAssessmentId: bundle.chartPatterns?.assessmentId ?? null,
     harmonicAssessmentId: bundle.harmonic?.assessmentId ?? null,
     harmonicEvidence: projectTypedHarmonicEvidence(bundle.harmonic),
-    unifiedAssessmentId: bundle.unified?.assessmentId ?? null,
+    unifiedEvidence: projectTypedUnifiedEvidence(bundle.unified, { symbol: providerSymbol, timeframe: bundle.timeframe }),
+    unifiedAssessmentId: unifiedState?.verified ? bundle.unified?.assessmentId ?? null : null,
     pressureAssessmentId: bundle.buyerSellerPressure?.assessmentId ?? null,
     pressureDominantSide: bundle.buyerSellerPressure?.dominantSide ?? null,
     pressureDataClassification: bundle.buyerSellerPressure?.dataClassification ?? null,
@@ -190,6 +199,21 @@ function snapshotFromBundle(
   };
 }
 
+function chartPatternsVerified(primary: HfmDeepTechnicalTimeframeBundle, symbol: string): boolean {
+  const a = primary.chartPatterns?.causalAuthority;
+  return !!a && verifiedPatternAuthority(a) && a.eligible === true
+    && a.symbol === symbol && String(a.timeframe).toUpperCase() === String(primary.timeframe).toUpperCase()
+    && primary.marketStructure?.canonicalSwingGraph?.graphIdentity === a.graphIdentity
+    && primary.integrity?.inputIdentity === a.quality?.inputIdentity;
+}
+
+/** Separate computed / verified / eligible / excluded states (P12-F011). */
+function unifiedCapability(primary: HfmDeepTechnicalTimeframeBundle, symbol: string): HfmCapabilityStatus {
+  const v = verifyUnifiedAssessment(primary.unified, { symbol, timeframe: primary.timeframe });
+  if (!v.verified) return "BLOCKED";
+  return v.eligible ? "REUSED_AND_VERIFIED" : "INSUFFICIENT_DATA";
+}
+
 function capabilityMatrix(
   symbol: string, at: string,
   primary: HfmDeepTechnicalTimeframeBundle | null,
@@ -207,7 +231,11 @@ function capabilityMatrix(
     // Engine availability ≠ pattern occurrence (P08-F021). Wrapper is always implemented;
     // empty patternIds is a valid NO_MATCH, not partial implementation.
     candlestickPatterns: "IMPLEMENTED",
-    chartPatterns: has(primary?.chartPatterns) ? "REUSED_AND_VERIFIED" : "INSUFFICIENT_DATA",
+    // P12-F011: the A9 causal authority must verify and bind to the same symbol, timeframe, graph and quality input.
+    chartPatterns: !primary?.chartPatterns ? "INSUFFICIENT_DATA"
+      : chartPatternsVerified(primary, symbol) ? "REUSED_AND_VERIFIED" : "UNAVAILABLE",
+    unifiedChartAnalysis: !primary?.unified ? "INSUFFICIENT_DATA"
+      : unifiedCapability(primary, symbol),
     harmonicPatterns: applicableHarmonic(primary?.harmonic, symbol, primary?.timeframe, at)
       && primary?.marketStructure?.canonicalSwingGraph?.graphIdentity === primary?.harmonic?.evidence?.graphIdentity
       && primary?.integrity?.inputIdentity === primary?.harmonic?.qualityRef.inputIdentity
@@ -332,7 +360,7 @@ export function assessMifDeepTechnicalIntelligence(
     return empty("INSUFFICIENT_DATA", "no_timeframe_bundles", ["timeframeBundles"]);
   }
 
-  const snapshots = bundles.map(snapshotFromBundle);
+  const snapshots = bundles.map((b) => snapshotFromBundle(b, providerSymbol));
   const primaryBundle =
     bundles.find((b) => String(b.timeframe).toUpperCase() === primaryTimeframe)
     ?? bundles[0]!;
@@ -397,7 +425,7 @@ export function assessMifDeepTechnicalIntelligence(
     patternsIds: [
       primaryBundle.chartPatterns?.assessmentId,
       primaryBundle.harmonic?.assessmentId,
-      primaryBundle.unified?.assessmentId,
+      primarySnapshot.unifiedAssessmentId,
       primaryBundle.fibonacci?.assessmentId,
     ].filter((x): x is string => !!x),
     momentumDirection: momentumDir(primaryBundle.momentum?.direction),
@@ -464,6 +492,9 @@ export function assessMifDeepTechnicalIntelligence(
     })),
     mtf: mtfMapped.mtfAssessmentId,
     confluence: confluence.grade,
+    // P12-F011: bind the referenced Unified / A9 evidence into the consumer digest.
+    unifiedInput: primarySnapshot.unifiedEvidence?.verified ? primarySnapshot.unifiedEvidence.inputIdentity : null,
+    chartPatternAuthority: primaryBundle.chartPatterns?.causalAuthority?.assessmentId ?? null,
   });
 
   return {
@@ -514,7 +545,7 @@ export function assessMifDeepTechnicalIntelligence(
       primaryStructureId: primaryBundle.marketStructure?.assessmentId ?? null,
       primaryRegimeId: primaryBundle.regime?.assessmentId ?? null,
       primaryPressureId: primaryBundle.buyerSellerPressure?.assessmentId ?? null,
-      primaryUnifiedId: primaryBundle.unified?.assessmentId ?? null,
+      primaryUnifiedId: primarySnapshot.unifiedAssessmentId,
     },
     diagnosticsSummary:
       `status=${status}; trend=${mappedTrend.label}; mtf=${mtfMapped.alignment}; `

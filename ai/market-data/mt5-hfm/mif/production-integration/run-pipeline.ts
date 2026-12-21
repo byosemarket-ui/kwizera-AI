@@ -15,6 +15,7 @@ import type { MifCanonicalCandle } from "../canonical/candle.js";
 import { assessMifFibonacci } from "../analysis/fibonacci/assess-fibonacci.js";
 import { assessMifHarmonicPatterns } from "../analysis/harmonics/assess-harmonic-patterns.js";
 import { projectTypedHarmonicEvidence } from "../analysis/harmonics/typed-harmonic-evidence.js";
+import { projectTypedUnifiedEvidence } from "../analysis/unified/typed-unified-evidence.js";
 import { assessMifLiquidityReference } from "../analysis/liquidity-reference/assess-liquidity-reference.js";
 import { assessMifMarketStructure } from "../analysis/market-structure/assess-market-structure.js";
 import {
@@ -366,6 +367,7 @@ function assessOneTf(input: {
     pattern: chartPatterns,
     fibonacci,
     assessmentTimestamp: input.assessmentTimestamp,
+    expectedServer: input.fibCatalog?.server ?? null,
   });
 
   return {
@@ -846,6 +848,7 @@ export function runMifHfmOpportunityPipelineFromSeries(
         chartPatternsStatus: bundle.chartPatterns.status,
         harmonicStatus: bundle.harmonic.status,
         unifiedStatus: bundle.unified.status,
+        unifiedEvidence: projectTypedUnifiedEvidence(bundle.unified) ?? undefined,
         tipCandleState: tip.candleState,
         tipOpenTimeSec: tip.openTimeSec,
         newestTimestampSec: series.newestTimestampSec ?? tip.openTimeSec,

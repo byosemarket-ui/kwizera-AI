@@ -33,9 +33,19 @@ function clip(s: string, n = MAX_NOTE): string {
   return t.length <= n ? t : `${t.slice(0, n)}…`;
 }
 
+/**
+ * P12-F014 — benign status annotations (`dataQualityStatus=VALID`, `hasConflict=false`,
+ * `conflictKind=none`, ...) name a risk word but report a healthy value. They are neutralized
+ * before the critical-keyword test so they never consume the mandatory critical-evidence budget.
+ * A genuine blocker (`dataQualityStatus=BLOCKED`, `hasConflict=true`, `relation=CONFLICT`) still matches.
+ */
+const BENIGN_ANNOTATION =
+  /\b[A-Za-z_]*(?:quality|conflict|coverage|stale|missing|blocked?|provider|closure|insufficient)[A-Za-z_]*\s*[=:]\s*(?:VALID|OK|PASS|PASSED|PRESENT|COMPLETE|COMPLETED|CURRENT|FRESH|NONE|NO|FALSE|0)\b/gi;
+
 function isCriticalLimitation(text: string): boolean {
+  const effective = String(text ?? "").replace(BENIGN_ANNOTATION, " ");
   return /block|missing|stale|insufficient|conflict|provider|closure|coverage|quality/i.test(
-    text,
+    effective,
   );
 }
 
@@ -98,7 +108,14 @@ export function buildMifAiReasoningContext(
   }
   // Preserve ALL structured-critical evidence ids; detail rows remain budgeted.
   const evidenceRefs = r.evidenceRefs ?? [];
-  const criticalEvidence = evidenceRefs.filter((e) => isStructuredCriticalEvidence(e));
+  const seenCritical = new Set<string>();
+  const criticalEvidence = evidenceRefs.filter((e) => {
+    if (!isStructuredCriticalEvidence(e)) return false;
+    // P12-F014: a repeated evidenceId is one blocker, not several.
+    if (seenCritical.has(e.evidenceId)) return false;
+    seenCritical.add(e.evidenceId);
+    return true;
+  });
   const ordinaryEvidence = evidenceRefs.filter((e) => !isStructuredCriticalEvidence(e));
   const criticalEvidenceOverflow = criticalEvidence.length > MAX_CRITICAL_EVIDENCE_DETAIL;
   const criticalDetail = criticalEvidence.slice(0, MAX_CRITICAL_EVIDENCE_DETAIL);
@@ -139,6 +156,7 @@ export function buildMifAiReasoningContext(
   };
   const projectedFib = new Set<string>();
   const projectedHar = new Set<string>();
+  const projectedUni = new Set<string>();
   const evidenceSummaries = evidence.map((e: MifDetectionEvidenceRef) => {
     const measurements = Array.isArray(e.measurements) ? e.measurements : [];
     const graphIdentity =
@@ -180,6 +198,8 @@ export function buildMifAiReasoningContext(
         && projectedFib.add(e.fibonacciEvidence.assessmentId) ? {fibonacciEvidence:e.fibonacciEvidence} : {}),
       ...(e.harmonicEvidence && !projectedHar.has(e.harmonicEvidence.assessmentId)
         && projectedHar.add(e.harmonicEvidence.assessmentId) ? {harmonicEvidence:e.harmonicEvidence} : {}),
+      ...(e.unifiedEvidence && !projectedUni.has(e.unifiedEvidence.assessmentId)
+        && projectedUni.add(e.unifiedEvidence.assessmentId) ? {unifiedEvidence:e.unifiedEvidence} : {}),
       ...(producerHints ? { producerHints } : {}),
     };
   });

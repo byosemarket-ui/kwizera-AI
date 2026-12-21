@@ -4485,6 +4485,7 @@ export async function handleMt5HfmMifApi(
         });
         const unified = assessMifUnifiedChartAnalysis({
           pattern: chartPatterns, fibonacci, assessmentTimestamp,
+          expectedServer: fibSource?.catalog?.server ?? null,
         });
         const tip = candles[candles.length - 1] ?? null;
         bundles.push({

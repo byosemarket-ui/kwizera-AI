@@ -110,6 +110,7 @@ export interface MifMtfNormalizedContext {
   patternDirections: string[];
   harmonicOrientations: string[];
   harmonicEvidence?: import("../harmonics/typed-harmonic-evidence.js").MifTypedHarmonicEvidence | null;
+  unifiedEvidence?: import("../unified/typed-unified-evidence.js").MifTypedUnifiedEvidence | null;
   fibonacciEvidence?: import("../fibonacci/authority.js").FibEvidence;
   fibonacciPresent: boolean;
   unifiedStatus: string | null;

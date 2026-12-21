@@ -155,6 +155,11 @@ export interface MifChartPatternDetection {
   correlationGroupId?: string | null;
   geometricHypothesisDirection?: MifChartPatternBreakoutDirection;
   structureInvalidated?: boolean;
+  /**
+   * P12-F001 — causal usable UTC of this detection (pivot windows, breakout event and
+   * every intervening CLOSED bar). null when strict authority is unavailable.
+   */
+  usableUtc?: number | null;
   analyticalConfidenceIsNotWinProbability?: true;
 }
 
@@ -214,5 +219,7 @@ export interface MifChartPatternAssessment extends MifSafetyFlags {
   swingLineage?: MifChartPatternSwingLineage;
   graphIdentity?: string | null;
   withholdingReasons?: string[];
+  /** P12-F001 — self-verifying causal proof (graph, dependencies, usable times). */
+  causalAuthority?: import("./authority.js").PatternCausalAuthority | null;
   analyticalConfidenceIsNotWinProbability?: true;
 }

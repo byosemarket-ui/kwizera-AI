@@ -186,7 +186,16 @@ export function FibonacciLifecycleAt(prior: FibEvidence, replacement: FibEvidenc
     replacement.cutoff! > prior.cutoff! ? "SUPERSEDED" : prior.lifecycle;
 }
 export function applicableFib(a: MifFibonacciAssessment | null | undefined, symbol?: string, tf?: string, at?: string) {
-  if (!a?.evidence?.eligible || a.evidence.evaluation !== "LIVE" || a.contractId !== "kwizera.mif.fibonacci.v2" ||
+  return applicableFibAs(a, "LIVE", symbol, tf, at);
+}
+/**
+ * P12-F009 — identical applicability proof for either strict evaluation class. Used by the
+ * unified engine so a HISTORICAL_AS_OF Fibonacci may join a HISTORICAL_AS_OF pattern at the
+ * SAME cutoff without weakening the strict LIVE authority above.
+ */
+export function applicableFibAs(a: MifFibonacciAssessment | null | undefined, evaluation: "LIVE" | "HISTORICAL_AS_OF",
+  symbol?: string, tf?: string, at?: string) {
+  if (!a?.evidence?.eligible || a.evidence.evaluation !== evaluation || a.contractId !== "kwizera.mif.fibonacci.v2" ||
       a.providerId !== "HFM_MT5" || a.contractVersion !== "2.0.0" || a.engineId !== "mif-fibonacci" ||
       a.engineVersion !== "2.0.0" || !["VALID","WARNING"].includes(a.status)) return false;
   const { assessmentId, ...body } = a.evidence;
