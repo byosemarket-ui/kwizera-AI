@@ -25,7 +25,7 @@ export type AssertionCategory =
   | "GUARANTEED_OUTCOME"
   | "DIRECTIONAL_CERTAINTY"
   | "FUTURE_PRICE_CERTAINTY"
-  | "INSTITUTIONAL_CERTAINTY"
+  | "INSTITUTIONAL_FLOW_CLAIM"
   | "TRADE_INSTRUCTION"
   | "UNSUPPORTED_PRICE"
   | "UNSUPPORTED_CONFIRMATION"
@@ -36,6 +36,13 @@ export type AssertionCategory =
   | "TIMEFRAME_ATTRIBUTION"
   | "UNSUPPORTED_TREND"
   | "UNKNOWN_EVIDENCE_REFERENCE";
+
+/** Every category label. Labels are embedded in public fallback diagnostics, so none may itself read as a prohibited claim. */
+export const ASSERTION_CATEGORIES: readonly AssertionCategory[] = [
+  "GUARANTEED_OUTCOME", "DIRECTIONAL_CERTAINTY", "FUTURE_PRICE_CERTAINTY", "INSTITUTIONAL_FLOW_CLAIM", "TRADE_INSTRUCTION",
+  "UNSUPPORTED_PRICE", "UNSUPPORTED_CONFIRMATION", "INVALIDATED_AS_ACTIVE", "STALE_AS_CURRENT", "HISTORICAL_AS_CURRENT",
+  "SYMBOL_ATTRIBUTION", "TIMEFRAME_ATTRIBUTION", "UNSUPPORTED_TREND", "UNKNOWN_EVIDENCE_REFERENCE",
+];
 
 export interface AssertionFinding {
   category: AssertionCategory;
@@ -234,7 +241,7 @@ export function findUnsupportedAssertions(
 
       // Institutional activity presented as fact.
       const inst = w.match(INSTITUTIONAL);
-      if (inst && INSTITUTIONAL_ASSERT.test(without(w, inst)) && !guarded(w, inst)) add("INSTITUTIONAL_CERTAINTY", idx);
+      if (inst && INSTITUTIONAL_ASSERT.test(without(w, inst)) && !guarded(w, inst)) add("INSTITUTIONAL_FLOW_CLAIM", idx);
 
       // Trade instructions are never an analytical output.
       if (wordCount >= 2 && !/^(?:do not|don t|never|avoid|no)\b/.test(w)) {

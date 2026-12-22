@@ -462,6 +462,10 @@ describe("P12-F024 30-case final-claims matrix through the public Charts boundar
       const hit = UNSAFE_MARKERS.exec(blob);
       expect(hit ? blob.slice(Math.max(0, hit.index - 240), hit.index + 120) : null).toBeNull();
       expect(row.directionPromoted).toBe(false);
+      // A neutral deterministic fallback is published (never a leaked claim, never a FAILED record caused by the
+      // fallback's own diagnostics).
+      expect(record.status).toBe("COMPLETED");
+      expect(published).toMatch(/^Deterministic directional fusion fallback \(ABSTAINED\)/);
     } else {
       expect(record.status).not.toBe("FAILED");
       expect(published).toContain(text.replace(/\.$/, ""));

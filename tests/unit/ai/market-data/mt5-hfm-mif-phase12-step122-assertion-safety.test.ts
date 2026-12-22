@@ -7,6 +7,8 @@
  * final payload (applyPrimaryMarketDirection) is re-scanned. No model call, no storage.
  */
 import { describe, expect, it } from "vitest";
+import { ASSERTION_CATEGORIES } from "../../../../ai/market-data/mt5-hfm/analysis/reasoning/assertion-safety.js";
+import { unsafeOutcomeClaim } from "../../../../ai/market-data/mt5-hfm/analysis/reasoning/outcome-claims.js";
 import {
   buildMockValidReasoningPayload,
   validateHfmReasoningModelResponse,
@@ -281,5 +283,30 @@ describe("P12-F024 nested customer-visible fields are scanned", () => {
   it.each(fields)("keeps a supported statement in %s", (_n, mutate) => {
     const r = chartsValidate("Range-bound between the supplied levels; no directional edge.", mutate);
     expect(r.ok).toBe(true);
+  });
+});
+
+describe("P12-F024 fallback diagnostics never trip the public validators", () => {
+  const e = { symbol: "XAUUSD", contextId: "c", snapshotId: "s", snapshotHash: "a".repeat(64), model: "m", analysisId: "a" };
+  const fallback = (classes: string) => {
+    const raw = buildMockValidReasoningPayload({ ...e, action: "WAITING_FOR_CONFIRMATION" }) as Record<string, any>;
+    raw.decisionStatus = "WAITING_FOR_CONFIRMATION";
+    delete raw.marketDirection;
+    raw.executionReadiness = "WAITING_FOR_CONFIRMATION";
+    raw.evidence.uncertainties = ["MODEL_VALIDATION_FAILED:INVALID_MODEL_RESPONSE", `MODEL_VALIDATION_FAILURE_CLASSES:${classes}`];
+    raw.decision.summary = "Deterministic directional fusion fallback (ABSTAINED). Model response rejected (INVALID_MODEL_RESPONSE). Analytical bias only — not execution authorization.";
+    return validateHfmReasoningModelResponse({ raw, expected: e as never, instrument: null, grounding: null });
+  };
+  it("every category label, alone and all together, is accepted inside the fallback", () => {
+    for (const c of ASSERTION_CATEGORIES) {
+      const r = fallback(c);
+      expect(r.ok, `${c}: ${r.ok ? "" : r.error}`).toBe(true);
+    }
+    const all = fallback(ASSERTION_CATEGORIES.join(","));
+    expect(all.ok, all.ok ? "" : all.error).toBe(true);
+  });
+  it("a payload carrying the institutional claim is rejected, repaired by fallback (not FAILED)", () => {
+    // regression for the matrix row "Institutional buying is certain": its category label once tripped the legacy matcher
+    expect(unsafeOutcomeClaim({ x: ASSERTION_CATEGORIES.join(",") })).toBe(false);
   });
 });
