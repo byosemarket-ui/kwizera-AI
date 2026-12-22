@@ -60,7 +60,11 @@ export interface MifAiReasoningContext {
     evidenceId: string;
     qualityStatus: string;
     family: string;
+    /** P12-F014: index of the distinct underlying condition this id reports (ids of one condition share it). */
+    conditionGroup?: number;
   }[];
+  /** P12-F014: number of DISTINCT critical conditions (the quantity the detail budget of 12 is applied to). */
+  mandatoryConditionCount?: number;
   timeframeSnapshots: readonly {
     timeframe: string;
     barCount: number;

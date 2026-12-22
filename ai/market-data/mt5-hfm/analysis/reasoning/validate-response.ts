@@ -1,4 +1,5 @@
 import { unsafeOutcomeClaim } from "./outcome-claims.js";
+import { chartsAssertionContext, unsupportedAssertionCategories } from "./assertion-safety.js";
 export { unsafeOutcomeClaim } from "./outcome-claims.js";
 /**
  * Phase 5 — strict validation of HFM AI reasoning model output (schema v1.2).
@@ -1384,6 +1385,16 @@ export function validateHfmReasoningModelResponse(input: {
   };
 
   if (unsafeOutcomeClaim(result)) return {ok:false, code:"INVALID_MODEL_RESPONSE", error:"Unsupported outcome claim"};
+  // P12-F024: every customer-visible string is scanned for unsupported assertions (guarantees,
+  // trade instructions, fabricated prices, lifecycle promotion, stale-as-fresh, wrong symbol/timeframe).
+  const assertionCategories = unsupportedAssertionCategories(result, chartsAssertionContext(result, input.grounding, input.instrument?.tickSize));
+  if (assertionCategories.length) {
+    return {
+      ok: false,
+      code: "INVALID_MODEL_RESPONSE",
+      error: `Unsupported customer-visible assertion: ${assertionCategories.join(",")}`,
+    };
+  }
   return { ok: true, result };
 }
 

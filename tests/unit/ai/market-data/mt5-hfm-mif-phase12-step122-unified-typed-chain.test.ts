@@ -253,3 +253,48 @@ describe("P12-F010/F011 consumers", () => {
     expect(carriers.length).toBeLessThanOrEqual(1);
   });
 });
+
+describe("P12-F011 eligibility semantics (§11): verified / eligible / positive / valid no-match", () => {
+  it("positive fixture: eligible analytical assessment with a positive relationship", () => {
+    const { u } = make();
+    const t = projectTypedUnifiedEvidence(u, { symbol: "XAUUSD", timeframe: "H1" })!;
+    expect(t.semantics.sourceVerified).toBe(true);
+    expect(t.semantics.sourceEligible).toBe(true);
+    expect(t.semantics.eligibleAnalyticalAssessment).toBe(true);
+    expect(t.semantics.withheldAnalysis).toBe(false);
+    if (t.relationships.length > 0) {
+      expect(t.semantics.positiveRelationship).toBe(true);
+      expect(t.semantics.validNoMatch).toBe(false);
+      expect(t.semantics.outcome).not.toBe("VALID_NO_MATCH");
+    }
+  });
+
+  it("eligible assessment with comparisons but no within-tolerance relationship is a VALID NO-MATCH, never support", () => {
+    const { u } = make();
+    const noMatch = clone(u);
+    noMatch.relationships = noMatch.relationships.map((r) => ({ ...r, withinTolerance: false }));
+    const t = projectTypedUnifiedEvidence(noMatch)!;
+    expect(t.eligible).toBe(true);
+    expect(t.verified).toBe(true);
+    expect(t.relationships).toHaveLength(0);
+    expect(t.relationshipCount).toBe(0);
+    if ((noMatch.coverage?.rawComparisonCount ?? 0) > 0) {
+      expect(t.semantics.relationshipComparisonApplicable).toBe(true);
+      expect(t.semantics.validNoMatch).toBe(true);
+      expect(t.semantics.outcome).toBe("VALID_NO_MATCH");
+    }
+    expect(t.semantics.positiveRelationship).toBe(false);
+    expect(t.semantics.eligibleDirectionalSupport).toBe(false);
+    expect(t.semantics.withheldAnalysis).toBe(false);
+  });
+
+  it("withheld / not-eligible assessments expose no positive, no-match or directional claim", () => {
+    const live = buildFixturePair({ evaluation: "LIVE" });
+    const hist = buildFixturePair({ evaluation: "HISTORICAL_AS_OF" });
+    const u = assessMifUnifiedChartAnalysis({ pattern: live.pattern, fibonacci: hist.fibonacci, assessmentTimestamp: live.timestamp });
+    const t = projectTypedUnifiedEvidence(u)!;
+    expect(t.semantics).toMatchObject({ sourceEligible: false, positiveRelationship: false, validNoMatch: false,
+      eligibleDirectionalSupport: false, currentPublication: false, withheldAnalysis: true, outcome: "WITHHELD" });
+    expect(projectTypedUnifiedEvidence(null)).toBeNull();
+  });
+});

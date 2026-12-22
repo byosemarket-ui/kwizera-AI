@@ -1,4 +1,9 @@
 import { unsafeOutcomeClaim } from "../../analysis/reasoning/outcome-claims.js";
+import {
+  collectCustomerVisibleStrings,
+  findUnsupportedAssertions,
+  numbersPresentIn,
+} from "../../analysis/reasoning/assertion-safety.js";
 /**
  * Phase 5E Step 3 — schema + evidence grounding validation for AI output.
  * Rejects invented evidence IDs, prices as execution levels, fabricated probabilities.
@@ -307,9 +312,18 @@ export function validateAndGroundMifAiReasoningOutput(
   const hardUnified = errors.some((e) => /^(unsupported_confluence|fabricated_fibonacci_level|fibonacci_price_ratio_mismatch)/.test(e));
   const missingRequired = errors.some((e) => e.startsWith("missing_or_empty="));
   if (unsafeOutcomeClaim(o)) errors.push("unsupported_outcome_claim");
-  const ok = !errors.includes("unsupported_outcome_claim") && !hard && !hardUnified && !missingRequired && parsed.ok;
+  // P12-F024: customer-visible prose must not carry unsupported assertions (guarantees, instructions,
+  // fabricated prices, lifecycle promotion, stale-as-fresh, wrong symbol/timeframe). Categories only.
+  const assertionCategories = [...new Set(findUnsupportedAssertions(collectCustomerVisibleStrings(o), {
+    symbol: ctx.providerSymbol,
+    allowedPrices: numbersPresentIn(ctx),
+    confirmationSupported: (ctx.candidates ?? []).some((c) => String(c.status).toUpperCase() === "CONFIRMED"),
+    allowedReferenceIds: allowed,
+  }).map((f) => f.category))];
+  for (const c of assertionCategories) errors.push(`unsupported_customer_assertion=${c}`);
+  const ok = !errors.includes("unsupported_outcome_claim") && !assertionCategories.length && !hard && !hardUnified && !missingRequired && parsed.ok;
 
-  return { ok, output:errors.includes("unsupported_outcome_claim") ? null : output, errors };
+  return { ok, output: errors.includes("unsupported_outcome_claim") || assertionCategories.length ? null : output, errors };
 }
 
 export function tryParseModelJson(raw: string): ReturnType<typeof parseJsonObject> {

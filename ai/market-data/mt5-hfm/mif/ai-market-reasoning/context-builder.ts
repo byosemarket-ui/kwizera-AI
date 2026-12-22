@@ -42,11 +42,39 @@ function clip(s: string, n = MAX_NOTE): string {
 const BENIGN_ANNOTATION =
   /\b[A-Za-z_]*(?:quality|conflict|coverage|stale|missing|blocked?|provider|closure|insufficient)[A-Za-z_]*\s*[=:]\s*(?:VALID|OK|PASS|PASSED|PRESENT|COMPLETE|COMPLETED|CURRENT|FRESH|NONE|NO|FALSE|0)\b/gi;
 
+/**
+ * P12-F014 (final) — positive boolean attributes (`lifecycleCoverageComplete=true`,
+ * `providerAvailable=true`) report a healthy value for a name that merely contains a risk word.
+ * Names that themselves denote a defect (missing/stale/blocked/insufficient/conflict/gap/incomplete/
+ * unavailable/not/no) are excluded, so `missingCoverage=true` or `incompleteClosure=true` still match.
+ */
+const BENIGN_POSITIVE_TRUE =
+  /\b(?![A-Za-z_]*(?:missing|stale|blocked?|insufficient|conflict|gap|incomplete|unavailable|not|no[A-Z_]))[A-Za-z_]*(?:coverage|closure|complete|provider|quality|available|usable)[A-Za-z_]*\s*[=:]\s*(?:TRUE|YES|1)\b/gi;
+
 function isCriticalLimitation(text: string): boolean {
-  const effective = String(text ?? "").replace(BENIGN_ANNOTATION, " ");
+  const effective = String(text ?? "").replace(BENIGN_ANNOTATION, " ").replace(BENIGN_POSITIVE_TRUE, " ");
   return /block|missing|stale|insufficient|conflict|provider|closure|coverage|quality/i.test(
     effective,
   );
+}
+
+/** Stable identity of the underlying condition a critical evidence row reports (ids/numbers removed). */
+export function criticalConditionKey(e: {
+  family?: string | null;
+  qualityStatus?: string | null;
+  notes?: string | null;
+}): string {
+  const notes = String(e.notes ?? "")
+    .toLowerCase()
+    .replace(/\b[0-9a-f]{12,}\b/g, "#")
+    // Measured values (key=1.23, "atr 4", "@17") and decimals vary per strategy scope; digits inside
+    // identifier-like tokens ("reason-3", "high12") are part of what is reported and are kept.
+    .replace(/-?\d+\.\d+/g, "#")
+    .replace(/(?<=[=:@(\s])-?\d+(?![\w-])/g, "#")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 240);
+  return `${String(e.family ?? "")}|${String(e.qualityStatus ?? "").toUpperCase()}|${notes}`;
 }
 
 function isStructuredCriticalEvidence(e: {
@@ -117,12 +145,32 @@ export function buildMifAiReasoningContext(
     return true;
   });
   const ordinaryEvidence = evidenceRefs.filter((e) => !isStructuredCriticalEvidence(e));
-  const criticalEvidenceOverflow = criticalEvidence.length > MAX_CRITICAL_EVIDENCE_DETAIL;
-  const criticalDetail = criticalEvidence.slice(0, MAX_CRITICAL_EVIDENCE_DETAIL);
-  const criticalIdSummary = criticalEvidence.map((e) => ({
+  // P12-F014 (final): the mandatory budget counts DISTINCT blocking conditions, not evidence ids.
+  // Strategy-scoped evidence (bo.regime, pb.regime, rg.regime, ...) that reports the same family,
+  // status and note is ONE underlying missing fact; every id stays listed (nothing is dropped) but
+  // it consumes the budget once. Different families/statuses/notes remain independent conditions.
+  const conditionGroups = new Map<string, number>();
+  const groupOf = (e: (typeof criticalEvidence)[number]): number => {
+    const key = criticalConditionKey(e);
+    let g = conditionGroups.get(key);
+    if (g === undefined) { g = conditionGroups.size; conditionGroups.set(key, g); }
+    return g;
+  };
+  const criticalGroupIndex = criticalEvidence.map((e) => groupOf(e));
+  const criticalConditionCount = conditionGroups.size;
+  const criticalEvidenceOverflow = criticalConditionCount > MAX_CRITICAL_EVIDENCE_DETAIL;
+  const seenGroup = new Set<number>();
+  const criticalDetail = criticalEvidence.filter((_e, i) => {
+    const g = criticalGroupIndex[i]!;
+    if (seenGroup.has(g) || g >= MAX_CRITICAL_EVIDENCE_DETAIL) return false;
+    seenGroup.add(g);
+    return true;
+  });
+  const criticalIdSummary = criticalEvidence.map((e, i) => ({
     evidenceId: e.evidenceId,
     qualityStatus: String(e.qualityStatus || ""),
     family: String(e.family || ""),
+    conditionGroup: criticalGroupIndex[i]!,
   }));
   const detailBudget = Math.max(0, MAX_EVIDENCE - criticalDetail.length);
   const head = ordinaryEvidence.slice(0, detailBudget);
@@ -247,11 +295,12 @@ export function buildMifAiReasoningContext(
   if (!hasAnyFiniteLevel) {
     knownLimitationsRaw.push("structuredLevels=LEVELS_NOT_PROVIDED");
   }
-  const limitationPack = prioritizeLimitations(knownLimitationsRaw);
+  // Identical limitation strings are one limitation.
+  const limitationPack = prioritizeLimitations([...new Set(knownLimitationsRaw)]);
   const knownLimitations = limitationPack.selected;
   if (criticalEvidenceOverflow) {
     knownLimitations.unshift(
-      `MANDATORY_CRITICAL_EVIDENCE_OVERFLOW count=${criticalEvidence.length} detailBudget=${MAX_CRITICAL_EVIDENCE_DETAIL}`,
+      `MANDATORY_CRITICAL_EVIDENCE_OVERFLOW count=${criticalConditionCount} evidenceIds=${criticalEvidence.length} detailBudget=${MAX_CRITICAL_EVIDENCE_DETAIL}`,
     );
   }
   // Always retain complete structured critical id list (bounded message size via clip).
@@ -287,6 +336,7 @@ export function buildMifAiReasoningContext(
     mtfRelation: r.mtfRelation,
     mandatoryContextIncomplete,
     mandatoryCriticalEvidence: criticalIdSummary,
+    mandatoryConditionCount: criticalConditionCount,
     timeframeSnapshots: (r.timeframeSnapshots ?? []).map((s) => ({
       timeframe: s.timeframe,
       barCount: s.barCount,

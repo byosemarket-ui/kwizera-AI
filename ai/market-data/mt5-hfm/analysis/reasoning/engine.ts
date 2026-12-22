@@ -46,6 +46,11 @@ import {
   isPredictionBridgeEligible,
 } from "./apply-primary-direction.js";
 import {
+  chartsAssertionContext,
+  unsupportedAssertionCategories,
+  validationFailureClasses,
+} from "./assertion-safety.js";
+import {
   HFM_CHARTS_PREDICTION_BRIDGE_CONTRACT_ID,
   HFM_CHARTS_PREDICTION_BRIDGE_CONTRACT_VERSION,
   HFM_CHARTS_PREDICTION_BRIDGE_ID,
@@ -555,9 +560,11 @@ export async function runHfmAiReasoning(input: {
         else delete fusionFallbackRaw.marketDirection;
         fusionFallbackRaw.executionReadiness = "WAITING_FOR_CONFIRMATION";
         fusionFallbackRaw.analysisStatus = "COMPLETED_WITH_GAPS";
+        // P12-F024: the rejected model text and raw validator detail are never re-embedded in
+        // customer-visible fallback content; only the stable error code is shown.
         (fusionFallbackRaw.decision as Record<string, unknown>).summary =
           `Deterministic directional fusion fallback (${fusionDir ?? "ABSTAINED"}). ` +
-          `Model response rejected: ${String(validated.error).slice(0, 160)}. ` +
+          `Model response rejected (${validated.code}). ` +
           "Analytical bias only — not execution authorization.";
         (fusionFallbackRaw.decision as Record<string, unknown>).confidence = Math.min(
           40,
@@ -575,8 +582,7 @@ export async function runHfmAiReasoning(input: {
           "Entry unavailable — fusion fallback directional assessment only.";
         (fusionFallbackRaw.evidence as Record<string, unknown>).uncertainties = [
           `MODEL_VALIDATION_FAILED:${validated.code}`,
-          String(validated.error).slice(0, 200),
-          fieldDiag.slice(0, 200),
+          `MODEL_VALIDATION_FAILURE_CLASSES:${validationFailureClasses(validated.error).join(",") || "UNSPECIFIED"}`,
         ];
         (fusionFallbackRaw.evidence as Record<string, unknown>).dataQualityWarnings = [
           "FUSION_FALLBACK_AFTER_MODEL_VALIDATION_FAILURE",
@@ -636,6 +642,25 @@ export async function runHfmAiReasoning(input: {
     });
 
     if (unsafeOutcomeClaim(result)) throw new Error("Unsupported outcome claim");
+    // P12-F024: final public-payload boundary. The same scan runs AFTER every transformation
+    // (direction application, abstention note, fallback construction) on the complete result.
+    const finalAssertionCategories = unsupportedAssertionCategories(
+      result,
+      chartsAssertionContext(result, grounding, instrument?.tickSize),
+    );
+    if (finalAssertionCategories.length) {
+      record = {
+        ...record,
+        status: "FAILED",
+        errorCode: "INVALID_MODEL_RESPONSE" as HfmReasoningErrorCode,
+        errorMessage: `Unsupported customer-visible assertion in final payload: ${finalAssertionCategories.join(",")}`.slice(0, 500),
+        completedAt: new Date().toISOString(),
+        lineage: { ...lineageBase, groundingStatus: "FAILED" },
+      };
+      setActiveReasoningRecord(record);
+      await storage.save(record);
+      return record;
+    }
     record = {
       ...record,
       status: "COMPLETED",

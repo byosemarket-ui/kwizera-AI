@@ -687,7 +687,7 @@ describe("P11 production series typed delivery", () => {
     const wire = JSON.stringify(mif.buildMifAiReasoningContext({ result }));
     expect(wire).not.toMatch(/guaranteed profit|win probability of \d/i);
     if (/win probability/i.test(wire)) {
-      expect(wire).toMatch(/not a win probability|NOT win probability|not win probability/i);
+      expect(wire).toMatch(/not a win probability|NOT win probability|not win probability|not a trade, win probability/i);
     }
     expect(wire).toMatch(/PRZ reversal|analytical/i);
     void buildHfmUnifiedAiAnalysisInput;

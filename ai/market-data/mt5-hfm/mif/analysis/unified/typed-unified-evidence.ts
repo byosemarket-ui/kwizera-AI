@@ -127,6 +127,32 @@ export interface MifTypedUnifiedRelationship {
   usableUtc: number | null;
 }
 
+/**
+ * P12-F011 / §11 — the distinct states a consumer must never conflate. `eligible` means the assessment itself
+ * is a valid, usable analytical object; it does NOT mean a positive relationship exists.
+ */
+export interface MifTypedUnifiedSemantics {
+  /** Identity / contract / binding checks passed. */
+  sourceVerified: boolean;
+  /** Verified + authority join + usable status + gradeable (an eligible analytical assessment). */
+  sourceEligible: boolean;
+  /** The pattern x Fibonacci authority join succeeded (it may still have found nothing). */
+  sourceJoinValid: boolean;
+  /** At least one pattern x Fibonacci comparison was actually performed on an eligible assessment. */
+  relationshipComparisonApplicable: boolean;
+  /** At least one eligible, within-tolerance relationship exists. */
+  positiveRelationship: boolean;
+  eligibleAnalyticalAssessment: boolean;
+  /** Eligible, comparisons performed, nothing within tolerance: a VALID NEGATIVE, never confirming evidence. */
+  validNoMatch: boolean;
+  /** Positive relationship with independent support, no unresolved conflict and a supporting grade. */
+  eligibleDirectionalSupport: boolean;
+  currentPublication: boolean;
+  /** The analysis is withheld/refused (not eligible). */
+  withheldAnalysis: boolean;
+  outcome: "POSITIVE_RELATIONSHIP" | "CONFLICT" | "VALID_NO_MATCH" | "ELIGIBLE_NO_COMPARISON" | "WITHHELD";
+}
+
 export interface MifTypedUnifiedEvidence {
   contractId: typeof MIF_TYPED_UNIFIED_EVIDENCE_CONTRACT_ID;
   contractVersion: typeof MIF_TYPED_UNIFIED_EVIDENCE_CONTRACT_VERSION;
@@ -177,6 +203,7 @@ export interface MifTypedUnifiedEvidence {
    * Additive and descriptive: absent for legacy assessments, never used to decide eligibility.
    */
   sourceDiagnostics: MifUnifiedSourceDiagnostics | null;
+  semantics: MifTypedUnifiedSemantics;
   analyticalReferenceOnly: true;
 }
 
@@ -238,6 +265,26 @@ export function projectTypedUnifiedEvidence(
   const shown = rels.slice(0, MAX_TYPED_RELATIONSHIPS);
   const groups = v.eligible ? (u.dependencyGroups ?? []) : [];
   const grade = (u.confluence?.grade ?? "INSUFFICIENT_DATA") as MifConfluenceGrade;
+  const hasConflictNow = v.eligible && (u.conflicts?.length ?? 0) > 0;
+  const comparisonApplicable = v.eligible && (u.coverage?.rawComparisonCount ?? 0) > 0;
+  const positive = v.eligible && rels.length > 0;
+  const supportGroups = v.eligible ? u.confluence?.components?.independentSupportGroupCount ?? 0 : 0;
+  const validNoMatch = v.eligible && comparisonApplicable && !positive && !hasConflictNow;
+  const directional = positive && supportGroups > 0 && !hasConflictNow && grade !== "NONE";
+  const semantics: MifTypedUnifiedSemantics = {
+    sourceVerified: v.verified,
+    sourceEligible: v.eligible,
+    sourceJoinValid: v.verified && u.authority?.eligible === true,
+    relationshipComparisonApplicable: comparisonApplicable,
+    positiveRelationship: positive,
+    eligibleAnalyticalAssessment: v.eligible,
+    validNoMatch,
+    eligibleDirectionalSupport: directional,
+    currentPublication: v.eligible && u.authority?.currentPublicationEligible === true,
+    withheldAnalysis: !v.eligible,
+    outcome: !v.eligible ? "WITHHELD" : hasConflictNow ? "CONFLICT" : positive ? "POSITIVE_RELATIONSHIP"
+      : validNoMatch ? "VALID_NO_MATCH" : "ELIGIBLE_NO_COMPARISON",
+  };
   return deepFreeze({
     contractId: MIF_TYPED_UNIFIED_EVIDENCE_CONTRACT_ID,
     contractVersion: MIF_TYPED_UNIFIED_EVIDENCE_CONTRACT_VERSION,
@@ -314,6 +361,7 @@ export function projectTypedUnifiedEvidence(
     ],
     reasons: [...new Set([...v.reasons, ...(u.blockingCodes ?? []), ...(u.warningCodes ?? [])])],
     sourceDiagnostics: v.verified ? boundedSourceDiagnostics(u.sourceDiagnostics) : null,
+    semantics,
     analyticalReferenceOnly: true,
   } as MifTypedUnifiedEvidence);
 }
