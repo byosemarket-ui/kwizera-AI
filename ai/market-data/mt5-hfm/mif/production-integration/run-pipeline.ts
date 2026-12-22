@@ -1,4 +1,4 @@
-import { awaitObservedSecond, loadFibCatalog } from "../analysis/fibonacci/catalog.js";
+import { awaitObservedSecond, loadFibCatalog, resolvePointInTimeFibCatalog } from "../analysis/fibonacci/catalog.js";
 import { pressureCurrentContext } from "../analysis/buyer-seller-pressure/assess-buyer-seller-pressure.js";
 import { getHfmQuoteService } from "../../quote-service.js";
 /**
@@ -1757,8 +1757,15 @@ export async function runMifHfmOpportunityPipelineLive(
     }
   }
 
-  const fibSource = input.revisionCutoffUtcSec == null ? await loadFibCatalog(symbol).catch(() => null) : null;
-  let sessionAuthority: MifExpectedIntervalAuthority | null = null;
+  // P12-F009: historical replay consumes ONLY a caller-supplied point-in-time catalog snapshot whose
+  // knowledge time is <= the cutoff; the live catalog is never substituted for a missing historical one.
+  const pit = input.revisionCutoffUtcSec != null
+    ? resolvePointInTimeFibCatalog(input.historicalCatalogSnapshot, symbol, input.revisionCutoffUtcSec, input.historicalExpectedServer)
+    : null;
+  const fibSource = input.revisionCutoffUtcSec == null ? await loadFibCatalog(symbol).catch(() => null)
+    : pit?.ok ? { instrument: pit.instrument, catalog: pit.catalog, session: pit.session } : null;
+  const historicalCatalogWarning = pit && !pit.ok ? [`HISTORICAL_CATALOG_UNAVAILABLE:${pit.reason}`] : [];
+  let sessionAuthority: MifExpectedIntervalAuthority | null = pit?.ok ? pit.session : null;
   try {
     const { getHfmCatalogService } = await import("../../catalog-service.js");
     const cat = input.revisionCutoffUtcSec == null ? await getHfmCatalogService().getSymbol(symbol) : null;
@@ -1794,6 +1801,8 @@ export async function runMifHfmOpportunityPipelineLive(
     },
     { persist: input.revisionCutoffUtcSec == null && input.persist !== false },
   );
+
+  if (historicalCatalogWarning.length) result = { ...result, warnings: [...result.warnings, ...historicalCatalogWarning] };
 
   if (input.persist === false) {
     result = {

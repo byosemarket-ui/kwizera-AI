@@ -680,7 +680,7 @@ describe("BC8 mocked MIF/Charts transport and budget", () => {
       presence: "PRESENT",
       qualityStatus: "BLOCKED",
       candleState: "CLOSED",
-      notes: "critical_blocker_missing_required_assessment",
+      notes: `critical_blocker_missing_required_assessment_${String.fromCharCode(97 + i)}`, // distinct underlying conditions
     }));
     const result = {
       contractId: "kwizera.mif.production-integration.v1",

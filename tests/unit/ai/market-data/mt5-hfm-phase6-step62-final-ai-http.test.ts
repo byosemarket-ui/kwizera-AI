@@ -200,12 +200,22 @@ describe("Phase 6 Step 6.2 final — AI / HTTP", () => {
       },
       { skipProbability: true, skipRanking: true },
     );
-    const fullCtx = buildMifAiReasoningContext({ result: pipeline as never });
+    // P12-F014: an ordinary production evidence set no longer overflows (duplicate strategy-scoped repeats of one
+    // condition share a budget row), so genuine overflow is exercised with 13 DISTINCT blocking conditions.
+    const words = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel", "india", "juliet", "kilo", "lima", "mike"];
+    const overflowing = {
+      ...pipeline,
+      evidenceRefs: [
+        ...(pipeline as { evidenceRefs: unknown[] }).evidenceRefs,
+        ...words.map((w, i) => ({ evidenceId: `genuine-blocker-${i}`, family: `BLOCKER_${w.toUpperCase()}`, presence: "PRESENT", qualityStatus: "BLOCKED", candleState: "CLOSED", notes: `blocked cause ${w}` })),
+      ],
+    };
+    const fullCtx = buildMifAiReasoningContext({ result: overflowing as never });
     const overflow =
       fullCtx.mandatoryContextIncomplete === true
       || fullCtx.limitations?.some((l) => /MANDATORY_CRITICAL_EVIDENCE_OVERFLOW/i.test(l))
       || fullCtx.limitations?.some((l) => /MANDATORY_BLOCKER_OVERFLOW/i.test(l));
-    // Full production evidence set is expected to overflow critical budget (Phase 29 CF).
+    // 13 distinct genuine blockers exceed the unchanged budget of 12 and fail closed.
     expect(overflow).toBe(true);
     let http = 0;
     vi.stubGlobal(
@@ -216,7 +226,7 @@ describe("Phase 6 Step 6.2 final — AI / HTTP", () => {
       }),
     );
     const blocked = await runMifAiMarketReasoning({
-      result: pipeline as never,
+      result: overflowing as never,
       chatJson: openAiChatJson as never,
     });
     expect(blocked.status).toMatch(/BLOCKED|INSUFFICIENT/);

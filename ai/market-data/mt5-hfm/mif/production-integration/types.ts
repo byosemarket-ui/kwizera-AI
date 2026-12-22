@@ -102,6 +102,13 @@ export interface MifProductionLiveFetchInput {
   revisionCutoffUtcSec?: number;
   /** Internal dated evidence supplied by the broker calendar reader, never a weekly template. */
   datedSchedules?: ReadonlyMap<string, import("../analysis/numerical-admission.js").HfmDatedOpenSchedule>;
+  /**
+   * P12-F009: previously ingested broker catalog snapshot, consumed only for a point-in-time replay
+   * (`revisionCutoffUtcSec`). Its knowledge time must not exceed the cutoff; it is ignored for live runs.
+   */
+  historicalCatalogSnapshot?: import("../analysis/fibonacci/catalog.js").HfmPointInTimeCatalogSnapshot | null;
+  /** Optional expected broker server for the historical catalog. */
+  historicalExpectedServer?: string | null;
   requestId?: string | null;
   providerId?: string;
   providerSymbol: string;

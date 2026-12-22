@@ -215,7 +215,9 @@ const benign = (i: number) =>
   i % 3 === 0 ? ref(i, { notes: "dataQualityStatus=VALID" })
     : i % 3 === 1 ? ref(i, { notes: "relation=ALIGNED; hasConflict=false; conflictKind=none; pullbackCompatible=true" })
       : ref(i);
-const blocker = (i: number) => ref(100 + i, { qualityStatus: "BLOCKED", notes: "blocked" });
+// Genuine blockers are DISTINCT underlying conditions (not repeats of one fact under different ids).
+const CAUSES = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel", "india", "juliet", "kilo", "lima", "mike", "november"];
+const blocker = (i: number) => ref(100 + i, { qualityStatus: "BLOCKED", notes: `blocked cause ${CAUSES[i % CAUSES.length]}` });
 
 describe("P12-F014 evidence budget", () => {
   it("25 production-shaped benign evidence items do not consume the critical budget", () => {
