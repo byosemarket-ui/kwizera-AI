@@ -8,6 +8,8 @@
  */
 import { describe, expect, it } from "vitest";
 import { ASSERTION_CATEGORIES } from "../../../../ai/market-data/mt5-hfm/analysis/reasoning/assertion-safety.js";
+import { validateAndGroundMifAiReasoningOutput } from "../../../../ai/market-data/mt5-hfm/mif/ai-market-reasoning/validate-output.js";
+import type { MifAiReasoningContext } from "../../../../ai/market-data/mt5-hfm/mif/ai-market-reasoning/types.js";
 import { unsafeOutcomeClaim } from "../../../../ai/market-data/mt5-hfm/analysis/reasoning/outcome-claims.js";
 import {
   buildMockValidReasoningPayload,
@@ -308,5 +310,39 @@ describe("P12-F024 fallback diagnostics never trip the public validators", () =>
   it("a payload carrying the institutional claim is rejected, repaired by fallback (not FAILED)", () => {
     // regression for the matrix row "Institutional buying is certain": its category label once tripped the legacy matcher
     expect(unsafeOutcomeClaim({ x: ASSERTION_CATEGORIES.join(",") })).toBe(false);
+  });
+});
+describe("P12-F024 scenario status enum is grounded, not scanned as prose", () => {
+  it("CONFIRMED scenario without supporting evidence is downgraded (not rejected as an unsupported assertion)", () => {
+    const ctx = {
+      providerId: "HFM_MT5", providerSymbol: "XAUUSD", primaryTimeframe: "H1", availableEvidenceIds: ["ev1"],
+      evidenceSummaries: [{ evidenceId: "ev1", family: "MARKET_STRUCTURE", presence: "PRESENT", qualityStatus: "VALID", candleState: "CLOSED", notes: "bias=BULLISH" }],
+      candidates: [], structuredLevels: { entryPrice: null, targetPrice: null, invalidationPrice: null, source: "NONE", hasAnyFinite: false, candidateId: null },
+      ranking: { rankingRunId: "r", rankedCount: 0, top: [], isWinProbability: false },
+      probability: { assessmentId: null, candidateId: null, probability: null, rawEmpiricalFrequency: null, sampleStatus: "LEVELS_NOT_PROVIDED", calibrationStatus: "UNCALIBRATED", reliabilityStatus: "UNAVAILABLE", targetEvent: "TARGET_REACHED_BEFORE_INVALIDATION_WITHIN_HORIZON", isWinProbability: false, limitations: [] },
+      timeframeSnapshots: [], evidenceIntelligence: null, contextSummary: null, knownLimitations: [],
+    } as unknown as MifAiReasoningContext;
+    const sc = (side: string, status: string, refs: string[]) => ({
+      side, status, summary: `${side} path needs confirmation.`, supportingEvidenceRefs: refs, contradictingEvidenceRefs: [],
+      missingEvidence: [], confirmationConditions: ["CLOSED confirmation"], invalidationConditions: ["Opposite structure break"],
+      claimKinds: ["AI_INTERPRETATION"], priceContextStatus: "LEVELS_NOT_PROVIDED", priceContextNotes: [],
+    });
+    const prose = "Analytical overview from supplied context.";
+    const out = {
+      marketOverview: prose, higherTimeframeAnalysis: prose, intermediateTimeframeAnalysis: prose, lowerTimeframeAnalysis: prose,
+      marketStructureAnalysis: prose, marketRegimeAnalysis: prose, liquidityAnalysis: prose, momentumAnalysis: prose,
+      displacementAnalysis: prose, patternAnalysis: prose, opportunityAnalysis: prose,
+      rankingInterpretation: "Ranking score measures analytical setup quality only; it is distinct from historical probability and is not win probability.",
+      probabilityInterpretation: "Probability unavailable (LEVELS_NOT_PROVIDED); null is not zero.",
+      evidenceSummary: prose, bullishScenario: sc("BULLISH", "CONFIRMED", []), bearishScenario: sc("BEARISH", "DEVELOPING", []),
+      scenarioComparison: prose, confirmationConditions: ["CLOSED confirmation"], invalidationConditions: ["Opposite structure break"],
+      missingInformation: ["Exact levels not provided"], contradictions: ["Possible MTF conflict preserved"],
+      reasoningConclusion: "Analytical only; no execution.", reasoningLimitations: ["AI interpretation bounded by context"],
+      evidenceSupportStatus: "MODERATE_EVIDENCE_SUPPORT", citedEvidenceRefs: ["ev1"],
+    };
+    const v = validateAndGroundMifAiReasoningOutput(JSON.stringify(out), ctx);
+    expect(v.output?.bullishScenario.status).toBe("WAITING_FOR_CONFIRMATION");
+    expect(v.errors.some((e) => /confirmed_without_supporting/.test(e))).toBe(true);
+    expect(v.errors.some((e) => /unsupported_customer_assertion/.test(e))).toBe(false);
   });
 });

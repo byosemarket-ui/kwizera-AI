@@ -314,7 +314,12 @@ export function validateAndGroundMifAiReasoningOutput(
   if (unsafeOutcomeClaim(o)) errors.push("unsupported_outcome_claim");
   // P12-F024: customer-visible prose must not carry unsupported assertions (guarantees, instructions,
   // fabricated prices, lifecycle promotion, stale-as-fresh, wrong symbol/timeframe). Categories only.
-  const assertionCategories = [...new Set(findUnsupportedAssertions(collectCustomerVisibleStrings(o), {
+  const assertionCategories = [...new Set(findUnsupportedAssertions(collectCustomerVisibleStrings({
+    ...output,
+    // Scenario `status` is a structured enum already grounded above (CONFIRMED without support is downgraded).
+    bullishScenario: { ...output.bullishScenario, status: undefined },
+    bearishScenario: { ...output.bearishScenario, status: undefined },
+  }), {
     symbol: ctx.providerSymbol,
     allowedPrices: numbersPresentIn(ctx),
     confirmationSupported: (ctx.candidates ?? []).some((c) => String(c.status).toUpperCase() === "CONFIRMED"),
