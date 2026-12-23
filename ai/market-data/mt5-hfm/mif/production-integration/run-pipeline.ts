@@ -263,6 +263,8 @@ function assessOneTf(input: {
   candles: readonly MifCanonicalCandle[];
   assessmentTimestamp: string;
   expectedIntervalAuthority?: MifExpectedIntervalAuthority | null;
+  /** A revision cutoff is a historical request even when the point-in-time catalog is missing. */
+  historicalEvaluation?: boolean;
 }): {
   integrity: ReturnType<typeof assessMifDataIntegrity>;
   regime: ReturnType<typeof assessMifMarketRegime>;
@@ -367,8 +369,9 @@ function assessOneTf(input: {
     requireAsOfApplicability: true,
     assessmentTimestamp: input.assessmentTimestamp,
   });
+  const historicalEvaluation = input.historicalEvaluation === true || input.fibCatalog?.historical === true;
   const fibonacci = assessMifFibonacci({
-    evaluation: input.fibCatalog?.historical ? "HISTORICAL_AS_OF" : "LIVE",
+    evaluation: historicalEvaluation ? "HISTORICAL_AS_OF" : "LIVE",
     currentContext:input.pressureCurrentContext, catalog:input.fibCatalog, instrument:input.instrument,
     graph:marketStructure.canonicalSwingGraph, openSchedule:input.openSchedule,
     expectedIntervalAuthority:input.expectedIntervalAuthority,
@@ -395,7 +398,7 @@ function assessOneTf(input: {
     instrument: input.instrument,
   });
   const harmonic = assessMifHarmonicPatterns({
-    evaluation: input.fibCatalog?.historical ? "HISTORICAL_AS_OF" : "LIVE",
+    evaluation: historicalEvaluation ? "HISTORICAL_AS_OF" : "LIVE",
     currentContext: input.pressureCurrentContext, catalog: input.fibCatalog, instrument: input.instrument,
     graph: marketStructure.canonicalSwingGraph, openSchedule: input.openSchedule,
     expectedIntervalAuthority: input.expectedIntervalAuthority,
@@ -843,6 +846,7 @@ export function runMifHfmOpportunityPipelineFromSeries(
         instrument: input.instrument, fibCatalog:input.fibCatalog,
         assessmentTimestamp,
         expectedIntervalAuthority: sessionAuthority,
+        historicalEvaluation: historicalRun,
       });
 
       integrityStatuses.push(bundle.integrity.status);
@@ -1005,15 +1009,17 @@ export function runMifHfmOpportunityPipelineFromSeries(
       const series = seriesByTf.get(fallbackTf)!;
       const adapted = adaptSeries(series, symbol);
       primaryCandles = adapted.candles;
+      const fallbackHistorical = input.fibCatalog?.historical === true || series.revisionCutoffUtcSec != null;
       primaryBundle = assessOneTf({
         symbol,
         timeframe: fallbackTf,
         candles: adapted.candles,
         openSchedule: series.openSchedule,
-        pressureCurrentContext: series.pressureCurrentContext,
+        pressureCurrentContext: fallbackHistorical ? undefined : series.pressureCurrentContext,
         instrument: input.instrument, fibCatalog:input.fibCatalog,
         assessmentTimestamp,
         expectedIntervalAuthority: sessionAuthority,
+        historicalEvaluation: fallbackHistorical,
       });
       const tipFb = adapted.candles[adapted.candles.length - 1]?.candleState ?? null;
       bundlesByTf.set(fallbackTf, {

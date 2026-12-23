@@ -181,6 +181,11 @@ describe("P12-F009 historical production pipeline", () => {
       expect(run.pit.ok).toBe(false);
       expect(run.u.eligible).not.toBe(true);
       expect(run.fib?.eligible).not.toBe(true);
+      // A historical cutoff stays HISTORICAL_AS_OF even when the catalog cannot be resolved.
+      // Live freshness is not the withholding authority for that request.
+      expect(run.fib?.evaluation).toBe("HISTORICAL_AS_OF");
+      expect(run.fib?.reasons ?? []).not.toContain("CURRENT_NOT_FRESH");
+      expect(run.u.reasons ?? []).not.toContain("MIXED_EVALUATION_SCOPE");
     }
   });
 
