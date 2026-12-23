@@ -58,23 +58,39 @@ function isCriticalLimitation(text: string): boolean {
   );
 }
 
-/** Stable identity of the underlying condition a critical evidence row reports (ids/numbers removed). */
+/**
+ * Stable identity of the underlying condition a critical evidence row reports.
+ * Opaque hashes and identity assignments may be normalized so equivalent duplicate
+ * references group. Decision-relevant prices, revisions, cutoffs, counts, timeframe,
+ * engine, lifecycle and direction stay in the key.
+ */
 export function criticalConditionKey(e: {
   family?: string | null;
   qualityStatus?: string | null;
   notes?: string | null;
+  timeframe?: string | null;
+  sourceEngine?: string | null;
+  candleState?: string | null;
+  timeframeRole?: string | null;
+  evidenceClass?: string | null;
 }): string {
   const notes = String(e.notes ?? "")
     .toLowerCase()
     .replace(/\b[0-9a-f]{12,}\b/g, "#")
-    // Measured values (key=1.23, "atr 4", "@17") and decimals vary per strategy scope; digits inside
-    // identifier-like tokens ("reason-3", "high12") are part of what is reported and are kept.
-    .replace(/-?\d+\.\d+/g, "#")
-    .replace(/(?<=[=:@(\s])-?\d+(?![\w-])/g, "#")
+    .replace(/\b(?:id|assessmentid|inputidentity|observationrevisionkey|admissionlineageidentity|snapshotref|sourcerecordid)\s*[=:]\s*[^;\s]+/g, (match) => match.replace(/([=:]\s*)[^;\s]+$/, "$1#"))
     .replace(/\s+/g, " ")
     .trim()
     .slice(0, 240);
-  return `${String(e.family ?? "")}|${String(e.qualityStatus ?? "").toUpperCase()}|${notes}`;
+  return [
+    String(e.family ?? ""),
+    String(e.qualityStatus ?? "").toUpperCase(),
+    String(e.timeframe ?? "").toUpperCase(),
+    String(e.sourceEngine ?? ""),
+    String(e.candleState ?? "").toUpperCase(),
+    String(e.timeframeRole ?? ""),
+    String(e.evidenceClass ?? ""),
+    notes,
+  ].join("|");
 }
 
 function isStructuredCriticalEvidence(e: {
