@@ -378,8 +378,17 @@ export function assessMifChartPatterns(input: AssessMifChartPatternsInput): MifC
       if ((c as { timebase?: string }).timebase === "BROKER_SERVER") return false;
       return typeof c.openTimeSec === "number" && c.openTimeSec > consumerAsOfSec;
     });
+  // Live freshness is not historical authority. A production pressure context keeps
+  // LIVE_CURRENT when the series does not extend past as-of, even if the quote is not fresh.
+  // Legacy callers that supply only currentFresh keep the Phase 9 rule: LIVE_CURRENT
+  // requires currentFresh true. Freshness is recorded separately.
+  const liveContextPresent = !!input.currentContext && (
+    input.currentContext.feedStatus !== undefined
+    || input.currentContext.seriesFreshness !== undefined
+    || input.currentContext.intendedRevision !== undefined
+  );
   const evaluationScope: MifChartPatternEvaluationScope =
-    input.currentContext && currentFresh === true && !seriesExtendsPastAsOf
+    !seriesExtendsPastAsOf && (liveContextPresent || (!!input.currentContext && currentFresh === true))
       ? "LIVE_CURRENT"
       : consumerAsOfSec != null && Number.isFinite(consumerAsOfSec)
         ? "AS_OF_HISTORICAL"
@@ -914,7 +923,7 @@ export function assessMifChartPatterns(input: AssessMifChartPatternsInput): MifC
       : (curCtx.currentFresh ?? null);
   const finalFresh = seriesExtendsPastAsOf ? false : derivedFresh;
   const finalScope: MifChartPatternEvaluationScope =
-    curCtx && finalFresh === true
+    !seriesExtendsPastAsOf && (hasPressureAuthority || (!!curCtx && finalFresh === true))
       ? "LIVE_CURRENT"
       : consumerAsOfSec != null && Number.isFinite(consumerAsOfSec)
         ? "AS_OF_HISTORICAL"
@@ -926,6 +935,7 @@ export function assessMifChartPatterns(input: AssessMifChartPatternsInput): MifC
     || adapted.skippedInputIndexes.length > 0
     || closedForAuthority.some((c, i) => adapted.structureCandles[i]?.time !== c.openTimeSec)
   ) authorityReasons.push("STRUCTURE_SERIES_MISALIGNED");
+  if (finalScope === "LIVE_CURRENT" && finalFresh !== true) authorityReasons.push("CURRENT_NOT_FRESH");
   const causal = buildPatternCausalAuthority({
     evaluation: !strictAuthority ? null : hasPressureAuthority && finalScope === "LIVE_CURRENT" ? "LIVE" : "HISTORICAL_AS_OF",
     cutoff: consumerAsOfSec,

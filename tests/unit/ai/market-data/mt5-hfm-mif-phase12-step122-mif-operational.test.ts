@@ -283,12 +283,41 @@ describe("P12-F014 final — the mandatory budget counts distinct conditions", (
     expect(ctx.knownLimitations.join("|")).toContain("mandatoryCriticalEvidenceIds=");
   });
 
-  it("different notes under the same family are different conditions; ids/numbers are normalised away", () => {
-    const a = criticalConditionKey({ family: "MARKET_REGIME", qualityStatus: "MISSING", notes: "regime unusable id=abcdef0123456789abcd n=12" });
-    const b = criticalConditionKey({ family: "MARKET_REGIME", qualityStatus: "missing", notes: "regime unusable id=0123456789abcdef0123 n=40" });
-    const c = criticalConditionKey({ family: "MARKET_REGIME", qualityStatus: "MISSING", notes: "regime stale feed" });
+  it("equivalent duplicate identities group, while decision-relevant distinctions stay separate", () => {
+    const a = criticalConditionKey({ family: "MARKET_REGIME", qualityStatus: "MISSING", notes: "regime unusable id=abcdef0123456789abcd", timeframe: "H1", sourceEngine: "mif-regime", candleState: "CLOSED" });
+    const b = criticalConditionKey({ family: "MARKET_REGIME", qualityStatus: "missing", notes: "regime unusable id=0123456789abcdef0123", timeframe: "H1", sourceEngine: "mif-regime", candleState: "CLOSED" });
+    const c = criticalConditionKey({ family: "MARKET_REGIME", qualityStatus: "MISSING", notes: "regime stale feed", timeframe: "H1" });
     expect(a).toBe(b);
     expect(a).not.toBe(c);
+    const distinctions: Array<[string, Parameters<typeof criticalConditionKey>[0], Parameters<typeof criticalConditionKey>[0]]> = [
+      ["price", { family: "FIBONACCI", qualityStatus: "MISSING", notes: "missing fibonacci level price 1.0850" }, { family: "FIBONACCI", qualityStatus: "MISSING", notes: "missing fibonacci level price 1.0910" }],
+      ["timeframe", { family: "MARKET_REGIME", qualityStatus: "MISSING", notes: "regime unusable", timeframe: "H1" }, { family: "MARKET_REGIME", qualityStatus: "MISSING", notes: "regime unusable", timeframe: "H4" }],
+      ["revision", { family: "QUALITY", qualityStatus: "MISSING", notes: "material revision 41 unavailable" }, { family: "QUALITY", qualityStatus: "MISSING", notes: "material revision 42 unavailable" }],
+      ["cutoff", { family: "QUALITY", qualityStatus: "MISSING", notes: "historical cutoff 1704276001 missing" }, { family: "QUALITY", qualityStatus: "MISSING", notes: "historical cutoff 1704279601 missing" }],
+      ["engine", { family: "CHART_PATTERN", qualityStatus: "MISSING", notes: "pattern authority missing", sourceEngine: "A9" }, { family: "CHART_PATTERN", qualityStatus: "MISSING", notes: "pattern authority missing", sourceEngine: "A10" }],
+      ["lifecycle", { family: "CHART_PATTERN", qualityStatus: "WARNING", notes: "pattern withheld", candleState: "FORMING" }, { family: "CHART_PATTERN", qualityStatus: "WARNING", notes: "pattern withheld", candleState: "CLOSED" }],
+      ["direction", { family: "CHART_PATTERN", qualityStatus: "WARNING", notes: "bullish pattern withheld" }, { family: "CHART_PATTERN", qualityStatus: "WARNING", notes: "bearish pattern withheld" }],
+      ["symbol", { family: "QUALITY", qualityStatus: "STALE", notes: "EURUSD quote stale" }, { family: "QUALITY", qualityStatus: "STALE", notes: "GBPUSD quote stale" }],
+      ["contradiction", { family: "MULTI_TIMEFRAME_RELATIONSHIP", qualityStatus: "WARNING", notes: "hasConflict=false" }, { family: "MULTI_TIMEFRAME_RELATIONSHIP", qualityStatus: "WARNING", notes: "hasConflict=true" }],
+    ];
+    for (const [, left, right] of distinctions) expect(criticalConditionKey(left)).not.toBe(criticalConditionKey(right));
+  });
+
+  it("grouping is deterministic across input permutations and genuine overflow still fails closed", () => {
+    const refs = distinct(13);
+    const forward = buildMifAiReasoningContext({ result: withRefs(result, refs) });
+    const reversed = buildMifAiReasoningContext({ result: withRefs(result, [...refs].reverse()) });
+    expect(forward.mandatoryConditionCount).toBe(13);
+    expect(reversed.mandatoryConditionCount).toBe(13);
+    expect(Boolean(forward.mandatoryContextIncomplete)).toBe(true);
+    expect(Boolean(reversed.mandatoryContextIncomplete)).toBe(true);
+    const split = [
+      synthRef(base, "p1", "FIBONACCI", "MISSING", "missing fibonacci level price 1.0850"),
+      synthRef(base, "p2", "FIBONACCI", "MISSING", "missing fibonacci level price 1.0910"),
+    ];
+    const grouped = buildMifAiReasoningContext({ result: withRefs(result, split) });
+    expect(grouped.mandatoryConditionCount).toBe(2);
+    expect(grouped.mandatoryCriticalEvidence?.length).toBe(2);
   });
 
   it("positive boolean attributes are benign; defect-named booleans stay critical", () => {

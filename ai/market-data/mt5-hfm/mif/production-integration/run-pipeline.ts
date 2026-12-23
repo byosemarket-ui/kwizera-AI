@@ -30,6 +30,7 @@ import { assessMifDeepTechnicalIntelligence } from "../analysis/deep-technical-i
 import { assessMifMultiTimeframeRelationships } from "../analysis/mtf-relationships/assess-mtf-relationships.js";
 import type { MifMtfTimeframeSources } from "../analysis/mtf-relationships/types.js";
 import { assessMifChartPatterns } from "../analysis/patterns/detect-chart-patterns.js";
+import { admitNumericalObservations, parseConsumerAsOfSec } from "../analysis/numerical-admission.js";
 import { assessMifMarketRegime } from "../analysis/regime/assess-market-regime.js";
 import { assessMifSupportResistance } from "../analysis/support-resistance/assess-support-resistance.js";
 import { assessMifUnifiedChartAnalysis } from "../analysis/unified/assess-unified-chart-analysis.js";
@@ -212,6 +213,44 @@ function qualityGate(input: {
   quality: { kind: "step1-data-integrity"; assessment: ReturnType<typeof assessMifDataIntegrity> };
 }) {
   return input;
+}
+
+/**
+ * P12-F009: a historical evaluation uses one causal candle set. Observations whose
+ * comparable close or material revision is after the cutoff are excluded before
+ * quality, graph, A9, A10 and A12, so later bars cannot change the historical result.
+ * Live freshness context is not a historical authority and is dropped.
+ */
+function bindHistoricalCausalSeries(input: {
+  candles: readonly MifCanonicalCandle[];
+  timeframe: string;
+  symbol: string;
+  assessmentTimestamp: string;
+  revisionCutoffUtcSec?: number;
+  historicalCatalog: boolean;
+  openSchedule?: MifProductionTfSeriesInput["openSchedule"];
+}): { candles: MifCanonicalCandle[]; withheld: string | null } {
+  const historical = input.historicalCatalog || input.revisionCutoffUtcSec != null;
+  if (!historical) return { candles: [...input.candles], withheld: null };
+  const cutoff = input.revisionCutoffUtcSec ?? parseConsumerAsOfSec(input.assessmentTimestamp);
+  const assessed = parseConsumerAsOfSec(input.assessmentTimestamp);
+  if (cutoff == null || !Number.isFinite(cutoff) || cutoff <= 0 || assessed == null || assessed !== cutoff) {
+    return { candles: [], withheld: "HISTORICAL_CUTOFF_INVALID" };
+  }
+  const admission = admitNumericalObservations({
+    candles: input.candles,
+    timeframe: input.timeframe,
+    consumerAsOfSec: cutoff,
+    providerId: MIF_PROVIDER_ID,
+    providerSymbol: input.symbol,
+    mode: "strict",
+    requiredClosedDepth: 2,
+    openSchedule: input.openSchedule,
+  });
+  if (!admission.exactAdmitted.length) {
+    return { candles: [], withheld: `HISTORICAL_ADMISSION_EMPTY:${admission.withholdingReasons.join(",") || "NONE"}` };
+  }
+  return { candles: admission.exactAdmitted, withheld: null };
 }
 
 function assessOneTf(input: {
@@ -688,6 +727,22 @@ export function runMifHfmOpportunityPipelineFromSeries(
         failureCodes.push("INVALID_OHLC");
         warnings.push(`${tf}: ${adapted.adapterFailures} adapter failures`);
       }
+      const historicalCatalog = input.fibCatalog?.historical === true;
+      const causal = bindHistoricalCausalSeries({
+        candles: adapted.candles,
+        timeframe: tf,
+        symbol,
+        assessmentTimestamp,
+        revisionCutoffUtcSec: series.revisionCutoffUtcSec,
+        historicalCatalog,
+        openSchedule: series.openSchedule,
+      });
+      if (causal.withheld) {
+        failureCodes.push("QUALITY_BLOCKED");
+        errors.push(`${tf}: ${causal.withheld}`);
+        warnings.push(causal.withheld);
+      }
+      adapted.candles = causal.candles;
       if (!adapted.candles.length) {
         errors.push(`${tf}: no valid canonical candles`);
         failureCodes.push("INVALID_OHLC");
@@ -777,12 +832,14 @@ export function runMifHfmOpportunityPipelineFromSeries(
         continue;
       }
 
+      const historicalRun = input.fibCatalog?.historical === true || series.revisionCutoffUtcSec != null;
       const bundle = assessOneTf({
         symbol,
         timeframe: tf,
         candles: adapted.candles,
         openSchedule: series.openSchedule,
-        pressureCurrentContext: series.pressureCurrentContext,
+        // Live quote freshness is not historical authority.
+        pressureCurrentContext: historicalRun ? undefined : series.pressureCurrentContext,
         instrument: input.instrument, fibCatalog:input.fibCatalog,
         assessmentTimestamp,
         expectedIntervalAuthority: sessionAuthority,
@@ -1766,18 +1823,22 @@ export async function runMifHfmOpportunityPipelineLive(
     : pit?.ok ? { instrument: pit.instrument, catalog: pit.catalog, session: pit.session } : null;
   const historicalCatalogWarning = pit && !pit.ok ? [`HISTORICAL_CATALOG_UNAVAILABLE:${pit.reason}`] : [];
   let sessionAuthority: MifExpectedIntervalAuthority | null = pit?.ok ? pit.session : null;
-  try {
-    const { getHfmCatalogService } = await import("../../catalog-service.js");
-    const cat = input.revisionCutoffUtcSec == null ? await getHfmCatalogService().getSymbol(symbol) : null;
-    if (cat?.sessions) {
-      sessionAuthority = createHfmCatalogSessionAuthority({
-        providerSymbol: symbol,
-        sessions: cat.sessions as Record<string, unknown>,
-        catalogVersion: cat.catalogVersion ?? null,
-      });
+  // Historical replay uses only the point-in-time catalog session. A live catalog
+  // lookup failure must not erase that historical authority or substitute current sessions.
+  if (input.revisionCutoffUtcSec == null) {
+    try {
+      const { getHfmCatalogService } = await import("../../catalog-service.js");
+      const cat = await getHfmCatalogService().getSymbol(symbol);
+      if (cat?.sessions) {
+        sessionAuthority = createHfmCatalogSessionAuthority({
+          providerSymbol: symbol,
+          sessions: cat.sessions as Record<string, unknown>,
+          catalogVersion: cat.catalogVersion ?? null,
+        });
+      }
+    } catch {
+      sessionAuthority = null;
     }
-  } catch {
-    sessionAuthority = null;
   }
 
   // P09-F025: live default cutoff is post-fetch (not request-start), unless caller

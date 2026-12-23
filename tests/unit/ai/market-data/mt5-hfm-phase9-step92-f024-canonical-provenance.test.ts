@@ -497,10 +497,14 @@ describe("P09-F024 A1 graph + A9 after provenance-preserving conversion", () => 
       }),
       currentContext: { currentFresh: true, feedStatus: "LIVE", seriesFreshness: "LIVE" },
     });
-    // P12-F001: a caller-asserted `currentFresh` never produces LIVE_CURRENT — freshness is
-    // derived from the same tip-bound authority the other engines use (no intended revision,
-    // and a tip far older than three periods, so this context is NOT fresh).
-    expect(live.evaluationScope).toBe("AS_OF_HISTORICAL");
+    // Live freshness stays separate from historical scope. A live current context keeps
+    // LIVE_CURRENT, while a missing intended revision and a stale tip withhold current
+    // confirmation instead of relabelling the evaluation as historical.
+    expect(live.evaluationScope).toBe("LIVE_CURRENT");
+    expect(live.currentFresh).toBe(false);
+    expect(live.causalAuthority?.eligible).not.toBe(true);
+    expect(live.causalAuthority?.evaluation).toBe("LIVE");
+    expect(live.causalAuthority?.reasons ?? []).toContain("CURRENT_NOT_FRESH");
 
     // Fresh, tip-bound current context (intended revision = closed-tip revision, tip within
     // three own periods of the cutoff) → genuine LIVE_CURRENT.
