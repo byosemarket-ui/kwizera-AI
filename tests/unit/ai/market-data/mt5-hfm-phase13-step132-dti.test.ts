@@ -1098,6 +1098,100 @@ describe("Phase 13 remaining causal, identity, and consumer controls", () => {
     expect(first.assessmentId).toBe(second.assessmentId);
     expect(first.analyticalDirection).toBe(second.analyticalDirection);
     expect(first.confluence.directionalScore).toBe(second.confluence.directionalScore);
+    const liveShift = (suffix: string, cutoff: number, at: string) => assessMifDeepTechnicalIntelligence({
+      providerSymbol: "XAUUSD",
+      primaryTimeframe: "H1",
+      timeframeBundles: [{
+        ...h1,
+        fibonacci: {
+          status: "BLOCKED",
+          evidence: {
+            levelSetId: null,
+            impulseId: null,
+            sourceDigest: `as-of-shifted-${suffix}`,
+            graphIdentity: "graph-stable",
+            cutoff,
+            assessmentId: `fib-${suffix}`,
+          },
+        } as never,
+        harmonic: {
+          status: "BLOCKED",
+          detections: [],
+          evidence: {
+            cutoff,
+            assessmentId: `har-${suffix}`,
+            graphIdentity: "graph-stable",
+            geometryId: null,
+          },
+        } as never,
+        chartPatterns: {
+          status: "WARNING",
+          causalAuthority: {
+            assessmentId: `patauth-${suffix}`,
+            cutoff,
+            eligible: false,
+            graphIdentity: "graph-stable",
+            usableUtc: null,
+            detections: [],
+          },
+        } as never,
+        unified: {
+          assessmentId: `uca-${suffix}`,
+          inputIdentity: `unified-${suffix}`,
+          status: "BLOCKED",
+          authority: {
+            cutoffUtcSec: cutoff,
+            graphIdentity: "graph-stable",
+            qualityInputIdentity: "quality-stable",
+            usableUtc: null,
+            fibonacciImpulseId: null,
+            patternAuthorityId: `patauth-${suffix}`,
+            fibonacciEvidenceId: `fib-${suffix}`,
+          },
+        } as never,
+      }],
+      assessmentTimestamp: at,
+      evaluationScope: "LIVE",
+    });
+    const shifted = liveShift("a", 1_798_287_320, "2026-12-26T12:16:01.000Z");
+    const shiftedAgain = liveShift("b", 1_798_287_399, "2026-12-26T12:16:40.000Z");
+    expect(shifted.assessmentId).toBe(shiftedAgain.assessmentId);
+    const revisedLevels = assessMifDeepTechnicalIntelligence({
+      providerSymbol: "XAUUSD",
+      primaryTimeframe: "H1",
+      timeframeBundles: [{
+        ...h1,
+        fibonacci: {
+          status: "VALID",
+          evidence: {
+            levelSetId: "levels-revised",
+            impulseId: "impulse-revised",
+            sourceDigest: "as-of-shifted-a",
+            graphIdentity: "graph-stable",
+          },
+        } as never,
+      }],
+      assessmentTimestamp: "2026-12-26T12:16:01.000Z",
+      evaluationScope: "LIVE",
+    });
+    expect(revisedLevels.assessmentId).not.toBe(shifted.assessmentId);
+    const liveRows = series(48, true);
+    const runLive = (assessmentTimestamp: string) => runMifHfmOpportunityPipelineFromSeries({
+      providerSymbol: "XAUUSD",
+      primaryTimeframe: "H1",
+      timeframes: ["H1"],
+      series: [{ timeframe: "H1", bars: [], candles: liveRows, freshness: "FRESH" }],
+      assessmentTimestamp,
+      maxCandleAgeSec: null,
+    } as never, { persist: false });
+    const earlier = runLive("2026-12-26T12:16:01.000Z");
+    const later = runLive("2026-12-26T12:16:40.000Z");
+    expect(earlier.deepTechnicalIntelligence).toBeTruthy();
+    expect(later.deepTechnicalIntelligence?.evaluationScope).toBe("LIVE");
+    expect(earlier.deepTechnicalIntelligence?.sourceObservationDigest).toBe(later.deepTechnicalIntelligence?.sourceObservationDigest);
+    expect(earlier.deepTechnicalIntelligence?.assessmentId).toBe(later.deepTechnicalIntelligence?.assessmentId);
+    expect(earlier.deepTechnicalIntelligence?.analyticalDirection).toBe(later.deepTechnicalIntelligence?.analyticalDirection);
+    expect(earlier.deepTechnicalIntelligence?.confluence.directionalScore).toBe(later.deepTechnicalIntelligence?.confluence.directionalScore);
   });
 
   it("P13-F028 a single known MTF band cannot become a second independent vote", () => {
