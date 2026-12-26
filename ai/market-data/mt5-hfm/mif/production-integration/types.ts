@@ -305,6 +305,8 @@ export interface MifProductionIntegrationResult extends MifSafetyFlags {
     permittedCapabilities?: readonly string[];
   } | null;
   e4Quality?: unknown;
+  e4TimeframeQualities?: readonly { timeframe: string; status: string; primary: boolean }[];
+  e4AggregateQuality?: { status: string; offendingTimeframes: readonly string[] } | null;
   /** Exact primary bundle consumed by this non-persisting OD analysis. */
   analysisTrace?: {
     assessmentId: string;

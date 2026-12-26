@@ -4578,6 +4578,7 @@ export async function handleMt5HfmMifApi(
       callsOpenAi: false,
       e4Quality: technicalGate.qualityWire,
       e4TimeframeQualities: technicalGate.timeframeQualities,
+      e4AggregateQuality: technicalGate.aggregateQuality,
       e4Policy: technicalGate.outcome.wire,
       instrumentLimitation: assessment?.instrument ? null : (explicitAssessmentTimestamp ? "HISTORICAL_INSTRUMENT_AUTHORITY_UNAVAILABLE" : "LIVE_INSTRUMENT_METADATA_UNAVAILABLE"),
       candleFormation: technicalGate.candleFormation,
