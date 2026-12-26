@@ -165,6 +165,30 @@ export interface HfmTechnicalConfluenceFamilyVote {
   sourceAssessmentIds: string[];
 }
 
+export interface HfmTechnicalConfluenceCoverage {
+  configuredFamilyCount: number;
+  applicableFamilyCount: number;
+  availableFamilyCount: number;
+  eligibleFamilyCount: number;
+  independentDependencyGroupCount: number;
+  countedFamilyCount: number;
+  supportingCount: number;
+  opposingCount: number;
+  omittedCount: number;
+  duplicateExclusionCount: number;
+  configuredWeight: number;
+  availableWeight: number;
+  countedIndependentWeight: number;
+  supportingWeight: number;
+  opposingWeight: number;
+  coverageDenominator: number;
+  configuredCoverage: number | null;
+  applicableCoverage: number | null;
+  limitationReasons: string[];
+  agreementClassification: "AGREEMENT" | "CONFLICT" | "SINGLE_SOURCE" | "NONE" | "INSUFFICIENT_DATA";
+  fullIndependentConfluence: boolean;
+}
+
 export interface HfmTechnicalConfluenceAssessment {
   grade: HfmTechnicalConfluenceGrade;
   /** Signed [-1, 1] directional score — NOT probability. */
@@ -178,6 +202,9 @@ export interface HfmTechnicalConfluenceAssessment {
   isEventProbability: false;
   isCalibratedProbability: false;
   analyticalReferenceOnly: true;
+  coverage?: HfmTechnicalConfluenceCoverage;
+  singleSourceLimitation?: boolean;
+  gradeReachability?: string;
 }
 
 export interface HfmDeepTechnicalCapabilityMatrix {
@@ -232,6 +259,8 @@ export interface HfmDeepTechnicalTimeframeBundle {
   unified?: MifUnifiedChartAnalysisAssessment | null;
   /** Optional Phase 06 candlestick wrapper detections (pattern ids). */
   candlestickPatternIds?: readonly string[] | null;
+  /** Ordered source observation digest, including revision and availability when present. */
+  sourceObservationDigest?: string | null;
 }
 
 export interface MifDeepTechnicalIntelligenceAssessment extends MifSafetyFlags {
@@ -240,6 +269,20 @@ export interface MifDeepTechnicalIntelligenceAssessment extends MifSafetyFlags {
   scope: "phase06-deep-technical-intelligence";
   assessmentId: string;
   inputIdentity: string;
+  /** Caller correlation only. Never replaces content identity. */
+  requestCorrelationId?: string | null;
+  evaluationScope?: "LIVE" | "HISTORICAL_AS_OF";
+  decisionIdentity?: string;
+  policyHash?: string;
+  analyticalDirection?: HfmDeepTechnicalTrendDirection | "WITHHELD";
+  directionalConclusion?: "SUPPORTED" | "WITHHELD" | "INSUFFICIENT_DATA";
+  agreementState?: "AGREEMENT" | "CONFLICT" | "SINGLE_SOURCE" | "NONE" | "INSUFFICIENT_DATA";
+  capabilityReasons?: Record<string, string[]>;
+  harmonicOutcome?: "CONFIRMED" | "NO_MATCH" | "WITHHELD" | "UNAVAILABLE";
+  omittedEvidence?: string[];
+  withholdingReasons?: string[];
+  latestRequiredUsableTimeSec?: number | null;
+  sourceObservationDigest?: string | null;
   providerId: MifProviderId;
   providerSymbol: string;
   primaryTimeframe: string;

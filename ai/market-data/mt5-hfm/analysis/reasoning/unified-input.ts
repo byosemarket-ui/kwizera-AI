@@ -622,6 +622,18 @@ export function buildHfmUnifiedAiAnalysisInput(
   if (staleEvidenceCount > 0) {
     warnings.push(`stale_evidence_items=${staleEvidenceCount}`);
   }
+  const dtiItem = evidenceItems.find((e) => e.evidenceType === "DEEP_TECHNICAL_INTELLIGENCE" || e.evidenceId === "ume.deep_technical_intelligence");
+  const dtiMeasure = (id: string) => dtiItem?.measurements?.find((m) => m.id === id)?.value ?? null;
+  if (!dtiItem) {
+    warnings.push("deepTechnicalIntelligence=MISSING");
+  } else {
+    warnings.push("DTI_confluence_is_not_win_probability");
+    if (dtiMeasure("singleSource") === true || String(dtiItem.warnings ?? []).includes("SINGLE_INDEPENDENT_SOURCE")) {
+      warnings.push("DTI_SINGLE_INDEPENDENT_SOURCE_is_not_full_confluence");
+    }
+    const harmonicOutcome = dtiMeasure("harmonicOutcome");
+    if (harmonicOutcome === "NO_MATCH") warnings.push("DTI_harmonicOutcome=NO_MATCH_not_confirmed_directional");
+  }
   const engineConflictItem = evidenceItems.find(
     (e) => e.evidenceId === "ume.engine_conflict.regime_dti_structure",
   );
@@ -734,6 +746,20 @@ export function buildHfmUnifiedAiAnalysisInput(
       typedPriceDisplacementEvidence: args.typedPriceDisplacementEvidence ?? null,
       typedBuyerSellerPressureEvidence: args.typedBuyerSellerPressureEvidence ?? null,
       typedCandlestickPatternsEvidence: args.typedCandlestickPatternsEvidence ?? null,
+      deepTechnical: dtiItem
+        ? {
+            evidenceId: dtiItem.evidenceId,
+            assessmentId: dtiItem.provenance?.sourceAssessmentId ?? null,
+            primaryTimeframe: dtiItem.timeframe,
+            analyticalDirection: dtiMeasure("analyticalDirection") ?? dtiMeasure("originalAnalyticalDirection"),
+            agreementState: dtiMeasure("agreementState"),
+            confluenceGrade: dtiMeasure("confluenceGrade"),
+            coverage: dtiMeasure("coverage"),
+            harmonicOutcome: dtiMeasure("harmonicOutcome"),
+            originalAnalyticalDirection: dtiMeasure("originalAnalyticalDirection") ?? dtiMeasure("analyticalDirection"),
+            isWinProbability: false,
+          }
+        : null,
     },
     scenarioPackage: scenarioPkg
       ? {

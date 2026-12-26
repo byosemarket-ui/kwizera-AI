@@ -484,7 +484,7 @@ describe("Phase 5D.7 — persistence + lifecycle + pipeline integration", () => 
       ],
       assessmentTimestamp: "2024-06-01T00:00:00.000Z",
       maxCandleAgeSec: null,
-    });
+    }, { persist: true });
     expect(r.contextSummary?.hasPriceDisplacement).toBe(true);
     expect(r.providerId).toBe(MIF_PROVIDER_ID);
     expect(r.placesOrders).toBe(false);
@@ -542,7 +542,7 @@ describe("Phase 5D.7 — persistence + lifecycle + pipeline integration", () => 
       series: [{ timeframe: "H1", bars: barsForPipeline("H1", 80) }],
       assessmentTimestamp: "2024-06-01T00:00:00.000Z",
       maxCandleAgeSec: null,
-    });
+    }, { persist: true });
     const candId = r.persistence?.candidateIds?.[0];
     if (!candId) {
       // Legitimate zero-candidate is acceptable — seed a candidate manually

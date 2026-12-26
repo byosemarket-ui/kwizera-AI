@@ -449,7 +449,7 @@ describe("Phase 5E Step 1 — pipeline + persistence", () => {
       ],
       assessmentTimestamp: "2024-06-01T00:00:00.000Z",
       maxCandleAgeSec: null,
-    });
+    }, { persist: true });
     expect(r.providerId).toBe(MIF_PROVIDER_ID);
     expect(r.placesOrders).toBe(false);
     expect(r.ranking).toBeTruthy();

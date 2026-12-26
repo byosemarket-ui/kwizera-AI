@@ -135,6 +135,7 @@ import {
   assessMifChartPatterns,
   assessMifDataIntegrity,
   assessMifDeepTechnicalIntelligence,
+  sourceObservationDigest,
   assessMifExternalMarketIntelligence,
   assessMifFibonacci,
   assessMifHarmonicPatterns,
@@ -592,7 +593,9 @@ export async function handleMt5HfmMifApi(
       sendJson(res, 400, { ok: false, error: { code: "INVALID_PERSIST" } });
       return true;
     }
-    const persist = body.persist !== false;
+    // Analytical requests default to non-persisting. Explicit persist:true is required
+    // and is accepted only on this already admin-authorized route.
+    const persist = body.persist === true;
     const traceId = randomUUID();
     // Live OD analysis defaults to on-demand refresh (same as Pressure/DTI).
     // Explicit refresh:false remains allowed for cache-only display callers.
@@ -4309,7 +4312,7 @@ export async function handleMt5HfmMifApi(
     const timeframes = Array.isArray(body.timeframes)
       ? body.timeframes.map((t) => String(t).trim().toUpperCase()).filter(Boolean)
       : ["H4", "H1", "M15"];
-    const primaryTimeframe = String(body.primaryTimeframe || timeframes[0] || "H1").trim().toUpperCase();
+    const primaryTimeframe = String(body.primaryTimeframe || "H1").trim().toUpperCase();
     const candleLimit =
       typeof body.candleLimit === "number" && Number.isFinite(body.candleLimit)
         ? Math.min(500, Math.max(20, Math.floor(body.candleLimit)))
@@ -4353,8 +4356,10 @@ export async function handleMt5HfmMifApi(
         bars: historicalBarsAsEvidence(hist.bars ?? []),
         freshness: hist.freshness,
       })),
-      evidenceKind: "live",
+      evidenceKind: explicitAssessmentTimestamp ? "historical" : "live",
       capability: "mif_normal",
+      primaryTimeframe,
+      nowMs: explicitAssessmentTimestamp ? Date.parse(explicitAssessmentTimestamp) : undefined,
     });
     if (!technicalGate.outcome.allowed) {
       sendMifPolicyRefusal(res, sendJson, technicalGate);
@@ -4454,7 +4459,7 @@ export async function handleMt5HfmMifApi(
           assessmentTimestamp,
         });
         const fibonacci = assessMifFibonacci({
-          evaluation:"LIVE", catalog:fibSource?.catalog, instrument:fibSource?.instrument,
+          evaluation: explicitAssessmentTimestamp ? "HISTORICAL_AS_OF" : "LIVE", catalog:fibSource?.catalog, instrument:fibSource?.instrument,
           graph:marketStructure.canonicalSwingGraph, expectedIntervalAuthority:fibSource?.session,
           currentContext:pressureCurrentContext(adaptHfmHistoricalBars(hist.bars,{symbol,timeframe:tf}).candles,
             hist.freshness,getHfmQuoteService().getQuote(symbol)?.status ?? null),
@@ -4480,7 +4485,7 @@ export async function handleMt5HfmMifApi(
           instrument: fibSource?.instrument,
         });
         const harmonic = assessMifHarmonicPatterns({
-          evaluation: "LIVE", catalog: fibSource?.catalog, instrument: fibSource?.instrument,
+          evaluation: explicitAssessmentTimestamp ? "HISTORICAL_AS_OF" : "LIVE", catalog: fibSource?.catalog, instrument: fibSource?.instrument,
           graph: marketStructure.canonicalSwingGraph, expectedIntervalAuthority: fibSource?.session,
           currentContext: pressureCurrentContext(adaptHfmHistoricalBars(hist.bars,{symbol,timeframe:tf}).candles,
             hist.freshness, getHfmQuoteService().getQuote(symbol)?.status ?? null),
@@ -4493,6 +4498,7 @@ export async function handleMt5HfmMifApi(
         const tip = candles[candles.length - 1] ?? null;
         bundles.push({
           timeframe: tf,
+          sourceObservationDigest: sourceObservationDigest(candles),
           tipCandleState: tip?.candleState ?? null,
           integrity,
           marketStructure,
@@ -4546,6 +4552,9 @@ export async function handleMt5HfmMifApi(
           timeframeBundles: bundles,
           mtfRelationships: mtf,
           assessmentTimestamp,
+          instrument: fibSource?.instrument ?? null,
+          evaluationScope: explicitAssessmentTimestamp ? "HISTORICAL_AS_OF" : "LIVE",
+          assessmentId: typeof body.assessmentId === "string" ? body.assessmentId : undefined,
         })
       : null;
     const evidence = assessment
@@ -4568,7 +4577,9 @@ export async function handleMt5HfmMifApi(
       acceptsForExecution: false,
       callsOpenAi: false,
       e4Quality: technicalGate.qualityWire,
+      e4TimeframeQualities: technicalGate.timeframeQualities,
       e4Policy: technicalGate.outcome.wire,
+      instrumentLimitation: assessment?.instrument ? null : (explicitAssessmentTimestamp ? "HISTORICAL_INSTRUMENT_AUTHORITY_UNAVAILABLE" : "LIVE_INSTRUMENT_METADATA_UNAVAILABLE"),
       candleFormation: technicalGate.candleFormation,
       formingTipExcluded: technicalGate.formingTipExcluded,
       analyticalComputation: "executed",

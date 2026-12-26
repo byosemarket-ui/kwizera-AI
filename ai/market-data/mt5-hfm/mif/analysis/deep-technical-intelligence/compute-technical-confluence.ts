@@ -6,6 +6,7 @@ import type { MifDeepTechnicalIntelligencePolicy } from "./types.js";
 import type {
   HfmDeepTechnicalTrendDirection,
   HfmTechnicalConfluenceAssessment,
+  HfmTechnicalConfluenceCoverage,
   HfmTechnicalConfluenceFamilyVote,
   HfmTechnicalConfluenceGrade,
 } from "./types.js";
@@ -100,6 +101,8 @@ export function computeDeepTechnicalConfluence(input: {
   /** When true, pressure shares candle-body tip with displacement already counted. */
   pressureSharesCandleBodyGroup?: boolean;
   displacementCountedInCandleBody?: boolean;
+  /** Regime direction that only restates the counted structure direction is context, not a second vote. */
+  regimeSharesStructureDirection?: boolean;
 }): HfmTechnicalConfluenceAssessment {
   const votes: HfmTechnicalConfluenceFamilyVote[] = [];
   const used = new Set<string>();
@@ -118,6 +121,7 @@ export function computeDeepTechnicalConfluence(input: {
     weight: p.weightRegime,
     group: "regime_family",
     sourceAssessmentIds: input.regimeIds,
+    forceSkip: input.regimeSharesStructureDirection ? "shared_structure_direction" : null,
   });
   pushVote(votes, used, {
     family: "MTF_ALIGNMENT",
@@ -164,8 +168,64 @@ export function computeDeepTechnicalConfluence(input: {
     forceSkip: pressureSkip,
   });
 
+  const invalidWeight = votes.some((v) => !Number.isFinite(v.weight) || v.weight <= 0);
   const counted = votes.filter((v) => v.counted);
-  if (counted.length === 0) {
+  const configuredWeight = [
+    p.weightStructure, p.weightRegime, p.weightMtf, p.weightLevels,
+    p.weightPatterns, p.weightMomentum, p.weightPressure,
+  ].reduce((a, v) => a + (Number.isFinite(v) ? v : 0), 0);
+  const coverageBase = (countedVotes: typeof counted, scorePresent: boolean): HfmTechnicalConfluenceCoverage => {
+    const groups = new Set(countedVotes.map((v) => v.inputDependencyGroup));
+    const supporting = countedVotes.filter((v) => v.contribution > 0);
+    const opposing = countedVotes.filter((v) => v.contribution < 0);
+    const countedWeight = countedVotes.reduce((a, v) => a + v.weight, 0);
+    const duplicateExclusionCount = votes.filter((v) => v.skipReason === "double_count_guard_group_already_used").length;
+    const limitations: string[] = [];
+    if (groups.size === 1) limitations.push("SINGLE_INDEPENDENT_SOURCE");
+    if (groups.size === 0) limitations.push("NO_INDEPENDENT_DIRECTIONAL_SOURCE");
+    if (opposing.length && supporting.length) limitations.push("OPPOSING_COUNTED_EVIDENCE");
+    limitations.push("CONFIGURED_DENOMINATOR_RETAINS_UNCOUNTED_FAMILIES");
+    if (votes.some((v) => v.sourceAssessmentIds.length === 0)) {
+      limitations.push("MISSING_REQUIRED_FAMILIES_RETAINED_IN_CONFIGURED_DENOMINATOR");
+    }
+    const agreement = !scorePresent || groups.size === 0
+      ? "INSUFFICIENT_DATA"
+      : supporting.length && opposing.length
+        ? "CONFLICT"
+        : groups.size === 1
+          ? "SINGLE_SOURCE"
+          : "AGREEMENT";
+    return {
+      configuredFamilyCount: 7,
+      applicableFamilyCount: votes.filter((v) => v.sourceAssessmentIds.length > 0).length,
+      availableFamilyCount: votes.filter((v) => v.sourceAssessmentIds.length > 0).length,
+      eligibleFamilyCount: countedVotes.length,
+      independentDependencyGroupCount: groups.size,
+      countedFamilyCount: countedVotes.length,
+      supportingCount: supporting.length,
+      opposingCount: opposing.length,
+      omittedCount: votes.length - countedVotes.length,
+      duplicateExclusionCount,
+      configuredWeight,
+      availableWeight: votes.filter((v) => v.sourceAssessmentIds.length > 0).reduce((a, v) => a + v.weight, 0),
+      countedIndependentWeight: countedWeight,
+      supportingWeight: supporting.reduce((a, v) => a + v.weight, 0),
+      opposingWeight: opposing.reduce((a, v) => a + v.weight, 0),
+      coverageDenominator: configuredWeight,
+      configuredCoverage: configuredWeight > 0 ? countedWeight / configuredWeight : null,
+      applicableCoverage: (() => {
+        const applicableWeight = votes
+          .filter((v) => v.sourceAssessmentIds.length > 0)
+          .reduce((a, v) => a + v.weight, 0);
+        return applicableWeight > 0 ? countedWeight / applicableWeight : null;
+      })(),
+      limitationReasons: limitations,
+      agreementClassification: agreement,
+      fullIndependentConfluence: groups.size >= 2 && !(supporting.length && opposing.length),
+    };
+  };
+
+  if (invalidWeight || counted.length === 0) {
     return {
       grade: "INSUFFICIENT_DATA",
       directionalScore: null,
@@ -177,17 +237,59 @@ export function computeDeepTechnicalConfluence(input: {
         "candle_body_proxy (pressure↔displacement↔candlestick)",
         "pattern_family (chart↔harmonic↔unified fib hit)",
       ],
-      explanation: "no countable directional family votes",
+      explanation: invalidWeight ? "invalid family weight rejected" : "no countable directional family votes",
       isWinProbability: false,
       isEventProbability: false,
       isCalibratedProbability: false,
       analyticalReferenceOnly: true,
+      coverage: coverageBase([], false),
+      singleSourceLimitation: false,
+      gradeReachability: "WEAK and MODERATE remain unreachable when every counted vote shares one sign, because the retained normalized score is then ±1.",
     };
   }
 
-  const weightSum = counted.reduce((a, v) => a + v.weight, 0) || 1;
+  const weightSum = counted.reduce((a, v) => a + v.weight, 0);
   const raw = counted.reduce((a, v) => a + v.contribution, 0);
+  if (!Number.isFinite(weightSum) || weightSum <= 0 || !Number.isFinite(raw)) {
+    return {
+      grade: "INSUFFICIENT_DATA",
+      directionalScore: null,
+      bullishContribution: 0,
+      bearishContribution: 0,
+      families: votes,
+      sharedInputDependencies: [
+        "structure_family↔levels_family (shared swings)",
+        "candle_body_proxy (pressure↔displacement↔candlestick)",
+        "pattern_family (chart↔harmonic↔unified fib hit)",
+      ],
+      explanation: "non-finite or non-positive confluence denominator rejected",
+      isWinProbability: false,
+      isEventProbability: false,
+      isCalibratedProbability: false,
+      analyticalReferenceOnly: true,
+      coverage: coverageBase([], false),
+      singleSourceLimitation: false,
+      gradeReachability: "WEAK and MODERATE remain unreachable when every counted vote shares one sign, because the retained normalized score is then ±1.",
+    };
+  }
   const directionalScore = raw / weightSum;
+  if (!Number.isFinite(directionalScore) || directionalScore < -1 || directionalScore > 1) {
+    return {
+      grade: "INSUFFICIENT_DATA",
+      directionalScore: null,
+      bullishContribution: 0,
+      bearishContribution: 0,
+      families: votes,
+      sharedInputDependencies: [],
+      explanation: "non-finite or out-of-range directional score rejected",
+      isWinProbability: false,
+      isEventProbability: false,
+      isCalibratedProbability: false,
+      analyticalReferenceOnly: true,
+      coverage: coverageBase([], false),
+      singleSourceLimitation: false,
+    };
+  }
   const bullishContribution = counted
     .filter((v) => v.contribution > 0)
     .reduce((a, v) => a + v.contribution, 0);
@@ -230,5 +332,8 @@ export function computeDeepTechnicalConfluence(input: {
     isEventProbability: false,
     isCalibratedProbability: false,
     analyticalReferenceOnly: true,
+    coverage: coverageBase(counted, true),
+    singleSourceLimitation: new Set(counted.map((v) => v.inputDependencyGroup)).size === 1,
+    gradeReachability: "WEAK and MODERATE remain unreachable when every counted vote shares one sign, because the retained normalized score is then ±1.",
   };
 }

@@ -69,7 +69,7 @@ export function classifyRegimeDtiStructureConflict(input: {
     conclusions.push({
       engine: dti.engineId,
       conclusion: dtiLabel(dti),
-      timeframe: dti.timeframe ?? null,
+      timeframe: dti.primaryTimeframe ?? null,
     });
   }
 
@@ -98,8 +98,8 @@ export function classifyRegimeDtiStructureConflict(input: {
 
   const tfMismatch =
     !!regime?.timeframe
-    && !!dti?.timeframe
-    && regime.timeframe !== dti.timeframe;
+    && !!dti?.primaryTimeframe
+    && regime.timeframe !== dti.primaryTimeframe;
 
   if (tfMismatch) {
     return {
@@ -107,7 +107,7 @@ export function classifyRegimeDtiStructureConflict(input: {
       engines,
       conclusions,
       reasons: [
-        `regime.timeframe=${regime!.timeframe} != dti.timeframe=${dti!.timeframe}`,
+        `regime.timeframe=${regime!.timeframe} != dti.primaryTimeframe=${dti!.primaryTimeframe}`,
       ],
       resolutionStatus: "EXPLAINED",
       snapshotRefs,
