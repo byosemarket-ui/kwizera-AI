@@ -7,12 +7,14 @@
  */
 export const MIF_DEEP_TECHNICAL_CONTRACT_ID =
   "kwizera.mif.deep-technical-intelligence.v1" as const;
-export const MIF_DEEP_TECHNICAL_CONTRACT_VERSION = "1.0.0" as const;
+export const MIF_DEEP_TECHNICAL_CONTRACT_VERSION = "1.1.0" as const;
 export const MIF_DEEP_TECHNICAL_ENGINE_ID = "mif-deep-technical-intelligence" as const;
-export const MIF_DEEP_TECHNICAL_ENGINE_VERSION = "1.0.0" as const;
+export const MIF_DEEP_TECHNICAL_ENGINE_VERSION = "1.1.0" as const;
 export const MIF_DEEP_TECHNICAL_POLICY_ID = "mif-hfm-deep-technical-intelligence" as const;
-export const MIF_DEEP_TECHNICAL_POLICY_VERSION = "1.0.0" as const;
-export const MIF_DEEP_TECHNICAL_MODEL_VERSION = "phase06-orchestrator-v1" as const;
+export const MIF_DEEP_TECHNICAL_POLICY_VERSION = "1.1.0" as const;
+export const MIF_DEEP_TECHNICAL_MODEL_VERSION = "phase06-orchestrator-v1.1" as const;
+/** Readable historical contract. 1.0.0 identities are not equivalent to 1.1.0 identities. */
+export const MIF_DEEP_TECHNICAL_LEGACY_CONTRACT_VERSION = "1.0.0" as const;
 
 /** Minimum distinct usable timeframes for full MTF alignment claims. */
 export const MIF_DTI_MIN_MTF_FRAMES = 2 as const;

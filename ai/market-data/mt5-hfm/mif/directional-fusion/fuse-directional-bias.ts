@@ -121,6 +121,13 @@ function classifyConflict(input: {
 function mapEvidenceAtom(item: MifUnifiedMarketEvidence): HfmDirectionalEvidenceAtom | null {
   const family = TYPE_TO_FAMILY[item.evidenceType] ?? null;
   if (!family || family === "DATA_QUALITY") return null;
+  if (family === "DTI") {
+    const original = item.measurements.find((row) => row.id === "originalAnalyticalDirection")?.value
+      ?? item.measurements.find((row) => row.id === "analyticalDirection")?.value;
+    const conclusion = item.measurements.find((row) => row.id === "directionalConclusion")?.value;
+    if (original != null && original !== "BULLISH" && original !== "BEARISH") return null;
+    if (conclusion != null && conclusion !== "SUPPORTED") return null;
+  }
   const side = directionFromEvidence(item.direction);
   if (side === "NONE") return null;
 

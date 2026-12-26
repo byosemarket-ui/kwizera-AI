@@ -27,6 +27,7 @@ import { assessMifPriceDisplacement } from "../analysis/price-displacement/asses
 import { assessMifBuyerSellerPressure } from "../analysis/buyer-seller-pressure/assess-buyer-seller-pressure.js";
 import { assessMifCandlestickPatterns } from "../analysis/candlestick-patterns/assess-candlestick-patterns.js";
 import { assessMifDeepTechnicalIntelligence } from "../analysis/deep-technical-intelligence/assess-deep-technical-intelligence.js";
+import { sourceObservationDigest } from "../analysis/deep-technical-intelligence/source-applicability.js";
 import { assessMifMultiTimeframeRelationships } from "../analysis/mtf-relationships/assess-mtf-relationships.js";
 import type { MifMtfTimeframeSources } from "../analysis/mtf-relationships/types.js";
 import { assessMifChartPatterns } from "../analysis/patterns/detect-chart-patterns.js";
@@ -619,10 +620,7 @@ export function runMifHfmOpportunityPipelineFromSeries(
   }
 
   const primaryTimeframe = normalizeTf(
-    input.primaryTimeframe
-      || (requestedTimeframes.includes(MIF_PRODUCTION_PRIMARY_TIMEFRAME)
-        ? MIF_PRODUCTION_PRIMARY_TIMEFRAME
-        : requestedTimeframes[0] || MIF_PRODUCTION_PRIMARY_TIMEFRAME),
+    input.primaryTimeframe || MIF_PRODUCTION_PRIMARY_TIMEFRAME,
   );
 
   const assessmentTimestamp = input.assessmentTimestamp ?? processingTimestamp;
@@ -1003,32 +1001,7 @@ export function runMifHfmOpportunityPipelineFromSeries(
   }
 
   if (!primaryBundle || !primaryCandles.length) {
-    // Fall back to first resolved if primary missing
-    if (resolvedTimeframes.length && snapshots.length) {
-      const fallbackTf = resolvedTimeframes[0]!;
-      const series = seriesByTf.get(fallbackTf)!;
-      const adapted = adaptSeries(series, symbol);
-      primaryCandles = adapted.candles;
-      const fallbackHistorical = input.fibCatalog?.historical === true || series.revisionCutoffUtcSec != null;
-      primaryBundle = assessOneTf({
-        symbol,
-        timeframe: fallbackTf,
-        candles: adapted.candles,
-        openSchedule: series.openSchedule,
-        pressureCurrentContext: fallbackHistorical ? undefined : series.pressureCurrentContext,
-        instrument: input.instrument, fibCatalog:input.fibCatalog,
-        assessmentTimestamp,
-        expectedIntervalAuthority: sessionAuthority,
-        historicalEvaluation: fallbackHistorical,
-      });
-      const tipFb = adapted.candles[adapted.candles.length - 1]?.candleState ?? null;
-      bundlesByTf.set(fallbackTf, {
-        ...primaryBundle,
-        candles: adapted.candles,
-        tipCandleState: tipFb,
-      });
-      warnings.push(`primary timeframe ${primaryTimeframe} unavailable; using ${fallbackTf}`);
-    }
+    warnings.push(`mandatory primary timeframe ${primaryTimeframe} unavailable; analysis withheld`);
   }
 
   if (!primaryBundle || !primaryCandles.length) {
@@ -1134,9 +1107,7 @@ export function runMifHfmOpportunityPipelineFromSeries(
   }
 
   const availableTimeframeRoles = resolveAvailableTimeframeRoles(resolvedTimeframes);
-  const evidencePrimaryTf = resolvedTimeframes.includes(primaryTimeframe)
-    ? primaryTimeframe
-    : (resolvedTimeframes[0] ?? primaryTimeframe);
+  const evidencePrimaryTf = primaryTimeframe;
 
   // Phase 06 — compose deep technical intelligence from per-TF bundles + MTF.
   const deepTechnicalIntelligence = assessMifDeepTechnicalIntelligence({
@@ -1144,6 +1115,11 @@ export function runMifHfmOpportunityPipelineFromSeries(
     primaryTimeframe: evidencePrimaryTf,
     instrument: input.instrument ?? null,
     assessmentTimestamp,
+    evaluationScope: input.fibCatalog?.historical === true
+      || [...seriesByTf.values()].some((series) => series.revisionCutoffUtcSec != null)
+      || bundlesByTf.get(primaryTimeframe)?.fibonacci?.evidence?.evaluation === "HISTORICAL_AS_OF"
+      ? "HISTORICAL_AS_OF"
+      : "LIVE",
     mtfRelationships: mtf,
     timeframeBundles: resolvedTimeframes
       .filter((tf) => bundlesByTf.has(tf))
@@ -1151,6 +1127,7 @@ export function runMifHfmOpportunityPipelineFromSeries(
         const b = bundlesByTf.get(tf)!;
         return {
           timeframe: tf,
+          sourceObservationDigest: sourceObservationDigest(b.candles),
           tipCandleState: b.tipCandleState,
           integrity: b.integrity,
           marketStructure: b.marketStructure,
@@ -1558,6 +1535,7 @@ export function runMifHfmOpportunityPipelineFromSeries(
     timeframeSnapshots: snapshots,
     mtfStatus: mtf.status,
     mtfRelation: mtf.directional.relation,
+    deepTechnicalIntelligence,
     eligibility,
     detection,
     candidateCount,
@@ -1612,7 +1590,7 @@ export function runMifHfmOpportunityPipelineFromSeries(
 }
 
 /**
- * Run series pipeline and optionally persist (default: persist when successful-ish).
+ * Run series pipeline and persist only when the caller explicitly requests persist: true.
  */
 export async function runMifHfmOpportunityPipelineFromSeriesPersisted(
   input: MifProductionPipelineFromSeriesInput,
@@ -1638,7 +1616,7 @@ export async function runMifHfmOpportunityPipelineFromSeriesPersisted(
     histOpts = opts;
   }
   const result = runMifHfmOpportunityPipelineFromSeries(input, histOpts);
-  const shouldPersist = opts?.persist !== false
+  const shouldPersist = opts?.persist === true
     && !String(result.analysisStatus).startsWith("FAILED_VALIDATION");
   if (!shouldPersist) return result;
   try {
@@ -1771,6 +1749,7 @@ export async function runMifHfmOpportunityPipelineLive(
     evidenceKind: input.revisionCutoffUtcSec == null ? "live" : "historical",
     nowMs: input.revisionCutoffUtcSec == null ? undefined : input.revisionCutoffUtcSec * 1000,
     capability: "mif_normal",
+    primaryTimeframe: input.primaryTimeframe ?? MIF_PRODUCTION_PRIMARY_TIMEFRAME,
   });
   if (!policyGate.outcome.allowed) {
     const denied = runMifHfmOpportunityPipelineFromSeries({
@@ -1866,7 +1845,7 @@ export async function runMifHfmOpportunityPipelineLive(
       instrument:fibSource?.instrument, fibCatalog:fibSource?.catalog,
       expectedIntervalAuthority: sessionAuthority,
     },
-    { persist: input.revisionCutoffUtcSec == null && input.persist !== false },
+    { persist: input.revisionCutoffUtcSec == null && input.persist === true },
   );
 
   if (historicalCatalogWarning.length) result = { ...result, warnings: [...result.warnings, ...historicalCatalogWarning] };

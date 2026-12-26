@@ -205,6 +205,16 @@ jobs:
           tests/unit/ai/market-data/mt5-hfm-mif-phase5d-step11-pattern-completion.test.ts
           tests/unit/ai/market-data/mt5-hfm-directional-fusion.test.ts
 
+      - name: Run Phase 13 HFM Deep Technical Intelligence regressions
+        run: >
+          npx vitest run
+          tests/unit/ai/market-data/mt5-hfm-phase06-deep-technical-intelligence.test.ts
+          tests/unit/ai/market-data/mt5-hfm-phase13-step132-dti.test.ts
+          tests/unit/ai/market-data/mt5-hfm-phase13-step132-oracle-matrix.test.ts
+          tests/unit/ai/market-data/mt5-hfm-phase9-od-readonly.test.ts
+          tests/unit/ai/market-data/mt5-hfm-mif-phase12-step122-integration.test.ts
+          tests/unit/ai/market-data/mt5-hfm-engine-evidence-delivery.test.ts
+
       - name: Run Phase 1 HFM Python agent quality checks
         run: |
           python3 -m py_compile services/mt5-hfm-agent/mt5_control.py

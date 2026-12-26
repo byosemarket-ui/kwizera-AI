@@ -85,7 +85,7 @@ describe("P12-F009 historical-as-of replay through the real reader path", () => 
     const b = run(now);
     const pick = (r: ReturnType<typeof run>) => JSON.stringify({
       snaps: r.timeframeSnapshots.map((s) => (s as { unifiedEvidence?: unknown }).unifiedEvidence ?? null),
-      dti: (r as unknown as { deepTechnicalIntelligence?: { capabilityMatrix?: unknown } }).deepTechnicalIntelligence?.capabilityMatrix ?? null,
+      dti: (r as unknown as { deepTechnicalIntelligence?: { capabilityMatrix?: unknown } }).deepTechnicalIntelligence?.capabilityMatrix,
     });
     expect(pick(a)).toBe(pick(b));
     // Non-vacuous: the real reader path really delivered typed evidence for the primary timeframe.
@@ -120,9 +120,8 @@ describe("P12-F009 historical-as-of replay through the real reader path", () => 
       deepTechnicalIntelligence?: { capabilityMatrix?: { unifiedChartAnalysis?: string; chartPatterns?: string } };
     };
     const m = r.deepTechnicalIntelligence?.capabilityMatrix;
-    if (m) {
-      expect(["REUSED_AND_VERIFIED", "INSUFFICIENT_DATA", "BLOCKED", "UNAVAILABLE"]).toContain(m.unifiedChartAnalysis);
-    }
+    expect(m).toBeTruthy();
+    expect(["REUSED_AND_VERIFIED", "INSUFFICIENT_DATA", "BLOCKED", "UNAVAILABLE"]).toContain(m!.unifiedChartAnalysis);
   });
 });
 

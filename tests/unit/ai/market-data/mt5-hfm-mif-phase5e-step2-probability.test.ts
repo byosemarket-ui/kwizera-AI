@@ -501,7 +501,7 @@ describe("Phase 5E Step 2 — combined + pipeline", () => {
       ],
       assessmentTimestamp: "2024-06-01T00:00:00.000Z",
       maxCandleAgeSec: null,
-    });
+    }, { persist: true });
     expect(r.providerId).toBe(MIF_PROVIDER_ID);
     expect(r.ranking).toBeTruthy();
     expect(r.probabilityIntelligence).toBeTruthy();

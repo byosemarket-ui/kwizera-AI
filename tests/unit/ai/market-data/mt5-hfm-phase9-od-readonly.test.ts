@@ -45,5 +45,7 @@ it("routes OD verification without persistence and retains the actual gate and t
   expect((await post({ persist: "false" }))[1]).toBe(400);
   expect(live).toHaveBeenCalledTimes(1);
   await post({});
+  expect(live).toHaveBeenLastCalledWith(expect.objectContaining({ persist: false }));
+  await post({ persist: true });
   expect(live).toHaveBeenLastCalledWith(expect.objectContaining({ persist: true }));
 });

@@ -1,9 +1,17 @@
-import { applicableFib } from "../fibonacci/authority.js";
-import { applicableHarmonic } from "../harmonics/authority.js";
 import { projectTypedHarmonicEvidence } from "../harmonics/typed-harmonic-evidence.js";
-import { verifiedPatternAuthority } from "../patterns/authority.js";
 import { projectTypedUnifiedEvidence, verifyUnifiedAssessment } from "../unified/typed-unified-evidence.js";
-import { currentPressureVote } from "../buyer-seller-pressure/current-authority.js";
+import {
+  chartPatternApplicability,
+  fibonacciApplicability,
+  harmonicApplicability,
+  levelsApplicability,
+  momentumApplicability,
+  pressureApplicability,
+  regimeApplicability,
+  structureApplicability,
+  unifiedApplicability,
+  type DtiEvaluationScope,
+} from "./source-applicability.js";
 /**
  * Phase 06 — assessMifDeepTechnicalIntelligence (HFM_MT5).
  * Orchestrates existing engines. No look-ahead. No fabricated levels/patterns.
@@ -27,7 +35,7 @@ import {
 import { mapCanonicalCandleStatus } from "./map-candle-status.js";
 import { mapDeepTechnicalMtfAlignment } from "./map-mtf-alignment.js";
 import { mapDeepTechnicalTrendRegime } from "./map-regime-labels.js";
-import { resolveDeepTechnicalIntelligencePolicy } from "./policies.js";
+import { resolveValidatedDeepTechnicalIntelligencePolicy } from "./policies.js";
 import type {
   HfmCapabilityStatus,
   HfmDeepTechnicalCapabilityMatrix,
@@ -48,11 +56,23 @@ export interface AssessMifDeepTechnicalIntelligenceInput {
   instrument?: MifCanonicalInstrument | null;
   policy?: Partial<MifDeepTechnicalIntelligencePolicy> | null;
   assessmentTimestamp?: string;
+  /** Correlation label only. It cannot replace the content-derived assessment identity. */
   assessmentId?: string;
+  evaluationScope?: DtiEvaluationScope;
 }
 
 function idHash(parts: Record<string, unknown>): string {
   return createHash("sha256").update(stableSerialize(parts)).digest("hex");
+}
+
+function latestRequiredUsableTimeSec(
+  structure: HfmDeepTechnicalTimeframeBundle["marketStructure"],
+): number | null {
+  const swings = structure?.canonicalSwingGraph?.swings ?? structure?.swings ?? [];
+  const times = swings
+    .map((swing) => swing.evidenceUsableTime)
+    .filter((value): value is number => typeof value === "number" && Number.isFinite(value));
+  return times.length ? Math.max(...times) : null;
 }
 
 function pressureDir(
@@ -113,22 +133,16 @@ function patternDirFromChart(
   return "UNKNOWN";
 }
 
-function levelsDir(
-  sr: HfmDeepTechnicalTimeframeBundle["supportResistance"],
-  structureBias: string | null | undefined,
-): HfmDeepTechnicalTrendDirection {
-  // S/R alone does not imply direction — use structure bias as contextual proxy only when present.
-  const b = String(structureBias || "").toUpperCase();
-  if (b === "BULLISH") return "BULLISH";
-  if (b === "BEARISH") return "BEARISH";
-  if (b === "RANGING") return "NEUTRAL";
-  if (!sr) return "UNKNOWN";
-  return "NEUTRAL";
+function levelsDir(): HfmDeepTechnicalTrendDirection {
+  // Levels and liquidity remain contextual. They do not inherit structure bias as an independent vote.
+  return "UNKNOWN";
 }
 
 function snapshotFromBundle(
   bundle: HfmDeepTechnicalTimeframeBundle,
   providerSymbol: string,
+  at: string,
+  scope: DtiEvaluationScope,
 ): HfmDeepTechnicalTimeframeSnapshot {
   // P12-F011: only a verified, symbol/timeframe-bound Unified assessment is referenced by id.
   const unifiedState = bundle.unified
@@ -148,7 +162,7 @@ function snapshotFromBundle(
   const missing: string[] = [];
   if (!bundle.marketStructure) missing.push("marketStructure");
   if (!bundle.regime) missing.push("regime");
-  if (!applicableFib(bundle.fibonacci)) missing.push("fibonacci");
+  if (!fibonacciApplicability(bundle, providerSymbol, at, scope).eligible) missing.push("fibonacci");
   if (!bundle.buyerSellerPressure) missing.push("buyerSellerPressure");
 
   const available = !!(bundle.marketStructure || bundle.regime || bundle.momentum);
@@ -199,53 +213,90 @@ function snapshotFromBundle(
   };
 }
 
-function chartPatternsVerified(primary: HfmDeepTechnicalTimeframeBundle, symbol: string): boolean {
-  const a = primary.chartPatterns?.causalAuthority;
-  return !!a && verifiedPatternAuthority(a) && a.eligible === true
-    && a.symbol === symbol && String(a.timeframe).toUpperCase() === String(primary.timeframe).toUpperCase()
-    && primary.marketStructure?.canonicalSwingGraph?.graphIdentity === a.graphIdentity
-    && primary.integrity?.inputIdentity === a.quality?.inputIdentity;
-}
-
-/** Separate computed / verified / eligible / excluded states (P12-F011). */
-function unifiedCapability(primary: HfmDeepTechnicalTimeframeBundle, symbol: string): HfmCapabilityStatus {
-  const v = verifyUnifiedAssessment(primary.unified, { symbol, timeframe: primary.timeframe });
-  if (!v.verified) return "BLOCKED";
-  return v.eligible ? "REUSED_AND_VERIFIED" : "INSUFFICIENT_DATA";
-}
-
 function capabilityMatrix(
   symbol: string, at: string,
   primary: HfmDeepTechnicalTimeframeBundle | null,
-): HfmDeepTechnicalCapabilityMatrix {
-  const has = (x: unknown) => !!x;
+  scope: DtiEvaluationScope,
+): { matrix: HfmDeepTechnicalCapabilityMatrix; reasons: Record<string, string[]>; harmonicOutcome: "CONFIRMED" | "NO_MATCH" | "WITHHELD" | "UNAVAILABLE" } {
+  if (!primary) {
+    return {
+      matrix: {
+        marketStructure: "INSUFFICIENT_DATA",
+        trendRegime: "INSUFFICIENT_DATA",
+        supportResistance: "INSUFFICIENT_DATA",
+        supplyDemandZones: "PARTIALLY_IMPLEMENTED",
+        liquidity: "INSUFFICIENT_DATA",
+        fibonacci: "INSUFFICIENT_DATA",
+        candlestickPatterns: "IMPLEMENTED",
+        chartPatterns: "INSUFFICIENT_DATA",
+        unifiedChartAnalysis: "INSUFFICIENT_DATA",
+        harmonicPatterns: "INSUFFICIENT_DATA",
+        elliottWave: "NOT_IMPLEMENTED",
+        momentumRocRsi: "INSUFFICIENT_DATA",
+        momentumMacdAdxBb: "NOT_IMPLEMENTED",
+        buyerSellerPressure: "INSUFFICIENT_DATA",
+        multiTimeframeAlignment: "IMPLEMENTED",
+        technicalConfluence: "IMPLEMENTED",
+      },
+      reasons: {},
+      harmonicOutcome: "UNAVAILABLE",
+    };
+  }
+  const atSec = Math.floor(Date.parse(at) / 1000);
+  const structure = structureApplicability(primary, symbol);
+  const regime = regimeApplicability(primary, symbol);
+  const sr = levelsApplicability(primary.supportResistance, symbol, primary.timeframe, primary, {
+    contractId: "kwizera.mif.support-resistance.v1",
+    contractVersion: "1.2.0",
+    engineId: "mif-support-resistance",
+    engineVersion: "1.2.0",
+  });
+  const liquidity = levelsApplicability(primary.liquidityReference, symbol, primary.timeframe, primary, {
+    contractId: "kwizera.mif.liquidity-reference.v1",
+    contractVersion: "1.2.2",
+    engineId: "mif-liquidity-reference",
+    engineVersion: "1.2.2",
+  });
+  const fib = fibonacciApplicability(primary, symbol, at, scope);
+  const chart = chartPatternApplicability(primary, symbol);
+  const unified = unifiedApplicability(primary, symbol);
+  const harmonic = harmonicApplicability(primary, symbol, at, scope);
+  const momentum = momentumApplicability(primary, symbol);
+  const pressure = pressureApplicability(primary, symbol, atSec);
   return {
-    marketStructure: has(primary?.marketStructure) ? "REUSED_AND_VERIFIED" : "INSUFFICIENT_DATA",
-    trendRegime: has(primary?.regime) ? "REUSED_AND_VERIFIED" : "INSUFFICIENT_DATA",
-    supportResistance: has(primary?.supportResistance) ? "REUSED_AND_VERIFIED" : "INSUFFICIENT_DATA",
-    supplyDemandZones: "PARTIALLY_IMPLEMENTED",
-    liquidity: has(primary?.liquidityReference) ? "REUSED_AND_VERIFIED" : "INSUFFICIENT_DATA",
-    fibonacci: applicableFib(primary?.fibonacci,symbol,primary?.timeframe,at)
-      && primary?.marketStructure?.canonicalSwingGraph?.graphIdentity === primary?.fibonacci?.evidence?.graphIdentity
-      && primary?.integrity?.inputIdentity === primary?.fibonacci?.qualityRef.inputIdentity ? "REUSED_AND_VERIFIED" : "INSUFFICIENT_DATA",
-    // Engine availability ≠ pattern occurrence (P08-F021). Wrapper is always implemented;
-    // empty patternIds is a valid NO_MATCH, not partial implementation.
-    candlestickPatterns: "IMPLEMENTED",
-    // P12-F011: the A9 causal authority must verify and bind to the same symbol, timeframe, graph and quality input.
-    chartPatterns: !primary?.chartPatterns ? "INSUFFICIENT_DATA"
-      : chartPatternsVerified(primary, symbol) ? "REUSED_AND_VERIFIED" : "UNAVAILABLE",
-    unifiedChartAnalysis: !primary?.unified ? "INSUFFICIENT_DATA"
-      : unifiedCapability(primary, symbol),
-    harmonicPatterns: applicableHarmonic(primary?.harmonic, symbol, primary?.timeframe, at)
-      && primary?.marketStructure?.canonicalSwingGraph?.graphIdentity === primary?.harmonic?.evidence?.graphIdentity
-      && primary?.integrity?.inputIdentity === primary?.harmonic?.qualityRef.inputIdentity
-      ? "REUSED_AND_VERIFIED" : "INSUFFICIENT_DATA",
-    elliottWave: "NOT_IMPLEMENTED",
-    momentumRocRsi: has(primary?.momentum) ? "REUSED_AND_VERIFIED" : "INSUFFICIENT_DATA",
-    momentumMacdAdxBb: "NOT_IMPLEMENTED",
-    buyerSellerPressure: has(primary?.buyerSellerPressure) ? "REUSED_AND_VERIFIED" : "INSUFFICIENT_DATA",
-    multiTimeframeAlignment: "IMPLEMENTED",
-    technicalConfluence: "IMPLEMENTED",
+    matrix: {
+      marketStructure: structure.capability,
+      trendRegime: regime.capability,
+      supportResistance: sr.capability,
+      supplyDemandZones: "PARTIALLY_IMPLEMENTED",
+      liquidity: liquidity.capability,
+      fibonacci: fib.capability,
+      candlestickPatterns: "IMPLEMENTED",
+      chartPatterns: chart.applicable ? "REUSED_AND_VERIFIED" : chart.capability,
+      unifiedChartAnalysis: !primary.unified ? "INSUFFICIENT_DATA" : unified.capability === "REUSED_AND_VERIFIED" || unified.reasons.includes("UNIFIED_UNVERIFIED")
+        ? (unified.reasons.includes("UNIFIED_UNVERIFIED") ? "BLOCKED" : unified.capability)
+        : unified.capability,
+      harmonicPatterns: harmonic.capability,
+      elliottWave: "NOT_IMPLEMENTED",
+      momentumRocRsi: momentum.capability,
+      momentumMacdAdxBb: "NOT_IMPLEMENTED",
+      buyerSellerPressure: pressure.capability,
+      multiTimeframeAlignment: "IMPLEMENTED",
+      technicalConfluence: "IMPLEMENTED",
+    },
+    reasons: {
+      marketStructure: structure.reasons,
+      trendRegime: regime.reasons,
+      supportResistance: sr.reasons,
+      liquidity: liquidity.reasons,
+      fibonacci: fib.reasons,
+      chartPatterns: chart.reasons,
+      unifiedChartAnalysis: unified.reasons,
+      harmonicPatterns: harmonic.reasons,
+      momentumRocRsi: momentum.reasons,
+      buyerSellerPressure: pressure.reasons,
+    },
+    harmonicOutcome: harmonic.outcome,
   };
 }
 
@@ -257,10 +308,18 @@ export function assessMifDeepTechnicalIntelligence(
 ): MifDeepTechnicalIntelligenceAssessment {
   const providerSymbol = String(input.providerSymbol || "").trim().toUpperCase();
   const primaryTimeframe = String(input.primaryTimeframe || "").trim().toUpperCase();
-  const assessmentTimestamp = input.assessmentTimestamp ?? new Date().toISOString();
-  const policy = resolveDeepTechnicalIntelligencePolicy(input.policy);
+  const suppliedCutoff = typeof input.assessmentTimestamp === "string" && input.assessmentTimestamp.trim()
+    ? input.assessmentTimestamp.trim()
+    : null;
+  const assessmentTimestamp = suppliedCutoff ?? new Date().toISOString();
+  const policyCheck = resolveValidatedDeepTechnicalIntelligencePolicy(input.policy);
+  const policy = policyCheck.policy;
   const instrument = input.instrument ?? null;
   const bundles = [...(input.timeframeBundles ?? [])];
+  const evaluationScope: DtiEvaluationScope = input.evaluationScope === "HISTORICAL_AS_OF" ? "HISTORICAL_AS_OF" : "LIVE";
+  const requestCorrelationId = typeof input.assessmentId === "string" && input.assessmentId.trim()
+    ? input.assessmentId.trim()
+    : null;
 
   const baseLimitations = [
     "Phase 06 orchestrator — reuses existing MIF engines; no second structure/S-R/Fib/pressure engine",
@@ -281,8 +340,16 @@ export function assessMifDeepTechnicalIntelligence(
       contractId: MIF_DEEP_TECHNICAL_CONTRACT_ID,
       contractVersion: MIF_DEEP_TECHNICAL_CONTRACT_VERSION,
       scope: "phase06-deep-technical-intelligence",
-      assessmentId: input.assessmentId ?? `dti:${id.slice(0, 16)}`,
+      assessmentId: `dti:${id}`,
       inputIdentity: id,
+      requestCorrelationId,
+      evaluationScope,
+      decisionIdentity: id,
+      policyHash: policyCheck.policyHash,
+      analyticalDirection: "WITHHELD",
+      directionalConclusion: status === "INSUFFICIENT_DATA" ? "INSUFFICIENT_DATA" : "WITHHELD",
+      agreementState: "INSUFFICIENT_DATA",
+      withholdingReasons: [reason],
       providerId: MIF_PROVIDER_ID,
       providerSymbol,
       primaryTimeframe,
@@ -326,7 +393,7 @@ export function assessMifDeepTechnicalIntelligence(
         isCalibratedProbability: false,
         analyticalReferenceOnly: true,
       },
-      capabilityMatrix: capabilityMatrix(providerSymbol,assessmentTimestamp,null),
+      capabilityMatrix: capabilityMatrix(providerSymbol, assessmentTimestamp, null, evaluationScope).matrix,
       evidenceQuality: "INSUFFICIENT_DATA",
       supportingEvidence: [],
       contradictingEvidence: [],
@@ -356,17 +423,61 @@ export function assessMifDeepTechnicalIntelligence(
   if (!providerSymbol || !primaryTimeframe) {
     return empty("BLOCKED", "identity required", ["providerSymbol", "primaryTimeframe"]);
   }
+  if (!policyCheck.ok) {
+    return empty("BLOCKED", `invalid_policy:${policyCheck.reasons.join(",")}`, ["policy"]);
+  }
+  if (instrument && String(instrument.providerSymbol || "").trim().toUpperCase() !== providerSymbol) {
+    return empty("BLOCKED", "instrument_symbol_mismatch", ["instrument"]);
+  }
   if (!bundles.length) {
     return empty("INSUFFICIENT_DATA", "no_timeframe_bundles", ["timeframeBundles"]);
   }
 
-  const snapshots = bundles.map((b) => snapshotFromBundle(b, providerSymbol));
-  const primaryBundle =
-    bundles.find((b) => String(b.timeframe).toUpperCase() === primaryTimeframe)
-    ?? bundles[0]!;
-  const primarySnapshot =
-    snapshots.find((s) => s.timeframe === String(primaryBundle.timeframe).toUpperCase())
-    ?? snapshots[0]!;
+  const snapshots = bundles.map((b) => snapshotFromBundle(b, providerSymbol, assessmentTimestamp, evaluationScope));
+  const primaryMatches = bundles.filter((b) => String(b.timeframe).toUpperCase() === primaryTimeframe);
+  if (primaryMatches.length === 0) {
+    return empty("INSUFFICIENT_DATA", "mandatory_primary_timeframe_missing", ["primaryTimeframe"]);
+  }
+  if (primaryMatches.length > 1) {
+    const identities = new Set(primaryMatches.map((b) => idHash({
+      timeframe: b.timeframe,
+      structure: b.marketStructure?.assessmentId ?? null,
+      regime: b.regime?.assessmentId ?? null,
+      momentum: b.momentum?.assessmentId ?? null,
+    })));
+    if (identities.size > 1) {
+      return empty("BLOCKED", "conflicting_primary_timeframe_bundles", ["primaryTimeframe"]);
+    }
+  }
+  const primaryBundle = primaryMatches[0]!;
+  const primarySnapshot = snapshots.find((s) => s.timeframe === primaryTimeframe);
+  if (!primarySnapshot) {
+    return empty("INSUFFICIENT_DATA", "mandatory_primary_timeframe_missing", ["primaryTimeframe"]);
+  }
+  const foreignSource = bundles.some((bundle) => [
+    bundle.integrity,
+    bundle.marketStructure,
+    bundle.regime,
+    bundle.momentum,
+    bundle.supportResistance,
+    bundle.liquidityReference,
+    bundle.buyerSellerPressure,
+    bundle.chartPatterns,
+    bundle.fibonacci,
+    bundle.harmonic,
+    bundle.unified,
+  ].some((source) => {
+    if (!source || typeof source !== "object") return false;
+    const symbol = String((source as { providerSymbol?: string }).providerSymbol || "").trim().toUpperCase();
+    const provider = String((source as { providerId?: string }).providerId || "").trim().toUpperCase();
+    const timeframe = String((source as { timeframe?: string }).timeframe || "").trim().toUpperCase();
+    return (symbol && symbol !== providerSymbol)
+      || (provider && provider !== MIF_PROVIDER_ID)
+      || (timeframe && timeframe !== String(bundle.timeframe).toUpperCase());
+  }));
+  if (foreignSource) {
+    return empty("BLOCKED", "cross_symbol_or_provider_source", ["providerSymbol"]);
+  }
 
   const mappedTrend = mapDeepTechnicalTrendRegime({
     regime: primaryBundle.regime,
@@ -379,6 +490,7 @@ export function assessMifDeepTechnicalIntelligence(
     minFrames: policy.minMtfFrames,
   });
 
+  // Mixed, opposing, or insufficient alignment cannot cast a higher-timeframe vote.
   const mtfDirection: HfmDeepTechnicalTrendDirection =
     mtfMapped.alignment === "FULL_BULLISH_ALIGNMENT"
     || mtfMapped.alignment === "PARTIAL_BULLISH_ALIGNMENT"
@@ -386,54 +498,84 @@ export function assessMifDeepTechnicalIntelligence(
       : mtfMapped.alignment === "FULL_BEARISH_ALIGNMENT"
         || mtfMapped.alignment === "PARTIAL_BEARISH_ALIGNMENT"
         ? "BEARISH"
-        : mtfMapped.higher !== "UNKNOWN"
-          ? mtfMapped.higher
-          : "UNKNOWN";
+        : "UNKNOWN";
 
   const displacementCounted =
     !!primaryBundle.priceDisplacement
     && primaryBundle.priceDisplacement.status !== "INSUFFICIENT_DATA"
     && primaryBundle.priceDisplacement.status !== "BLOCKED";
 
+  const structureDecision = structureApplicability(primaryBundle, providerSymbol);
+  const regimeDecision = regimeApplicability(primaryBundle, providerSymbol);
+  const momentumDecision = momentumApplicability(primaryBundle, providerSymbol);
+  const pressureDecision = pressureApplicability(
+    primaryBundle,
+    providerSymbol,
+    Math.floor(Date.parse(assessmentTimestamp) / 1000),
+  );
+  const chartDecision = chartPatternApplicability(primaryBundle, providerSymbol);
+  const structureBias = String(primaryBundle.marketStructure?.bias || "").toUpperCase();
+  const structureDirection: HfmDeepTechnicalTrendDirection = !structureDecision.eligible
+    ? "UNKNOWN"
+    : structureBias === "BULLISH"
+      ? "BULLISH"
+      : structureBias === "BEARISH"
+        ? "BEARISH"
+        : structureBias === "RANGING"
+          ? "NEUTRAL"
+          : "UNKNOWN";
+  const regimeRaw = String(primaryBundle.regime?.direction || "").toUpperCase();
+  const regimeDirection: HfmDeepTechnicalTrendDirection = !regimeDecision.eligible
+    ? "UNKNOWN"
+    : regimeRaw === "UP"
+      ? "BULLISH"
+      : regimeRaw === "DOWN"
+        ? "BEARISH"
+        : regimeRaw === "NEUTRAL"
+          ? "NEUTRAL"
+          : "UNKNOWN";
+  const mtfStatus = String(input.mtfRelationships?.status || "").toUpperCase();
+  const mtfApplicable = !!input.mtfRelationships
+    && input.mtfRelationships.providerId === MIF_PROVIDER_ID
+    && String(input.mtfRelationships.providerSymbol || "").trim().toUpperCase() === providerSymbol
+    && !!mtfMapped.mtfAssessmentId
+    && !!input.mtfRelationships.inputIdentity
+    && (mtfStatus === "VALID" || mtfStatus === "WARNING");
   const pressure = primaryBundle.buyerSellerPressure;
-  const eligiblePressure = currentPressureVote(pressure, providerSymbol, primaryBundle.timeframe, Math.floor(Date.parse(assessmentTimestamp) / 1000)) ? pressure : null;
+  const eligiblePressure = pressureDecision.eligible ? pressure : null;
   const confluence = computeDeepTechnicalConfluence({
     policy,
-    structureDirection: mappedTrend.direction === "MIXED"
-      ? "MIXED"
-      : (primaryBundle.marketStructure?.bias === "BULLISH"
-        ? "BULLISH"
-        : primaryBundle.marketStructure?.bias === "BEARISH"
-          ? "BEARISH"
-          : primaryBundle.marketStructure?.bias === "RANGING"
-            ? "NEUTRAL"
-            : mappedTrend.direction),
-    structureIds: primaryBundle.marketStructure ? [primaryBundle.marketStructure.assessmentId] : [],
-    regimeDirection: mappedTrend.direction,
-    regimeIds: primaryBundle.regime ? [primaryBundle.regime.assessmentId] : [],
-    mtfDirection,
-    mtfIds: mtfMapped.mtfAssessmentId ? [mtfMapped.mtfAssessmentId] : [],
-    levelsDirection: levelsDir(
-      primaryBundle.supportResistance,
-      primaryBundle.marketStructure?.bias,
-    ),
+    structureDirection,
+    structureIds: structureDecision.eligible && primaryBundle.marketStructure
+      ? [primaryBundle.marketStructure.assessmentId]
+      : [],
+    regimeDirection,
+    regimeIds: regimeDecision.eligible && primaryBundle.regime ? [primaryBundle.regime.assessmentId] : [],
+    mtfDirection: mtfApplicable ? mtfDirection : "UNKNOWN",
+    mtfIds: mtfApplicable && mtfMapped.mtfAssessmentId ? [mtfMapped.mtfAssessmentId] : [],
+    levelsDirection: levelsDir(),
     levelsIds: [
       primaryBundle.supportResistance?.assessmentId,
       primaryBundle.liquidityReference?.assessmentId,
     ].filter((x): x is string => !!x),
-    patternsDirection: patternDirFromChart(primaryBundle.chartPatterns),
+    patternsDirection: chartDecision.eligible ? patternDirFromChart(primaryBundle.chartPatterns) : "UNKNOWN",
     patternsIds: [
-      primaryBundle.chartPatterns?.assessmentId,
+      chartDecision.eligible ? primaryBundle.chartPatterns?.assessmentId : null,
       primaryBundle.harmonic?.assessmentId,
       primarySnapshot.unifiedAssessmentId,
       primaryBundle.fibonacci?.assessmentId,
     ].filter((x): x is string => !!x),
-    momentumDirection: momentumDir(primaryBundle.momentum?.direction),
-    momentumIds: primaryBundle.momentum ? [primaryBundle.momentum.assessmentId] : [],
+    momentumDirection: momentumDecision.eligible ? momentumDir(primaryBundle.momentum?.direction) : "UNKNOWN",
+    momentumIds: momentumDecision.eligible && primaryBundle.momentum ? [primaryBundle.momentum.assessmentId] : [],
     pressureDirection: eligiblePressure ? pressureDir(eligiblePressure.dominantSide) : "UNKNOWN",
     pressureIds: eligiblePressure ? [eligiblePressure.assessmentId] : [],
     pressureSharesCandleBodyGroup: true,
     displacementCountedInCandleBody: displacementCounted,
+    regimeSharesStructureDirection:
+      structureDecision.eligible
+      && regimeDecision.eligible
+      && (structureDirection === "BULLISH" || structureDirection === "BEARISH")
+      && regimeDirection === structureDirection,
   });
 
   const provisional = primarySnapshot.candleStatus === "FORMING_CANDLE"
@@ -450,28 +592,64 @@ export function assessMifDeepTechnicalIntelligence(
     status = "INSUFFICIENT_DATA";
   }
 
+  const countedDirs = confluence.families.filter((f) => f.counted).map((f) => f.direction);
+  const bullVotes = countedDirs.filter((d) => d === "BULLISH").length;
+  const bearVotes = countedDirs.filter((d) => d === "BEARISH").length;
+  const countedDirection: HfmDeepTechnicalTrendDirection =
+    bullVotes > 0 && bearVotes > 0
+      ? "MIXED"
+      : bullVotes > bearVotes
+        ? "BULLISH"
+        : bearVotes > bullVotes
+          ? "BEARISH"
+          : countedDirs.length
+            ? "NEUTRAL"
+            : "UNKNOWN";
+  const analyticalDirection: HfmDeepTechnicalTrendDirection | "WITHHELD" =
+    countedDirection === "BULLISH" || countedDirection === "BEARISH"
+      ? countedDirection
+      : countedDirs.length === 0
+        ? "WITHHELD"
+        : countedDirection;
+  const directionalConclusion = analyticalDirection === "BULLISH" || analyticalDirection === "BEARISH"
+    ? "SUPPORTED"
+    : countedDirs.length === 0
+      ? "INSUFFICIENT_DATA"
+      : "WITHHELD";
+  const reference = analyticalDirection === "BULLISH" || analyticalDirection === "BEARISH"
+    ? analyticalDirection
+    : null;
+
   const supporting: string[] = [];
   const contradicting: string[] = [];
+  const omitted: string[] = [];
   for (const f of confluence.families) {
-    if (f.counted && f.direction === "BULLISH") {
-      supporting.push(`${f.family}:${f.direction}`);
-    } else if (f.counted && f.direction === "BEARISH") {
-      supporting.push(`${f.family}:${f.direction}`);
+    if (f.counted && reference && f.direction === reference) {
+      supporting.push(`${f.family}:${f.direction}:${f.inputDependencyGroup}`);
+    } else if (f.counted && reference && f.direction !== reference) {
+      contradicting.push(`${f.family}:${f.direction}:${f.inputDependencyGroup}`);
+    } else if (f.counted) {
+      supporting.push(`${f.family}:${f.direction}:no_declared_winner`);
+      if (f.direction === "BEARISH") contradicting.push(`${f.family}:${f.direction}:opposing_side`);
     }
-    if (f.skipReason) contradicting.push(`${f.family}:skipped:${f.skipReason}`);
+    if (f.skipReason) omitted.push(`${f.family}:omitted:${f.skipReason}`);
   }
   if (mtfMapped.conflictingTimeframes.length) {
     contradicting.push(`mtf_conflict:${mtfMapped.conflictingTimeframes.join(",")}`);
   }
   const pressureClass = primaryBundle.buyerSellerPressure?.dataClassification;
   if (pressureClass && pressureClass !== "DIRECTLY_MEASURED") {
-    supporting.push(`pressure_classification=${pressureClass}`);
+    omitted.push(`pressure_classification=${pressureClass}`);
   }
 
+  const independent = confluence.coverage?.independentDependencyGroupCount ?? 0;
   let evidenceQuality: HfmDeepTechnicalEvidenceQuality = "MODERATE";
-  if (status === "INSUFFICIENT_DATA") evidenceQuality = "INSUFFICIENT_DATA";
-  else if (status === "VALID" && confluence.grade === "STRONG") evidenceQuality = "HIGH";
-  else if (confluence.grade === "INSUFFICIENT_DATA" || status === "DEGRADED") evidenceQuality = "LOW";
+  if (status === "INSUFFICIENT_DATA" || directionalConclusion === "INSUFFICIENT_DATA") evidenceQuality = "INSUFFICIENT_DATA";
+  else if (status === "VALID" && confluence.grade === "STRONG" && independent >= 2 && directionalConclusion === "SUPPORTED") {
+    evidenceQuality = "HIGH";
+  } else if (confluence.grade === "INSUFFICIENT_DATA" || status === "DEGRADED" || independent < 2) {
+    evidenceQuality = "LOW";
+  }
 
   const missingInputs: string[] = [];
   if (!input.mtfRelationships) missingInputs.push("mtfRelationships");
@@ -479,20 +657,64 @@ export function assessMifDeepTechnicalIntelligence(
     for (const m of s.missingInputs) missingInputs.push(`${s.timeframe}:${m}`);
   }
 
+  const capabilities = capabilityMatrix(providerSymbol, assessmentTimestamp, primaryBundle, evaluationScope);
   const id = idHash({
     contractId: MIF_DEEP_TECHNICAL_CONTRACT_ID,
+    contractVersion: MIF_DEEP_TECHNICAL_CONTRACT_VERSION,
+    engineVersion: MIF_DEEP_TECHNICAL_ENGINE_VERSION,
+    policyHash: policyCheck.policyHash,
+    providerId: MIF_PROVIDER_ID,
     providerSymbol,
+    instrument: instrument?.providerSymbol ?? null,
     primaryTimeframe,
+    evaluationScope,
+    cutoff: suppliedCutoff,
     model: MIF_DEEP_TECHNICAL_MODEL_VERSION,
-    snaps: snapshots.map((s) => ({
-      tf: s.timeframe,
-      struct: s.structureAssessmentId,
-      regime: s.regimeLabel,
-      pressure: s.pressureAssessmentId,
-    })),
+    snaps: [...snapshots].sort((a, b) => a.timeframe.localeCompare(b.timeframe)).map((s) => {
+      const bundle = bundles.find((b) => String(b.timeframe).toUpperCase() === s.timeframe);
+      return {
+        tf: s.timeframe,
+        struct: s.structureAssessmentId,
+        regime: s.regimeLabel,
+        momentum: s.momentumAssessmentId,
+        pressure: s.pressureAssessmentId,
+        fib: s.fibonacciAssessmentId,
+        harmonic: s.harmonicAssessmentId,
+        quality: bundle?.integrity?.inputIdentity ?? null,
+        graph: bundle?.marketStructure?.canonicalSwingGraph?.graphIdentity ?? null,
+        structureInput: bundle?.marketStructure?.inputIdentity ?? null,
+        regimeInput: bundle?.regime?.inputIdentity ?? null,
+        momentumInput: bundle?.momentum?.inputIdentity ?? null,
+        pressureInput: bundle?.buyerSellerPressure?.inputIdentity ?? null,
+        chartInput: bundle?.chartPatterns?.inputIdentity ?? null,
+        fibInput: bundle?.fibonacci?.inputIdentity ?? null,
+        harmonicInput: bundle?.harmonic?.inputIdentity ?? null,
+        sourceObservationDigest: bundle?.sourceObservationDigest ?? null,
+        fibRevision: bundle?.fibonacci?.evidence?.levelSetId ?? bundle?.fibonacci?.evidence?.sourceDigest ?? null,
+        harmonicCutoff: bundle?.harmonic?.evidence?.cutoff ?? null,
+        harmonicDigest: bundle?.harmonic?.evidence?.assessmentId ?? null,
+      };
+    }),
     mtf: mtfMapped.mtfAssessmentId,
-    confluence: confluence.grade,
-    // P12-F011: bind the referenced Unified / A9 evidence into the consumer digest.
+    momentumDirection: primaryBundle.momentum?.direction ?? null,
+    structureStatus: primaryBundle.marketStructure?.status ?? null,
+    regimeStatus: primaryBundle.regime?.status ?? null,
+    votes: confluence.families.map((f) => ({
+      family: f.family,
+      direction: f.direction,
+      counted: f.counted,
+      group: f.inputDependencyGroup,
+      weight: f.weight,
+      skip: f.skipReason,
+      sources: f.sourceAssessmentIds,
+    })),
+    score: confluence.directionalScore,
+    grade: confluence.grade,
+    coverage: confluence.coverage ?? null,
+    analyticalDirection,
+    capabilities: capabilities.matrix,
+    harmonicOutcome: capabilities.harmonicOutcome,
+    latestRequiredUsableTimeSec: latestRequiredUsableTimeSec(primaryBundle.marketStructure),
     unifiedInput: primarySnapshot.unifiedEvidence?.verified ? primarySnapshot.unifiedEvidence.inputIdentity : null,
     chartPatternAuthority: primaryBundle.chartPatterns?.causalAuthority?.assessmentId ?? null,
   });
@@ -501,8 +723,23 @@ export function assessMifDeepTechnicalIntelligence(
     contractId: MIF_DEEP_TECHNICAL_CONTRACT_ID,
     contractVersion: MIF_DEEP_TECHNICAL_CONTRACT_VERSION,
     scope: "phase06-deep-technical-intelligence",
-    assessmentId: input.assessmentId ?? `dti:${id.slice(0, 16)}`,
+    assessmentId: `dti:${id}`,
     inputIdentity: id,
+    requestCorrelationId,
+    evaluationScope,
+    decisionIdentity: id,
+    policyHash: policyCheck.policyHash,
+    analyticalDirection,
+    directionalConclusion,
+    agreementState: confluence.coverage?.agreementClassification ?? "INSUFFICIENT_DATA",
+    capabilityReasons: capabilities.reasons,
+    harmonicOutcome: capabilities.harmonicOutcome,
+    omittedEvidence: omitted,
+    latestRequiredUsableTimeSec: latestRequiredUsableTimeSec(primaryBundle.marketStructure),
+    sourceObservationDigest: primaryBundle.sourceObservationDigest ?? null,
+    withholdingReasons: directionalConclusion === "SUPPORTED"
+      ? (independent < 2 ? ["SINGLE_INDEPENDENT_SOURCE"] : [])
+      : ["DIRECTIONAL_CONCLUSION_WITHHELD", ...(confluence.coverage?.limitationReasons ?? [])],
     providerId: MIF_PROVIDER_ID,
     providerSymbol,
     primaryTimeframe,
@@ -515,7 +752,7 @@ export function assessMifDeepTechnicalIntelligence(
     assessmentTimestamp,
     status,
     provisional,
-    overallTrendDirection: mappedTrend.direction,
+    overallTrendDirection: analyticalDirection === "WITHHELD" ? "UNKNOWN" : analyticalDirection,
     overallTrendStrength: mappedTrend.strength,
     overallRegimeLabel: mappedTrend.label,
     primarySnapshot,
@@ -534,7 +771,7 @@ export function assessMifDeepTechnicalIntelligence(
       doesNotAverageConflictingFrames: true,
     },
     confluence,
-    capabilityMatrix: capabilityMatrix(providerSymbol,assessmentTimestamp,primaryBundle),
+    capabilityMatrix: capabilities.matrix,
     evidenceQuality,
     supportingEvidence: supporting,
     contradictingEvidence: contradicting,

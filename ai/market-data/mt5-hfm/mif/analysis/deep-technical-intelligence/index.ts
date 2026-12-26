@@ -6,3 +6,4 @@ export * from "./map-regime-labels.js";
 export * from "./map-mtf-alignment.js";
 export * from "./compute-technical-confluence.js";
 export * from "./assess-deep-technical-intelligence.js";
+export * from "./source-applicability.js";

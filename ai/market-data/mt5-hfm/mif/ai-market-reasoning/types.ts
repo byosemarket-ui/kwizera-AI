@@ -149,6 +149,23 @@ export interface MifAiReasoningContext {
     explanation: string | null;
   } | null;
   contextSummary: Record<string, unknown> | null;
+  /** Bounded DTI projection for source-grounded reasoning. Not a probability. */
+  deepTechnical?: {
+    assessmentId: string;
+    inputIdentity: string;
+    primaryTimeframe: string;
+    evaluationScope: string | null;
+    analyticalDirection: string | null;
+    directionalConclusion: string | null;
+    agreementState: string | null;
+    confluenceGrade: string;
+    directionalScore: number | null;
+    coverage: number | null;
+    singleSourceLimitation: boolean;
+    harmonicOutcome: string | null;
+    withholdingReasons: readonly string[];
+    isWinProbability: false;
+  } | null;
   knownLimitations: readonly string[];
   placesOrders: false;
   mutatesBroker: false;

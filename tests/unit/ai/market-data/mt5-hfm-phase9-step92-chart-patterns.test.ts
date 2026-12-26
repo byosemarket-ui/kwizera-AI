@@ -309,7 +309,37 @@ describe("P92 F018 F004 UME", () => {
 
 describe("P92 F005 DTI F019 B10", () => {
   it("CONFIRMED DT influences DTI BEARISH", () => {
-    const chart = assess(doubleTopSeries({ breakout: true }));
+    const series = doubleTopSeries({ breakout: true }).map((row) => {
+      const closeTimeSec = row.closeTimeSec ?? row.openTimeSec + 3600;
+      const iso = new Date(closeTimeSec * 1000).toISOString();
+      return {
+        ...row,
+        timebase: "UTC" as const,
+        timezoneOffsetSec: 0,
+        receivedAt: iso,
+        availableAt: iso,
+        openTimeUtc: row.openTimeSec,
+        availableAtUtcSec: closeTimeSec,
+        revisionAvailabilityAuthority: "SYSTEM_FIRST_SEEN",
+        materialRevisionId: 1,
+      };
+    });
+    const integrity = validQuality(series);
+    const quality = { kind: "step1-data-integrity" as const, assessment: integrity };
+    const marketStructure = assessMifMarketStructure({
+      candles: series,
+      providerSymbol: "XAUUSD",
+      timeframe: "H1",
+      quality,
+      assessmentTimestamp: "2030-01-01T00:00:00.000Z",
+    });
+    const chart = assess(series, {
+      requireCanonicalGraph: true,
+      marketStructure,
+      quality,
+      admissionMode: "strict",
+      requireAsOfApplicability: true,
+    });
     const dti = assessMifDeepTechnicalIntelligence({
       providerSymbol: "XAUUSD",
       primaryTimeframe: "H1",
@@ -317,8 +347,8 @@ describe("P92 F005 DTI F019 B10", () => {
       timeframeBundles: [{
         timeframe: "H1",
         tipCandleState: "CLOSED",
-        integrity: null,
-        marketStructure: null,
+        integrity,
+        marketStructure,
         supportResistance: null,
         liquidityReference: null,
         momentum: null,
@@ -330,13 +360,13 @@ describe("P92 F005 DTI F019 B10", () => {
         harmonic: null,
         unified: null,
         candlestickPatternIds: [],
-      } as never],
+      }],
     });
+    expect(chart.causalAuthority?.eligible).toBe(true);
+    expect(chart.detections.some((d) => d.patternType === "DOUBLE_TOP" && d.lifecycle === "CONFIRMED")).toBe(true);
     const fam = dti.confluence.families.find((x) => x.family === "PATTERNS_FIB_HARMONIC");
-    expect(fam?.direction === "BEARISH" || fam?.direction === "UNKNOWN").toBe(true);
-    if (chart.detections.some((d) => d.patternType === "DOUBLE_TOP" && d.lifecycle === "CONFIRMED")) {
-      expect(fam?.direction).toBe("BEARISH");
-    }
+    expect(fam?.direction).toBe("BEARISH");
+    expect(fam?.counted).toBe(true);
   });
   it("B10 mixed FORMING DB + CONFIRMED DT still candidates", () => {
     const confirmed = assess(doubleTopSeries({ breakout: true }));

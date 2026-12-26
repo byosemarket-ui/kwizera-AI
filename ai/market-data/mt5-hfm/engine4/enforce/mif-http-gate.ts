@@ -75,6 +75,13 @@ export interface MifHttpAnalyticalGate {
   /** Bars the caller may analyze. Forming tips are omitted when enforcement is active. */
   closedSeries: MifHttpClosedSeries[];
   formingTipExcluded: boolean;
+  /** Per-timeframe admission status. Aggregate quality remains bound to the primary timeframe. */
+  timeframeQualities: readonly { timeframe: string; status: E4QualityStatus; primary: boolean }[];
+  /** Worst required-timeframe status, attributed separately from the primary quality identity. */
+  aggregateQuality: {
+    status: E4QualityStatus;
+    offendingTimeframes: readonly string[];
+  };
 }
 
 function statusRank(status: E4QualityStatus): number {
@@ -233,6 +240,8 @@ export function evaluateMifHttpAnalyticalGate(input: {
   expectedSnapshotHash?: string | null;
   nowMs?: number;
   env?: NodeJS.ProcessEnv | Record<string, string | undefined>;
+  /** When set, quality identity binds to this primary timeframe rather than request order. */
+  primaryTimeframe?: string | null;
 }): MifHttpAnalyticalGate {
   const symbol = String(input.symbol || "").trim().toUpperCase();
   const required = (input.timeframes.length ? input.timeframes : input.series.map((s) => s.timeframe))
@@ -250,6 +259,7 @@ export function evaluateMifHttpAnalyticalGate(input: {
   let formation: E4CandleFormationState = "closed";
   let tipExcluded = false;
   const closedSeries: MifHttpClosedSeries[] = [];
+  const timeframeQualities: { timeframe: string; status: E4QualityStatus; primary: boolean }[] = [];
 
   const tfs = required.length ? required : [...byTf.keys()];
   if (!tfs.length) {
@@ -262,6 +272,7 @@ export function evaluateMifHttpAnalyticalGate(input: {
     if (!row) {
       rolled = worse(rolled, "UNAVAILABLE");
       formation = "unknown";
+      timeframeQualities.push({ timeframe: tf, status: "UNAVAILABLE", primary: false });
       continue;
     }
     const split = splitSeries(row, input.evidenceKind, nowSec);
@@ -276,6 +287,7 @@ export function evaluateMifHttpAnalyticalGate(input: {
     });
     rolled = worse(rolled, status);
     closedSeries.push({ timeframe: tf, bars: split.closed });
+    timeframeQualities.push({ timeframe: tf, status, primary: false });
   }
 
   const identityPayload = {
@@ -291,19 +303,35 @@ export function evaluateMifHttpAnalyticalGate(input: {
   };
   const snapshotHash = createHash("sha256").update(JSON.stringify(identityPayload)).digest("hex");
   const sourceId = String(input.sourceId || `mif-http:${input.evidenceKind}:${symbol}`).trim();
-  const primary = tfs[0] ?? null;
-  const lastClosed = closedSeries[0]?.bars[closedSeries[0].bars.length - 1];
+  const requestedPrimary = String(input.primaryTimeframe || "").trim().toUpperCase();
+  const primary = requestedPrimary || tfs[0] || null;
+  if (requestedPrimary && !tfs.includes(requestedPrimary)) {
+    rolled = worse(rolled, "UNAVAILABLE");
+  }
+  const primarySeries = closedSeries.find((s) => s.timeframe === primary) ?? null;
+  const lastClosed = primarySeries?.bars[primarySeries.bars.length - 1];
+  for (const row of timeframeQualities) row.primary = row.timeframe === primary;
+  if (requestedPrimary && !timeframeQualities.some((row) => row.timeframe === requestedPrimary)) {
+    timeframeQualities.push({ timeframe: requestedPrimary, status: "UNAVAILABLE", primary: true });
+  }
 
-  let quality: E4QualityResult | null = null;
-  if (symbol && sourceId && rolled !== "UNAVAILABLE") {
+  const primaryStatus: E4QualityStatus = timeframeQualities.find((row) => row.timeframe === primary)?.status
+    ?? (primary ? "UNAVAILABLE" : rolled);
+
+  const qualityFor = (
+    timeframe: string | null,
+    status: E4QualityStatus,
+    lastBar: MifHttpBarEvidence | undefined,
+  ): E4QualityResult | null => {
+    if (!symbol || !sourceId) return null;
     try {
-      quality = createE4QualityResult({
+      return createE4QualityResult({
         dataKind: "candle_series",
         symbol,
-        timeframe: primary,
+        timeframe,
         sourceId,
         evaluatedAtMs: nowMs,
-        findings: findingsFor(rolled),
+        findings: findingsFor(status),
         freshness: {
           snapshotAgeSec: null,
           tickAgeSec: null,
@@ -311,11 +339,11 @@ export function evaluateMifHttpAnalyticalGate(input: {
           tipAgeSec: null,
           quoteFreshnessStatus: null,
           marketSessionState: null,
-          feedAvailability: rolled === "UNAVAILABLE" ? "UNAVAILABLE" : "AVAILABLE",
+          feedAvailability: status === "UNAVAILABLE" ? "UNAVAILABLE" : "AVAILABLE",
           feedProcessStates: [],
         },
         integrity: {
-          ohlcValid: rolled !== "INVALID",
+          ohlcValid: status === "INVALID" ? false : status === "UNAVAILABLE" ? null : true,
           duplicatesDetected: false,
           conflictingRevision: false,
           utcProvenanceTrusted: null,
@@ -327,59 +355,29 @@ export function evaluateMifHttpAnalyticalGate(input: {
           sourceId,
           snapshotHash,
           candleIdentity:
-            lastClosed && finite(lastClosed.time) && primary
+            lastBar && finite(lastBar.time) && timeframe
               ? {
                   symbol,
-                  timeframe: primary,
-                  brokerOpenTimeSec: lastClosed.time,
-                  revisionId: `${primary}:${lastClosed.time}`,
+                  timeframe,
+                  brokerOpenTimeSec: lastBar.time,
+                  revisionId: `${timeframe}:${lastBar.time}`,
                 }
               : null,
         },
       });
     } catch {
-      quality = null;
+      return null;
     }
-  } else if (!symbol) {
-    quality = null;
-  } else if (rolled === "UNAVAILABLE") {
-    try {
-      quality = createE4QualityResult({
-        dataKind: "candle_series",
-        symbol,
-        timeframe: primary,
-        sourceId,
-        evaluatedAtMs: nowMs,
-        findings: findingsFor("UNAVAILABLE"),
-        freshness: {
-          snapshotAgeSec: null,
-          tickAgeSec: null,
-          receiptAgeSec: null,
-          tipAgeSec: null,
-          quoteFreshnessStatus: null,
-          marketSessionState: null,
-          feedAvailability: "UNAVAILABLE",
-          feedProcessStates: [],
-        },
-        integrity: {
-          ohlcValid: null,
-          duplicatesDetected: false,
-          conflictingRevision: false,
-          utcProvenanceTrusted: null,
-          sourceIdPreserved: true,
-          c7Verdict: null,
-        },
-        lineage: { providerId: "HFM_MT5", sourceId, snapshotHash },
-      });
-    } catch {
-      quality = null;
-    }
-  }
+  };
+
+  const quality = !symbol
+    ? null
+    : qualityFor(primary, primaryStatus, lastClosed);
 
   const consumedFormation: E4CandleFormationState =
     formation === "forming" && closedSeries.some((s) => s.bars.length > 0) ? "closed" : formation;
 
-  const outcome = requireE4Capability({
+  let outcome = requireE4Capability({
     quality,
     consumer: "mif_orchestration",
     capability: input.capability || "mif_normal",
@@ -393,6 +391,47 @@ export function evaluateMifHttpAnalyticalGate(input: {
     env: input.env,
   });
 
+  const offendingTimeframes: string[] = [];
+  for (const row of timeframeQualities) {
+    if (!primary || row.timeframe === primary || row.status === "VALID") continue;
+    offendingTimeframes.push(`${row.timeframe}:${row.status}`);
+    if (!outcome.enforcementActive) continue;
+    const secondarySeries = closedSeries.find((series) => series.timeframe === row.timeframe);
+    const secondaryLast = secondarySeries?.bars[secondarySeries.bars.length - 1];
+    const secondaryQuality = qualityFor(row.timeframe, row.status, secondaryLast);
+    const secondaryOutcome = requireE4Capability({
+      quality: secondaryQuality,
+      consumer: "mif_orchestration",
+      capability: input.capability || "mif_normal",
+      expectedSymbol: input.expectedSymbol ?? symbol,
+      expectedSourceId: secondaryQuality ? sourceId : null,
+      expectedTimeframe: row.timeframe,
+      expectedSnapshotHash: input.expectedSnapshotHash ?? null,
+      candleFormation: secondaryQuality ? consumedFormation : "unknown",
+      mifNativeStatus: input.mifNativeStatus,
+      nowMs,
+      env: input.env,
+    });
+    if (!secondaryOutcome.allowed && outcome.allowed) {
+      outcome = {
+        ...secondaryOutcome,
+        reasonCodes: [
+          ...secondaryOutcome.reasonCodes,
+          `E4_SECONDARY_TIMEFRAME:${row.timeframe}:${row.status}`,
+        ],
+        userExplanation: `${secondaryOutcome.userExplanation} Offending timeframe ${row.timeframe} is ${row.status}.`,
+      };
+    } else if (!secondaryOutcome.allowed) {
+      outcome = {
+        ...outcome,
+        reasonCodes: [
+          ...outcome.reasonCodes,
+          `E4_SECONDARY_TIMEFRAME:${row.timeframe}:${row.status}`,
+        ],
+      };
+    }
+  }
+
   const exposeClosed = outcome.enforcementActive ? closedSeries : input.series.map((s) => ({
     timeframe: String(s.timeframe || "").trim().toUpperCase(),
     bars: [...s.bars],
@@ -405,6 +444,11 @@ export function evaluateMifHttpAnalyticalGate(input: {
     candleFormation: consumedFormation,
     closedSeries: exposeClosed,
     formingTipExcluded: outcome.enforcementActive && tipExcluded,
+    timeframeQualities,
+    aggregateQuality: {
+      status: rolled,
+      offendingTimeframes,
+    },
   };
 }
 
@@ -416,6 +460,8 @@ export function mifAnalyticalRefusalBody(gate: MifHttpAnalyticalGate): Record<st
       message: gate.outcome.userExplanation,
     },
     e4Quality: gate.qualityWire,
+    e4TimeframeQualities: gate.timeframeQualities,
+    e4AggregateQuality: gate.aggregateQuality,
     e4Policy: gate.outcome.wire,
     decision: gate.outcome.decision,
     reasonCodes: gate.outcome.reasonCodes,
@@ -517,5 +563,10 @@ export function evaluateStoredMifClaimGate(input: {
     candleFormation: formation,
     closedSeries: [],
     formingTipExcluded: false,
+    timeframeQualities: [],
+    aggregateQuality: {
+      status: mapped ?? "UNAVAILABLE",
+      offendingTimeframes: [],
+    },
   };
 }

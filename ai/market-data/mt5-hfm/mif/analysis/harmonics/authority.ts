@@ -268,6 +268,31 @@ export function verifiedHarmonicProof(proof?: HarmonicEvidence): boolean {
   return assessmentId === "har:" + harmonicDigest(body);
 }
 
+/**
+ * Assessment authenticity for a strict evaluation class.
+ * A verified applicable assessment with zero detections is a successful NO_MATCH,
+ * not a confirmed directional harmonic. Directional consumers must still use
+ * applicableHarmonic / harmonicDetectionEligible.
+ */
+export function applicableHarmonicAssessment(
+  a: MifHarmonicAssessment | null | undefined,
+  evaluation: "LIVE" | "HISTORICAL_AS_OF",
+  symbol?: string,
+  tf?: string,
+  at?: string,
+) {
+  if (!a?.evidence?.eligible || a.evidence.evaluation !== evaluation || a.contractId !== "kwizera.mif.harmonic-patterns.v2" ||
+      a.providerId !== "HFM_MT5" || a.contractVersion !== "2.0.0" || a.engineId !== "mif-harmonic-patterns" ||
+      a.engineVersion !== "2.0.0" || !["VALID", "WARNING"].includes(a.status)) return false;
+  const { assessmentId, ...body } = a.evidence;
+  return body.symbol === a.providerSymbol && body.timeframe === a.timeframe && body.status === a.status &&
+    harmonicDigest(body.quality) === harmonicDigest(a.qualityRef) &&
+    body.symbol === (symbol ?? a.providerSymbol) && body.timeframe === (tf ?? a.timeframe) &&
+    body.cutoff === parseConsumerAsOfSec(at ?? a.assessmentTimestamp) && harmonicDigest(body) === a.inputIdentity &&
+    assessmentId === "har:" + a.inputIdentity && assessmentId === a.assessmentId &&
+    harmonicDigest(body.detections) === harmonicDigest(a.detections.filter((d) => d.eligible && d.prz.convergenceOk && d.lifecycle === "CONFIRMED"));
+}
+
 export function applicableHarmonic(
   a: MifHarmonicAssessment | null | undefined,
   symbol?: string,

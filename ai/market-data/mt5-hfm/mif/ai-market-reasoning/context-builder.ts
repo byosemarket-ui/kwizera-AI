@@ -308,6 +308,20 @@ export function buildMifAiReasoningContext(
   }
   knownLimitationsRaw.push("rankingScore≠probability");
   knownLimitationsRaw.push("AI_must_not_invent_prices_or_evidence_ids");
+  if (!r.deepTechnicalIntelligence) {
+    knownLimitationsRaw.push("deepTechnicalIntelligence=MISSING");
+  } else {
+    knownLimitationsRaw.push("DTI_confluence_is_not_win_probability");
+    if (r.deepTechnicalIntelligence.confluence.singleSourceLimitation === true) {
+      knownLimitationsRaw.push("DTI_SINGLE_INDEPENDENT_SOURCE_is_not_full_confluence");
+    }
+    if (r.deepTechnicalIntelligence.directionalConclusion && r.deepTechnicalIntelligence.directionalConclusion !== "SUPPORTED") {
+      knownLimitationsRaw.push(`DTI_directionalConclusion=${r.deepTechnicalIntelligence.directionalConclusion}`);
+    }
+    if (r.deepTechnicalIntelligence.harmonicOutcome === "NO_MATCH") {
+      knownLimitationsRaw.push("DTI_harmonicOutcome=NO_MATCH_not_confirmed_directional");
+    }
+  }
   if (!hasAnyFiniteLevel) {
     knownLimitationsRaw.push("structuredLevels=LEVELS_NOT_PROVIDED");
   }
@@ -421,6 +435,24 @@ export function buildMifAiReasoningContext(
         }
       : null,
     contextSummary: (r.contextSummary as Record<string, unknown>) ?? null,
+    deepTechnical: r.deepTechnicalIntelligence
+      ? {
+          assessmentId: r.deepTechnicalIntelligence.assessmentId,
+          inputIdentity: r.deepTechnicalIntelligence.inputIdentity,
+          primaryTimeframe: r.deepTechnicalIntelligence.primaryTimeframe,
+          evaluationScope: r.deepTechnicalIntelligence.evaluationScope ?? null,
+          analyticalDirection: r.deepTechnicalIntelligence.analyticalDirection ?? r.deepTechnicalIntelligence.overallTrendDirection,
+          directionalConclusion: r.deepTechnicalIntelligence.directionalConclusion ?? null,
+          agreementState: r.deepTechnicalIntelligence.agreementState ?? null,
+          confluenceGrade: r.deepTechnicalIntelligence.confluence.grade,
+          directionalScore: r.deepTechnicalIntelligence.confluence.directionalScore,
+          coverage: r.deepTechnicalIntelligence.confluence.coverage?.configuredCoverage ?? null,
+          singleSourceLimitation: r.deepTechnicalIntelligence.confluence.singleSourceLimitation === true,
+          harmonicOutcome: r.deepTechnicalIntelligence.harmonicOutcome ?? null,
+          withholdingReasons: r.deepTechnicalIntelligence.withholdingReasons ?? [],
+          isWinProbability: false as const,
+        }
+      : null,
     knownLimitations,
   };
 

@@ -86,8 +86,20 @@ export function HfmDeepTechnicalIntelligencePanel(props: {
           <dd>{fmt(assessment?.overallRegimeLabel)}</dd>
         </div>
         <div>
+          <dt>Primary timeframe</dt>
+          <dd>{fmt(assessment?.primaryTimeframe)}</dd>
+        </div>
+        <div>
           <dt>Direction</dt>
-          <dd>{fmt(assessment?.overallTrendDirection)}</dd>
+          <dd>{fmt(assessment?.analyticalDirection ?? assessment?.overallTrendDirection)}</dd>
+        </div>
+        <div>
+          <dt>Directional conclusion</dt>
+          <dd>{fmt(assessment?.directionalConclusion)}</dd>
+        </div>
+        <div>
+          <dt>Harmonic outcome</dt>
+          <dd>{fmt(assessment?.harmonicOutcome)}</dd>
         </div>
         <div>
           <dt>Strength</dt>
@@ -120,6 +132,10 @@ export function HfmDeepTechnicalIntelligencePanel(props: {
         <div>
           <dt>Evidence quality</dt>
           <dd>{fmt(assessment?.evidenceQuality)}</dd>
+        </div>
+        <div>
+          <dt>Coverage limitation</dt>
+          <dd>{confluence?.singleSourceLimitation === true ? "SINGLE_INDEPENDENT_SOURCE" : fmt((confluence?.coverage as Record<string, unknown> | undefined)?.agreementClassification)}</dd>
         </div>
         <div>
           <dt>Candle status</dt>
@@ -175,7 +191,7 @@ export function HfmDeepTechnicalIntelligencePanel(props: {
 
       {Array.isArray(assessment?.contradictingEvidence) && (assessment!.contradictingEvidence as string[]).length ? (
         <details className="hap-dti-evidence">
-          <summary>Conflicting / skipped</summary>
+          <summary>Contradicting evidence</summary>
           <ul>
             {(assessment!.contradictingEvidence as string[]).slice(0, 12).map((e) => (
               <li key={e}>{e}</li>

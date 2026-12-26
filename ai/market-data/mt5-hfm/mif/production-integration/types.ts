@@ -210,6 +210,8 @@ export interface MifProductionIntegrationResult extends MifSafetyFlags {
   timeframeSnapshots: readonly MifProductionTfAssessmentSnapshot[];
   mtfStatus: string | null;
   mtfRelation: string | null;
+  /** Typed DTI delivery. Null only when the pipeline withheld assessment before DTI. */
+  deepTechnicalIntelligence?: import("../analysis/deep-technical-intelligence/types.js").MifDeepTechnicalIntelligenceAssessment | null;
   eligibility: readonly MifStrategyEligibilityResult[];
   detection: MifOpportunityDetectionRunResult | null;
   candidateCount: number;
