@@ -491,14 +491,19 @@ export function assessMifDeepTechnicalIntelligence(
   });
 
   // Mixed, opposing, or insufficient alignment cannot cast a higher-timeframe vote.
-  const mtfDirection: HfmDeepTechnicalTrendDirection =
-    mtfMapped.alignment === "FULL_BULLISH_ALIGNMENT"
-    || mtfMapped.alignment === "PARTIAL_BULLISH_ALIGNMENT"
-      ? "BULLISH"
-      : mtfMapped.alignment === "FULL_BEARISH_ALIGNMENT"
-        || mtfMapped.alignment === "PARTIAL_BEARISH_ALIGNMENT"
-        ? "BEARISH"
-        : "UNKNOWN";
+  // A partial alignment with only one known band restates that band and is not independent MTF evidence.
+  const knownMtfBands = [mtfMapped.higher, mtfMapped.intermediate, mtfMapped.lower]
+    .filter((bias) => bias === "BULLISH" || bias === "BEARISH").length;
+  const mtfIndependent = knownMtfBands >= 2;
+  const mtfDirection: HfmDeepTechnicalTrendDirection = !mtfIndependent
+    ? "UNKNOWN"
+    : mtfMapped.alignment === "FULL_BULLISH_ALIGNMENT"
+      || mtfMapped.alignment === "PARTIAL_BULLISH_ALIGNMENT"
+        ? "BULLISH"
+        : mtfMapped.alignment === "FULL_BEARISH_ALIGNMENT"
+          || mtfMapped.alignment === "PARTIAL_BEARISH_ALIGNMENT"
+          ? "BEARISH"
+          : "UNKNOWN";
 
   const displacementCounted =
     !!primaryBundle.priceDisplacement
@@ -668,34 +673,43 @@ export function assessMifDeepTechnicalIntelligence(
     instrument: instrument?.providerSymbol ?? null,
     primaryTimeframe,
     evaluationScope,
-    cutoff: suppliedCutoff,
+    // Historical cutoff is a knowledge boundary. Live request time is not.
+    cutoff: evaluationScope === "HISTORICAL_AS_OF"
+      ? suppliedCutoff
+      : latestRequiredUsableTimeSec(primaryBundle.marketStructure),
     model: MIF_DEEP_TECHNICAL_MODEL_VERSION,
     snaps: [...snapshots].sort((a, b) => a.timeframe.localeCompare(b.timeframe)).map((s) => {
       const bundle = bundles.find((b) => String(b.timeframe).toUpperCase() === s.timeframe);
       return {
         tf: s.timeframe,
-        struct: s.structureAssessmentId,
         regime: s.regimeLabel,
-        momentum: s.momentumAssessmentId,
-        pressure: s.pressureAssessmentId,
-        fib: s.fibonacciAssessmentId,
-        harmonic: s.harmonicAssessmentId,
-        quality: bundle?.integrity?.inputIdentity ?? null,
+        quality: bundle?.integrity?.status ?? null,
+        qualityInput: bundle?.integrity?.inputIdentity ?? null,
         graph: bundle?.marketStructure?.canonicalSwingGraph?.graphIdentity ?? null,
         structureInput: bundle?.marketStructure?.inputIdentity ?? null,
-        regimeInput: bundle?.regime?.inputIdentity ?? null,
-        momentumInput: bundle?.momentum?.inputIdentity ?? null,
-        pressureInput: bundle?.buyerSellerPressure?.inputIdentity ?? null,
-        chartInput: bundle?.chartPatterns?.inputIdentity ?? null,
-        fibInput: bundle?.fibonacci?.inputIdentity ?? null,
-        harmonicInput: bundle?.harmonic?.inputIdentity ?? null,
+        structureStatus: bundle?.marketStructure?.status ?? null,
+        structureBias: bundle?.marketStructure?.bias ?? null,
+        regimeStatus: bundle?.regime?.status ?? null,
+        regimeDirection: bundle?.regime?.direction ?? null,
+        momentumStatus: bundle?.momentum?.status ?? null,
+        momentumDirection: bundle?.momentum?.direction ?? null,
+        pressureStatus: bundle?.buyerSellerPressure?.status ?? null,
+        chartStatus: bundle?.chartPatterns?.status ?? null,
+        fibStatus: bundle?.fibonacci?.status ?? null,
+        harmonicStatus: bundle?.harmonic?.status ?? null,
         sourceObservationDigest: bundle?.sourceObservationDigest ?? null,
         fibRevision: bundle?.fibonacci?.evidence?.levelSetId ?? bundle?.fibonacci?.evidence?.sourceDigest ?? null,
         harmonicCutoff: bundle?.harmonic?.evidence?.cutoff ?? null,
-        harmonicDigest: bundle?.harmonic?.evidence?.assessmentId ?? null,
+        harmonicDetections: bundle?.harmonic?.detections?.length ?? null,
       };
     }),
-    mtf: mtfMapped.mtfAssessmentId,
+    mtf: {
+      alignment: mtfMapped.alignment,
+      higher: mtfMapped.higher,
+      intermediate: mtfMapped.intermediate,
+      lower: mtfMapped.lower,
+      relation: mtfMapped.mtfEngineRelation,
+    },
     momentumDirection: primaryBundle.momentum?.direction ?? null,
     structureStatus: primaryBundle.marketStructure?.status ?? null,
     regimeStatus: primaryBundle.regime?.status ?? null,
@@ -706,7 +720,6 @@ export function assessMifDeepTechnicalIntelligence(
       group: f.inputDependencyGroup,
       weight: f.weight,
       skip: f.skipReason,
-      sources: f.sourceAssessmentIds,
     })),
     score: confluence.directionalScore,
     grade: confluence.grade,

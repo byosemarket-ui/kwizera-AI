@@ -1077,4 +1077,64 @@ describe("Phase 13 remaining causal, identity, and consumer controls", () => {
     const again = run(rows);
     expect(again.deepTechnicalIntelligence?.assessmentId).toBe(base.deepTechnicalIntelligence?.assessmentId);
   });
+
+  it("P13-F027 live wall-clock changes do not change analytical identity when source observations stay the same", () => {
+    const h1 = bundle("H1", series(48, true));
+    const first = assessMifDeepTechnicalIntelligence({
+      providerSymbol: "XAUUSD",
+      primaryTimeframe: "H1",
+      timeframeBundles: [h1],
+      assessmentTimestamp: "2026-12-26T12:15:20.002Z",
+      evaluationScope: "LIVE",
+    });
+    const second = assessMifDeepTechnicalIntelligence({
+      providerSymbol: "XAUUSD",
+      primaryTimeframe: "H1",
+      timeframeBundles: [h1],
+      assessmentTimestamp: "2026-12-26T12:15:35.270Z",
+      evaluationScope: "LIVE",
+    });
+    expect(first.sourceObservationDigest).toBe(second.sourceObservationDigest);
+    expect(first.assessmentId).toBe(second.assessmentId);
+    expect(first.analyticalDirection).toBe(second.analyticalDirection);
+    expect(first.confluence.directionalScore).toBe(second.confluence.directionalScore);
+  });
+
+  it("P13-F028 a single known MTF band cannot become a second independent vote", () => {
+    const h1 = bundle("H1", series(60, true));
+    const assessment = assessMifDeepTechnicalIntelligence({
+      providerSymbol: "XAUUSD",
+      primaryTimeframe: "H1",
+      timeframeBundles: [h1],
+      assessmentTimestamp: "2024-01-03T10:00:01.000Z",
+      mtfRelationships: {
+        status: "VALID",
+        providerId: "HFM_MT5",
+        providerSymbol: "XAUUSD",
+        assessmentId: "mtf:partial-one-band",
+        inputIdentity: "mtf-input-partial-one-band",
+        directional: {
+          relation: "PARTIAL_ALIGNMENT",
+          higherDirection: "UNKNOWN",
+          intermediateDirection: "UP",
+          lowerDirection: "UNKNOWN",
+          opposingTimeframes: [],
+          explanation: "only one band has known direction (UP)",
+        },
+        higherSummary: { timeframesPresent: ["H4"], timeframesMissing: [], consensusStructure: "UNKNOWN" },
+        intermediateSummary: { timeframesPresent: ["H1"], timeframesMissing: [], consensusStructure: "BULLISH" },
+        lowerSummary: { timeframesPresent: ["M15"], timeframesMissing: [], consensusStructure: "UNKNOWN" },
+        conflicts: { disagreeingTimeframes: [] },
+      } as never,
+    });
+    const mtfVote = assessment.confluence.families.find((family) => family.family === "MTF_ALIGNMENT");
+    expect(assessment.mtf.alignment).toBe("PARTIAL_BULLISH_ALIGNMENT");
+    expect(mtfVote?.counted).toBe(false);
+    expect(assessment.confluence.coverage?.independentDependencyGroupCount ?? 0).toBeLessThanOrEqual(1);
+    expect(assessment.evidenceQuality).not.toBe("HIGH");
+    if ((assessment.confluence.coverage?.countedFamilyCount ?? 0) === 1) {
+      expect(assessment.confluence.singleSourceLimitation).toBe(true);
+      expect(assessment.withholdingReasons).toContain("SINGLE_INDEPENDENT_SOURCE");
+    }
+  });
 });

@@ -1778,6 +1778,8 @@ export async function runMifHfmOpportunityPipelineLive(
       phase2GateDecision: "NOT_EVALUATED",
       e4Policy: policyGate.outcome.wire,
       e4Quality: policyGate.qualityWire,
+      e4TimeframeQualities: policyGate.timeframeQualities,
+      e4AggregateQuality: policyGate.aggregateQuality,
     };
     deniedResult.odOutcomeCode = deriveMifOdOutcomeCode(deniedResult);
     deniedResult.odGateAttribution = buildMifOdGateAttribution(deniedResult);
@@ -1850,13 +1852,13 @@ export async function runMifHfmOpportunityPipelineLive(
 
   if (historicalCatalogWarning.length) result = { ...result, warnings: [...result.warnings, ...historicalCatalogWarning] };
 
-  if (input.persist === false) {
-    result = {
-      ...result,
-      e4Policy: policyGate.outcome.wire,
-      e4Quality: policyGate.qualityWire,
-    };
-  }
+  result = {
+    ...result,
+    e4Policy: policyGate.outcome.wire,
+    e4Quality: policyGate.qualityWire,
+    e4TimeframeQualities: policyGate.timeframeQualities,
+    e4AggregateQuality: policyGate.aggregateQuality,
+  };
 
   if (fetchErrors.length && result.analysisStatus.startsWith("FAILED") === false
     && result.resolvedTimeframes.length === 0) {
