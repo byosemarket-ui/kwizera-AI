@@ -698,8 +698,15 @@ export function assessMifDeepTechnicalIntelligence(
         fibStatus: bundle?.fibonacci?.status ?? null,
         harmonicStatus: bundle?.harmonic?.status ?? null,
         sourceObservationDigest: bundle?.sourceObservationDigest ?? null,
-        fibRevision: bundle?.fibonacci?.evidence?.levelSetId ?? bundle?.fibonacci?.evidence?.sourceDigest ?? null,
-        harmonicCutoff: bundle?.harmonic?.evidence?.cutoff ?? null,
+        fibImpulse: bundle?.fibonacci?.evidence?.impulseId ?? null,
+        fibRevision: bundle?.fibonacci?.evidence?.levelSetId ?? null,
+        fibGraph: bundle?.fibonacci?.evidence?.graphIdentity ?? null,
+        harmonicGraph: bundle?.harmonic?.evidence?.graphIdentity ?? null,
+        harmonicGeometry: bundle?.harmonic?.evidence?.geometryId ?? null,
+        // Live harmonic cutoff is the request instant. Historical knowledge is already bound by cutoff.
+        harmonicCutoff: evaluationScope === "HISTORICAL_AS_OF"
+          ? bundle?.harmonic?.evidence?.cutoff ?? null
+          : null,
         harmonicDetections: bundle?.harmonic?.detections?.length ?? null,
       };
     }),
@@ -728,8 +735,39 @@ export function assessMifDeepTechnicalIntelligence(
     capabilities: capabilities.matrix,
     harmonicOutcome: capabilities.harmonicOutcome,
     latestRequiredUsableTimeSec: latestRequiredUsableTimeSec(primaryBundle.marketStructure),
-    unifiedInput: primarySnapshot.unifiedEvidence?.verified ? primarySnapshot.unifiedEvidence.inputIdentity : null,
-    chartPatternAuthority: primaryBundle.chartPatterns?.causalAuthority?.assessmentId ?? null,
+    // Upstream assessment IDs that hash the live request instant are correlation labels, not content identity.
+    unifiedContent: primarySnapshot.unifiedEvidence?.verified ? {
+      status: primarySnapshot.unifiedEvidence.status,
+      eligible: primarySnapshot.unifiedEvidence.eligible,
+      graphIdentity: primarySnapshot.unifiedEvidence.graphIdentity,
+      qualityInputIdentity: primarySnapshot.unifiedEvidence.qualityInputIdentity,
+      usableUtc: primarySnapshot.unifiedEvidence.usableUtc,
+      fibonacciImpulseId: primarySnapshot.unifiedEvidence.fibonacciImpulseId,
+      grade: primarySnapshot.unifiedEvidence.grade,
+      policyDigest: primarySnapshot.unifiedEvidence.policyDigest,
+      uniqueRelationshipCount: primarySnapshot.unifiedEvidence.uniqueRelationshipCount,
+      eligibleUniqueCount: primarySnapshot.unifiedEvidence.eligibleUniqueCount,
+      outcome: primarySnapshot.unifiedEvidence.semantics?.outcome ?? null,
+      reasons: [...(primarySnapshot.unifiedEvidence.reasons ?? [])].sort(),
+    } : null,
+    unifiedInput: evaluationScope === "HISTORICAL_AS_OF" && primarySnapshot.unifiedEvidence?.verified
+      ? primarySnapshot.unifiedEvidence.inputIdentity
+      : null,
+    chartPatternContent: primaryBundle.chartPatterns ? {
+      status: primaryBundle.chartPatterns.status ?? null,
+      graphIdentity: primaryBundle.chartPatterns.causalAuthority?.graphIdentity ?? null,
+      eligible: primaryBundle.chartPatterns.causalAuthority?.eligible ?? null,
+      usableUtc: primaryBundle.chartPatterns.causalAuthority?.usableUtc ?? null,
+      detections: (primaryBundle.chartPatterns.causalAuthority?.detections ?? []).map((d) => ({
+        detectionIdentity: d.detectionIdentity,
+        patternType: d.patternType,
+        lifecycle: d.lifecycle,
+        direction: d.direction,
+      })),
+    } : null,
+    chartPatternAuthority: evaluationScope === "HISTORICAL_AS_OF"
+      ? primaryBundle.chartPatterns?.causalAuthority?.assessmentId ?? null
+      : null,
   });
 
   return {
