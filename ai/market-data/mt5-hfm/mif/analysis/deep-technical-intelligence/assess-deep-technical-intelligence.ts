@@ -786,9 +786,9 @@ export function assessMifDeepTechnicalIntelligence(
       outcome: primarySnapshot.unifiedEvidence.semantics?.outcome ?? null,
       reasons: [...(primarySnapshot.unifiedEvidence.reasons ?? [])].sort(),
     } : null,
-    unifiedInput: evaluationScope === "HISTORICAL_AS_OF" && primarySnapshot.unifiedEvidence?.verified
-      ? primarySnapshot.unifiedEvidence.inputIdentity
-      : null,
+    // Unified inputIdentity hashes the request instant, including historical HTTP requests.
+    // Material unified content is already bound above; the request label stays provenance only.
+    unifiedInput: null,
     chartPatternContent: primaryBundle.chartPatterns ? {
       status: primaryBundle.chartPatterns.status ?? null,
       graphIdentity: primaryBundle.chartPatterns.causalAuthority?.graphIdentity ?? null,
@@ -801,9 +801,9 @@ export function assessMifDeepTechnicalIntelligence(
         direction: d.direction,
       })),
     } : null,
-    chartPatternAuthority: evaluationScope === "HISTORICAL_AS_OF"
-      ? primaryBundle.chartPatterns?.causalAuthority?.assessmentId ?? null
-      : null,
+    // Chart-pattern authority ids also change across identical historical requests.
+    // Detection content, graph, eligibility, and usable time remain in chartPatternContent.
+    chartPatternAuthority: null,
   });
 
   return {

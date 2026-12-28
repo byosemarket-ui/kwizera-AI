@@ -1194,6 +1194,99 @@ describe("Phase 13 remaining causal, identity, and consumer controls", () => {
     expect(earlier.deepTechnicalIntelligence?.confluence.directionalScore).toBe(later.deepTechnicalIntelligence?.confluence.directionalScore);
   });
 
+  it("P13-F027 historical identity ignores volatile upstream request labels and still binds material changes", () => {
+    const h1 = bundle("H1", series(48, true));
+    const cutoff = "2026-12-24T15:00:00.000Z";
+    const historicalShift = (suffix: string, graphIdentity: string, detectionIdentity: string | null) => assessMifDeepTechnicalIntelligence({
+      providerSymbol: "XAUUSD",
+      primaryTimeframe: "H1",
+      timeframeBundles: [{
+        ...h1,
+        fibonacci: {
+          status: "BLOCKED",
+          evidence: {
+            levelSetId: null,
+            impulseId: null,
+            sourceDigest: `historical-request-${suffix}`,
+            graphIdentity,
+            cutoff: 1_798_124_400,
+            assessmentId: `fib-${suffix}`,
+          },
+        } as never,
+        harmonic: {
+          status: "BLOCKED",
+          detections: [],
+          evidence: {
+            cutoff: 1_798_124_400,
+            assessmentId: `har-${suffix}`,
+            graphIdentity,
+            geometryId: null,
+          },
+        } as never,
+        chartPatterns: {
+          status: "WARNING",
+          causalAuthority: {
+            assessmentId: `patauth-${suffix}`,
+            cutoff: 1_798_124_400,
+            eligible: false,
+            graphIdentity,
+            usableUtc: null,
+            detections: detectionIdentity ? [{
+              detectionIdentity,
+              patternType: "DOUBLE_TOP",
+              lifecycle: "CONFIRMED",
+              direction: "BEARISH",
+            }] : [],
+          },
+        } as never,
+        unified: {
+          assessmentId: `uca-${suffix}`,
+          inputIdentity: `unified-${suffix}`,
+          status: "BLOCKED",
+          verified: true,
+          eligible: false,
+          authority: {
+            cutoffUtcSec: 1_798_124_400,
+            graphIdentity,
+            qualityInputIdentity: "quality-stable",
+            usableUtc: null,
+            fibonacciImpulseId: null,
+            patternAuthorityId: `patauth-${suffix}`,
+            fibonacciEvidenceId: `fib-${suffix}`,
+          },
+        } as never,
+      }],
+      assessmentTimestamp: cutoff,
+      evaluationScope: "HISTORICAL_AS_OF",
+    });
+    const first = historicalShift("a", "graph-stable", null);
+    const second = historicalShift("b", "graph-stable", null);
+    expect(first.evaluationScope).toBe("HISTORICAL_AS_OF");
+    expect(first.sourceObservationDigest).toBe(second.sourceObservationDigest);
+    expect(first.analyticalDirection).toBe(second.analyticalDirection);
+    expect(first.confluence.directionalScore).toBe(second.confluence.directionalScore);
+    expect(first.assessmentId).toBe(second.assessmentId);
+    const revisedGraph = historicalShift("c", "graph-revised", null);
+    expect(revisedGraph.assessmentId).not.toBe(first.assessmentId);
+    const revisedDetection = historicalShift("d", "graph-stable", "detection-revised");
+    expect(revisedDetection.assessmentId).not.toBe(first.assessmentId);
+    const laterCutoff = assessMifDeepTechnicalIntelligence({
+      providerSymbol: "XAUUSD",
+      primaryTimeframe: "H1",
+      timeframeBundles: [h1],
+      assessmentTimestamp: "2026-12-24T16:00:00.000Z",
+      evaluationScope: "HISTORICAL_AS_OF",
+    });
+    const earlierCutoff = assessMifDeepTechnicalIntelligence({
+      providerSymbol: "XAUUSD",
+      primaryTimeframe: "H1",
+      timeframeBundles: [h1],
+      assessmentTimestamp: cutoff,
+      evaluationScope: "HISTORICAL_AS_OF",
+    });
+    expect(laterCutoff.assessmentId).not.toBe(earlierCutoff.assessmentId);
+  });
+
   it("P13-F028 a single known MTF band cannot become a second independent vote", () => {
     const h1 = bundle("H1", series(60, true));
     const assessment = assessMifDeepTechnicalIntelligence({
