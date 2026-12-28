@@ -12,6 +12,8 @@ const io = vi.hoisted(() => ({
   history: vi.fn(),
   livePipeline: vi.fn(),
   quote: null as any,
+  captureContexts: false,
+  contexts: [] as Array<{ engine: string; timeframe: unknown; context: unknown }>,
 }));
 
 vi.mock("../../../../ai/market-data/mt5-hfm/historical-engine.js", async (original) => ({
@@ -22,10 +24,24 @@ vi.mock("../../../../ai/market-data/mt5-hfm/quote-service.js", async (original) 
   ...await original<typeof import("../../../../ai/market-data/mt5-hfm/quote-service.js")>(),
   getHfmQuoteService: () => ({ getQuote: () => io.quote }),
 }));
-vi.mock("../../../../ai/market-data/mt5-hfm/mif/index.js", async (original) => ({
-  ...await original<typeof import("../../../../ai/market-data/mt5-hfm/mif/index.js")>(),
-  runMifHfmOpportunityPipelineLive: io.livePipeline,
-}));
+vi.mock("../../../../ai/market-data/mt5-hfm/mif/index.js", async (original) => {
+  const actual = await original<typeof import("../../../../ai/market-data/mt5-hfm/mif/index.js")>();
+  const wrap = <F extends (...args: any[]) => any>(engine: string, fn: F): F => ((...args: any[]) => {
+    if (io.captureContexts) {
+      io.contexts.push({ engine, timeframe: args[0]?.timeframe, context: args[0]?.currentContext });
+    }
+    return fn(...args);
+  }) as F;
+  return {
+    ...actual,
+    assessMifBuyerSellerPressure: wrap("pressure", actual.assessMifBuyerSellerPressure),
+    assessMifCandlestickPatterns: wrap("candlestick", actual.assessMifCandlestickPatterns),
+    assessMifFibonacci: wrap("fibonacci", actual.assessMifFibonacci),
+    assessMifChartPatterns: wrap("chartPatterns", actual.assessMifChartPatterns),
+    assessMifHarmonicPatterns: wrap("harmonic", actual.assessMifHarmonicPatterns),
+    runMifHfmOpportunityPipelineLive: io.livePipeline,
+  };
+});
 vi.mock("../../../../ai/market-data/mt5-hfm/catalog-service.js", async (original) => ({
   ...await original<typeof import("../../../../ai/market-data/mt5-hfm/catalog-service.js")>(),
   getHfmCatalogService: () => ({ load: async () => null, getSymbol: async () => null }),
@@ -1597,6 +1613,63 @@ describe("P13 step 13.2 isolated HTTP DTI and public responses", () => {
       expect(a.marketFreshness.classification).toBe("CURRENT_FRESH_MARKET");
       if (isDir(a.analyticalDirection)) expect(a.analyticalDirection).toBe(d);
     }
+  }, TIMEOUT);
+
+  it.each(DIRS)("P13-F032 %s historical HTTP DTI ignores current quote context and preserves live context", async (d) => {
+    enableAdmin();
+    vi.stubEnv("KWIZERA_E4_POLICY_ENFORCEMENT", "0");
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(NOW));
+    io.captureContexts = true;
+    const observations: A[] = [];
+    try {
+      for (const historical of [true, false]) {
+        for (const [index, status] of ["LIVE", "DELAYED", "STALE"].entries()) {
+          historyFor(d, "positive");
+          io.quote = { ...io.quote, status };
+          io.contexts = [];
+          const response = await http("deep-technical-intelligence", {
+            symbol: "EURUSD", providerId: "HFM_MT5", primaryTimeframe: "H1",
+            timeframes: index === 1 ? ["H1", "H4", "M15"] : ["H4", "H1", "M15"],
+            candleLimit: 80, refresh: false, persist: false,
+            ...(historical ? { assessmentTimestamp: NOW } : {}),
+          });
+          observations.push({ historical, status, http: response.status, contexts: io.contexts, assessment: response.body.assessment });
+        }
+      }
+    } finally {
+      io.captureContexts = false;
+      io.contexts = [];
+      vi.useRealTimers();
+    }
+    artifact(`http-historical-context-${d.toLowerCase()}`, {
+      origin: "ISOLATED_HTTP_HANDLER_WITH_MOCKED_MARKET_DATA",
+      observations: observations.map((o) => ({
+        historical: o.historical, status: o.status, http: o.http, contexts: o.contexts,
+        assessmentId: o.assessment?.assessmentId ?? null,
+        direction: o.assessment?.analyticalDirection ?? null,
+        marketFreshness: o.assessment?.marketFreshness ?? null,
+        capabilityMatrix: o.assessment?.capabilityMatrix ?? null,
+      })),
+    });
+    for (const o of observations) {
+      expect(o.http).toBe(200);
+      expect(o.contexts).toHaveLength(15);
+      for (const c of o.contexts) {
+        if (o.historical) expect(c.context).toBeUndefined();
+        else expect(c.context).toEqual(expect.objectContaining({ feedStatus: o.status, seriesFreshness: "LIVE" }));
+      }
+    }
+    const historical = observations.filter((o) => o.historical).map((o) => o.assessment);
+    expect(new Set(historical.map((a) => a.assessmentId)).size).toBe(1);
+    for (const a of historical) {
+      expect(a.evaluationScope).toBe("HISTORICAL_AS_OF");
+      expect(a.marketFreshness.classification).toBe("HISTORICAL_REFERENCE");
+      expect(a.analyticalDirection).toBe(historical[0].analyticalDirection);
+    }
+    const live = observations.filter((o) => !o.historical).map((o) => o.assessment);
+    expect(live[0].marketFreshness.classification).toBe("CURRENT_FRESH_MARKET");
+    expect(live[2].marketFreshness.classification).toBe("STALE_REFERENCE");
   }, TIMEOUT);
 
   it("enforced HTTP gate refuses missing historical evidence without publishing an assessment", async () => {

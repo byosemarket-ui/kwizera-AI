@@ -4428,8 +4428,12 @@ export async function handleMt5HfmMifApi(
           requireAsOfApplicability: true,
           admissionMode: "strict",
         });
+        // P13-F032: live quote freshness is not historical authority, matching the production pipeline.
+        const currentContextFor = (source: typeof candles) => explicitAssessmentTimestamp
+          ? undefined
+          : pressureCurrentContext(source, hist.freshness, getHfmQuoteService().getQuote(symbol)?.status ?? null);
         const buyerSellerPressure = assessMifBuyerSellerPressure({
-          currentContext: pressureCurrentContext(adaptHfmHistoricalBars(hist.bars, { symbol, timeframe: tf }).candles, hist.freshness, getHfmQuoteService().getQuote(symbol)?.status ?? null),
+          currentContext: currentContextFor(adaptHfmHistoricalBars(hist.bars, { symbol, timeframe: tf }).candles),
           candles,
           providerSymbol: symbol,
           timeframe: tf,
@@ -4447,11 +4451,7 @@ export async function handleMt5HfmMifApi(
           requireAsOfApplicability: true,
           admissionMode: "strict",
           includeForming: false,
-          currentContext: pressureCurrentContext(
-            adaptHfmHistoricalBars(hist.bars, { symbol, timeframe: tf }).candles,
-            hist.freshness,
-            getHfmQuoteService().getQuote(symbol)?.status ?? null,
-          ),
+          currentContext: currentContextFor(adaptHfmHistoricalBars(hist.bars, { symbol, timeframe: tf }).candles),
         });
         const regime = assessMifMarketRegime({
           candles,
@@ -4466,8 +4466,7 @@ export async function handleMt5HfmMifApi(
         const fibonacci = assessMifFibonacci({
           evaluation: explicitAssessmentTimestamp ? "HISTORICAL_AS_OF" : "LIVE", catalog:fibSource?.catalog, instrument:fibSource?.instrument,
           graph:marketStructure.canonicalSwingGraph, expectedIntervalAuthority:fibSource?.session,
-          currentContext:pressureCurrentContext(adaptHfmHistoricalBars(hist.bars,{symbol,timeframe:tf}).candles,
-            hist.freshness,getHfmQuoteService().getQuote(symbol)?.status ?? null),
+          currentContext:currentContextFor(adaptHfmHistoricalBars(hist.bars,{symbol,timeframe:tf}).candles),
           candles, providerSymbol: symbol, timeframe: tf, quality, assessmentTimestamp,
         });
         const chartPatterns = assessMifChartPatterns({
@@ -4480,11 +4479,7 @@ export async function handleMt5HfmMifApi(
           requireAsOfApplicability: true,
           requireCanonicalGraph: true,
           marketStructure,
-          currentContext: pressureCurrentContext(
-            candles,
-            hist.freshness,
-            getHfmQuoteService().getQuote(symbol)?.status ?? null,
-          ),
+          currentContext: currentContextFor(candles),
           // P12-F021: the DTI route assembles its own bundle; A9 must carry the same canonical
           // instrument as A10, otherwise every live Unified join is UNAVAILABLE.
           instrument: fibSource?.instrument,
@@ -4492,8 +4487,7 @@ export async function handleMt5HfmMifApi(
         const harmonic = assessMifHarmonicPatterns({
           evaluation: explicitAssessmentTimestamp ? "HISTORICAL_AS_OF" : "LIVE", catalog: fibSource?.catalog, instrument: fibSource?.instrument,
           graph: marketStructure.canonicalSwingGraph, expectedIntervalAuthority: fibSource?.session,
-          currentContext: pressureCurrentContext(adaptHfmHistoricalBars(hist.bars,{symbol,timeframe:tf}).candles,
-            hist.freshness, getHfmQuoteService().getQuote(symbol)?.status ?? null),
+          currentContext: currentContextFor(adaptHfmHistoricalBars(hist.bars,{symbol,timeframe:tf}).candles),
           candles, providerSymbol: symbol, timeframe: tf, quality, assessmentTimestamp,
         });
         const unified = assessMifUnifiedChartAnalysis({
