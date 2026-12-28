@@ -65,6 +65,17 @@ export function mapDeepTechnicalMtfAlignment(input: {
     ...(mtf.directional?.opposingTimeframes ?? []),
     ...(mtf.conflicts?.disagreeingTimeframes ?? []),
   ].filter((v, i, a) => a.indexOf(v) === i);
+  // Some MTF band pairs report a conflict without listing individual opposing timeframes.
+  const bandDirections = new Set([higher, intermediate, lower].filter((d) => d === "BULLISH" || d === "BEARISH"));
+  if (conflictingTimeframes.length === 0 && bandDirections.size > 1) {
+    for (const c of mtf.contexts ?? []) {
+      if (c.available && (c.direction === "UP" || c.direction === "DOWN")) {
+        const tf = String(c.timeframe).trim().toUpperCase();
+        if (tf && !conflictingTimeframes.includes(tf)) conflictingTimeframes.push(tf);
+      }
+    }
+    if (conflictingTimeframes.length === 0) conflictingTimeframes.push(...new Set(framesEvaluated));
+  }
   const notes: string[] = [
     `mtf_relation=${relation}`,
     mtf.directional?.explanation ?? "",

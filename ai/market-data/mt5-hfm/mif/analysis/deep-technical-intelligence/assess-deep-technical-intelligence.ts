@@ -34,6 +34,8 @@ import {
 } from "./contracts.js";
 import { mapCanonicalCandleStatus } from "./map-candle-status.js";
 import { mapDeepTechnicalMtfAlignment } from "./map-mtf-alignment.js";
+import { deepTechnicalMtfIdentityContent, evaluateDeepTechnicalMtfIndependence } from "./mtf-independence.js";
+import { classifyDeepTechnicalMarketFreshness, type HfmDtiMarketContext } from "./market-freshness.js";
 import { mapDeepTechnicalTrendRegime } from "./map-regime-labels.js";
 import { resolveValidatedDeepTechnicalIntelligencePolicy } from "./policies.js";
 import type {
@@ -59,6 +61,8 @@ export interface AssessMifDeepTechnicalIntelligenceInput {
   /** Correlation label only. It cannot replace the content-derived assessment identity. */
   assessmentId?: string;
   evaluationScope?: DtiEvaluationScope;
+  /** Server-side authoritative market state. Never taken from an HTTP request body. */
+  marketContext?: HfmDtiMarketContext | null;
 }
 
 function idHash(parts: Record<string, unknown>): string {
@@ -344,6 +348,12 @@ export function assessMifDeepTechnicalIntelligence(
       inputIdentity: id,
       requestCorrelationId,
       evaluationScope,
+      marketFreshness: classifyDeepTechnicalMarketFreshness({
+        scope: evaluationScope,
+        symbol: providerSymbol,
+        assessmentTimestamp,
+        unsupported: true,
+      }),
       decisionIdentity: id,
       policyHash: policyCheck.policyHash,
       analyticalDirection: "WITHHELD",
@@ -492,8 +502,15 @@ export function assessMifDeepTechnicalIntelligence(
 
   // Mixed, opposing, or insufficient alignment cannot cast a higher-timeframe vote.
   // A partial alignment with only one known band restates that band and is not independent MTF evidence.
-  const knownMtfBands = [mtfMapped.higher, mtfMapped.intermediate, mtfMapped.lower]
-    .filter((bias) => bias === "BULLISH" || bias === "BEARISH").length;
+  const mtfIndependence = evaluateDeepTechnicalMtfIndependence({
+    mtf: input.mtfRelationships,
+    higher: mtfMapped.higher,
+    intermediate: mtfMapped.intermediate,
+    lower: mtfMapped.lower,
+    primaryTimeframe,
+    historicalCutoff: evaluationScope === "HISTORICAL_AS_OF" ? assessmentTimestamp : null,
+  });
+  const knownMtfBands = mtfIndependence.independentBandCount;
   const mtfIndependent = knownMtfBands >= 2;
   const mtfDirection: HfmDeepTechnicalTrendDirection = !mtfIndependent
     ? "UNKNOWN"
@@ -627,21 +644,23 @@ export function assessMifDeepTechnicalIntelligence(
 
   const supporting: string[] = [];
   const contradicting: string[] = [];
+  const bullishEvidence: string[] = [];
+  const bearishEvidence: string[] = [];
   const omitted: string[] = [];
   for (const f of confluence.families) {
-    if (f.counted && reference && f.direction === reference) {
-      supporting.push(`${f.family}:${f.direction}:${f.inputDependencyGroup}`);
-    } else if (f.counted && reference && f.direction !== reference) {
-      contradicting.push(`${f.family}:${f.direction}:${f.inputDependencyGroup}`);
-    } else if (f.counted) {
-      supporting.push(`${f.family}:${f.direction}:no_declared_winner`);
-      if (f.direction === "BEARISH") contradicting.push(`${f.family}:${f.direction}:opposing_side`);
+    if (f.counted) {
+      const entry = `${f.family}:${f.direction}:${f.inputDependencyGroup}`;
+      if (f.direction === "BULLISH") bullishEvidence.push(entry);
+      if (f.direction === "BEARISH") bearishEvidence.push(entry);
+      if (reference && f.direction === reference) supporting.push(entry);
+      else if (reference && (f.direction === "BULLISH" || f.direction === "BEARISH")) contradicting.push(entry);
     }
     if (f.skipReason) omitted.push(`${f.family}:omitted:${f.skipReason}`);
   }
-  if (mtfMapped.conflictingTimeframes.length) {
-    contradicting.push(`mtf_conflict:${mtfMapped.conflictingTimeframes.join(",")}`);
-  }
+  // Contextual MTF conflicts are retained separately from counted opposing votes.
+  const contextualConflicts = mtfMapped.conflictingTimeframes.length
+    ? [`mtf_conflict:${mtfMapped.conflictingTimeframes.join(",")}`]
+    : [];
   const pressureClass = primaryBundle.buyerSellerPressure?.dataClassification;
   if (pressureClass && pressureClass !== "DIRECTLY_MEASURED") {
     omitted.push(`pressure_classification=${pressureClass}`);
@@ -662,8 +681,25 @@ export function assessMifDeepTechnicalIntelligence(
     for (const m of s.missingInputs) missingInputs.push(`${s.timeframe}:${m}`);
   }
 
+  const marketFreshness = classifyDeepTechnicalMarketFreshness({
+    scope: evaluationScope,
+    symbol: providerSymbol,
+    assessmentTimestamp,
+    context: input.marketContext,
+    candleStale: primarySnapshot.stale,
+  });
+  const mtfContent = deepTechnicalMtfIdentityContent(input.mtfRelationships);
   const capabilities = capabilityMatrix(providerSymbol, assessmentTimestamp, primaryBundle, evaluationScope);
   const id = idHash({
+    marketFreshness: {
+      classification: marketFreshness.classification,
+      currentLiveEvidenceEligible: marketFreshness.currentLiveEvidenceEligible,
+      limitations: marketFreshness.limitations,
+    },
+    mtfContent,
+    mtfIndependence,
+    supportingEvidence: supporting,
+    contradictingEvidence: contradicting,
     contractId: MIF_DEEP_TECHNICAL_CONTRACT_ID,
     contractVersion: MIF_DEEP_TECHNICAL_CONTRACT_VERSION,
     engineVersion: MIF_DEEP_TECHNICAL_ENGINE_VERSION,
@@ -778,6 +814,7 @@ export function assessMifDeepTechnicalIntelligence(
     inputIdentity: id,
     requestCorrelationId,
     evaluationScope,
+    marketFreshness,
     decisionIdentity: id,
     policyHash: policyCheck.policyHash,
     analyticalDirection,
@@ -826,8 +863,11 @@ export function assessMifDeepTechnicalIntelligence(
     evidenceQuality,
     supportingEvidence: supporting,
     contradictingEvidence: contradicting,
+    bullishEvidence,
+    bearishEvidence,
+    contextualConflicts,
     missingInputs: [...new Set(missingInputs)],
-    limitations: baseLimitations,
+    limitations: [...baseLimitations, ...contextualConflicts, ...mtfIndependence.reasons, ...marketFreshness.limitations],
     sourceRefs: {
       mtfAssessmentId: mtfMapped.mtfAssessmentId,
       primaryStructureId: primaryBundle.marketStructure?.assessmentId ?? null,

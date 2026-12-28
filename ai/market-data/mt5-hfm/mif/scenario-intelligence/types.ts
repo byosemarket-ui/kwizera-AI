@@ -119,6 +119,16 @@ export interface MifScenarioPackage extends MifSafetyFlags {
   strongerSide: MifScenarioDirection | null;
   comparisonExplanation: string;
   timeframeContext: MifScenarioTimeframeContext;
+  /** Contextual DTI projection; does not add a scenario vote. */
+  deepTechnical?: {
+    assessmentId: string;
+    primaryTimeframe: string;
+    analyticalDirection: string;
+    directionalConclusion: string | null;
+    support: ReturnType<typeof import("../analysis/deep-technical-intelligence/support-projection.js").projectDeepTechnicalSupport>;
+    marketFreshness: string | null;
+    currentLiveEvidenceEligible: boolean;
+  } | null;
   warnings: readonly string[];
   completenessTrusted: boolean;
   analyticalPackageOnly: true;

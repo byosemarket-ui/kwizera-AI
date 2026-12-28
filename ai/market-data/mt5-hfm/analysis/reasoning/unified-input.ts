@@ -628,6 +628,10 @@ export function buildHfmUnifiedAiAnalysisInput(
     warnings.push("deepTechnicalIntelligence=MISSING");
   } else {
     warnings.push("DTI_confluence_is_not_win_probability");
+    const marketFreshness = dtiMeasure("marketFreshness");
+    if (marketFreshness != null && marketFreshness !== "CURRENT_FRESH_MARKET") {
+      warnings.push(`DTI_marketFreshness=${String(marketFreshness)}`);
+    }
     if (dtiMeasure("singleSource") === true || String(dtiItem.warnings ?? []).includes("SINGLE_INDEPENDENT_SOURCE")) {
       warnings.push("DTI_SINGLE_INDEPENDENT_SOURCE_is_not_full_confluence");
     }
@@ -757,6 +761,17 @@ export function buildHfmUnifiedAiAnalysisInput(
             coverage: dtiMeasure("coverage"),
             harmonicOutcome: dtiMeasure("harmonicOutcome"),
             originalAnalyticalDirection: dtiMeasure("originalAnalyticalDirection") ?? dtiMeasure("analyticalDirection"),
+            directionalConclusion: dtiMeasure("directionalConclusion"),
+            evaluationScope: dtiMeasure("evaluationScope"),
+            marketFreshness: dtiMeasure("marketFreshness"),
+            currentLiveEvidenceEligible: dtiMeasure("currentLiveEvidenceEligible") === true,
+            evidenceQuality: dtiMeasure("evidenceQuality"),
+            singleSourceLimitation: dtiMeasure("singleSource") === true,
+            support: Object.fromEntries(
+              ["supportSemantics", "supportReference", "bullishCount", "bearishCount", "bullishWeight",
+                "bearishWeight", "supportingCount", "opposingCount", "supportingWeight", "opposingWeight",
+                "countedIndependentWeight"].map((id) => [id, dtiMeasure(id)]),
+            ),
             isWinProbability: false,
           }
         : null,

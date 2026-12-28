@@ -165,7 +165,13 @@ function mapEvidenceAtom(item: MifUnifiedMarketEvidence): HfmDirectionalEvidence
     freshnessFactor: tip.freshness,
     confirmationFactor: confirmation,
     formingOnly: tip.formingOnly,
-    note: `${item.evidenceType}:${item.direction}@${tf || "?"}`,
+    note: `${item.evidenceType}:${item.direction}@${tf || "?"}`
+      + (family === "DTI" && item.measurements.some((m) => m.id === "supportSemantics")
+        ? ";" + ["supportSemantics", "supportReference", "supportingCount", "opposingCount", "supportingWeight", "opposingWeight", "marketFreshness"]
+          .filter((id) => item.measurements.some((m) => m.id === id))
+          .map((id) => `${id}=${item.measurements.find((m) => m.id === id)?.value ?? "null"}`)
+          .join(";")
+        : ""),
   };
 }
 

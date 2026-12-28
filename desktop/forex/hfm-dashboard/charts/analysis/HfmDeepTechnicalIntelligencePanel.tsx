@@ -58,6 +58,9 @@ export function HfmDeepTechnicalIntelligencePanel(props: {
 
   const mtf = (assessment?.mtf as Record<string, unknown> | undefined) ?? null;
   const confluence = (assessment?.confluence as Record<string, unknown> | undefined) ?? null;
+  const coverage = (confluence?.coverage as Record<string, unknown> | undefined) ?? null;
+  const currentSupport = coverage?.supportSemantics === "CONCLUSION_RELATIVE_V1";
+  const marketFreshness = (assessment?.marketFreshness as Record<string, unknown> | undefined) ?? null;
   const primary = (assessment?.primarySnapshot as Record<string, unknown> | undefined) ?? null;
   const frames = (assessment?.timeframeSnapshots as Record<string, unknown>[] | undefined) ?? [];
 
@@ -137,6 +140,34 @@ export function HfmDeepTechnicalIntelligencePanel(props: {
           <dt>Coverage limitation</dt>
           <dd>{confluence?.singleSourceLimitation === true ? "SINGLE_INDEPENDENT_SOURCE" : fmt((confluence?.coverage as Record<string, unknown> | undefined)?.agreementClassification)}</dd>
         </div>
+        {assessment ? (
+          <>
+            <div>
+              <dt>Bullish / bearish evidence</dt>
+              <dd>{currentSupport
+                ? `Bullish ${fmt(coverage?.bullishCount)} (weight ${fmt(coverage?.bullishWeight)}); bearish ${fmt(coverage?.bearishCount)} (weight ${fmt(coverage?.bearishWeight)})`
+                : "—"}</dd>
+            </div>
+            <div>
+              <dt>Supporting the conclusion</dt>
+              <dd>{!currentSupport ? "—" : coverage?.supportReference
+                ? `${fmt(coverage.supportingCount)} (weight ${fmt(coverage.supportingWeight)})`
+                : "No directional conclusion"}</dd>
+            </div>
+            <div>
+              <dt>Opposing the conclusion</dt>
+              <dd>{!currentSupport ? "—" : coverage?.supportReference
+                ? `${fmt(coverage.opposingCount)} (weight ${fmt(coverage.opposingWeight)})`
+                : "No directional conclusion"}</dd>
+            </div>
+            {marketFreshness ? (
+              <div>
+                <dt>Market freshness</dt>
+                <dd>{fmt(marketFreshness.classification)}</dd>
+              </div>
+            ) : null}
+          </>
+        ) : null}
         <div>
           <dt>Candle status</dt>
           <dd>{fmt(primary?.candleStatus)}</dd>
@@ -198,6 +229,18 @@ export function HfmDeepTechnicalIntelligencePanel(props: {
             ))}
           </ul>
         </details>
+      ) : null}
+
+      {currentSupport && !coverage?.supportReference ? (
+        ([
+          ["Bullish evidence", assessment?.bullishEvidence],
+          ["Bearish evidence", assessment?.bearishEvidence],
+        ] as const).map(([label, entries]) => Array.isArray(entries) && entries.length ? (
+          <details className="hap-dti-evidence" key={label}>
+            <summary>{label}</summary>
+            <ul>{(entries as string[]).slice(0, 12).map((e) => <li key={e}>{e}</li>)}</ul>
+          </details>
+        ) : null)
       ) : null}
 
       {Array.isArray(assessment?.limitations) ? (

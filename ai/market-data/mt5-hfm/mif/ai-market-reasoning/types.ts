@@ -163,6 +163,10 @@ export interface MifAiReasoningContext {
     coverage: number | null;
     singleSourceLimitation: boolean;
     harmonicOutcome: string | null;
+    evidenceQuality?: string;
+    support?: ReturnType<typeof import("../analysis/deep-technical-intelligence/support-projection.js").projectDeepTechnicalSupport>;
+    marketFreshness?: string | null;
+    currentLiveEvidenceEligible?: boolean;
     withholdingReasons: readonly string[];
     isWinProbability: false;
   } | null;

@@ -1,0 +1,43 @@
+{
+  "evidenceClass": "ARCHIVED_PRODUCTION_DECISION_FIELDS_REPLAYED_AS_CONTROLLED_INPUT",
+  "source": "KWIZERA_MP4_Phase13_Step132_Final_Evidence.zip:production/active_cert3/dti-EURUSD-primary_first.json",
+  "originalAssessmentId": "dti:82b3c5bcf354f6b567b5ea84d9622567ae613a6ea1929b5c2bb8666d78fa404e",
+  "assessedAt": "2026-12-26T14:11:06.618Z",
+  "original": {
+    "analyticalDirection": "BEARISH",
+    "directionalConclusion": "SUPPORTED",
+    "agreementState": "SINGLE_SOURCE",
+    "directionalScore": -1,
+    "grade": "STRONG",
+    "evidenceQuality": "LOW",
+    "supportingEvidence": ["MTF_ALIGNMENT:BEARISH:mtf_family"],
+    "contradictingEvidence": [],
+    "supportingCount": 0,
+    "opposingCount": 1,
+    "supportingWeight": 0,
+    "opposingWeight": 0.20
+  },
+  "mtf": {
+    "contractId": "kwizera.mif.multi-timeframe-relationships.v1",
+    "contractVersion": "1.0.0",
+    "assessmentId": "mtf:4f20f7ae69ba2087",
+    "inputIdentity": "4f20f7ae69ba2087a89880c47fd844b822e16f3169d7c68ddf6f87410fb790a5",
+    "providerId": "HFM_MT5",
+    "providerSymbol": "EURUSD",
+    "assessmentTimestamp": "2026-12-26T14:11:06.618Z",
+    "status": "VALID",
+    "higherSummary": { "band": "HIGHER", "timeframesPresent": ["H4"], "timeframesMissing": ["W1", "D1"], "consensusDirection": "DOWN", "consensusStructure": "UNKNOWN", "agreement": "AGREE", "notes": [] },
+    "intermediateSummary": { "band": "INTERMEDIATE", "timeframesPresent": ["H1"], "timeframesMissing": ["M30"], "consensusDirection": "UNKNOWN", "consensusStructure": "UNKNOWN", "agreement": "INSUFFICIENT", "notes": [] },
+    "lowerSummary": { "band": "LOWER", "timeframesPresent": ["M15"], "timeframesMissing": ["M5", "M1"], "consensusDirection": "DOWN", "consensusStructure": "UNKNOWN", "agreement": "AGREE", "notes": [] },
+    "directional": {
+      "relation": "ALIGNMENT",
+      "higherDirection": "DOWN",
+      "intermediateDirection": "UNKNOWN",
+      "lowerDirection": "DOWN",
+      "explanation": "directional alignment DOWN across available bands",
+      "supportingTimeframes": ["H4", "M15"],
+      "opposingTimeframes": []
+    },
+    "conflicts": { "hasConflict": false, "disagreeingTimeframes": [] }
+  }
+}

@@ -27,6 +27,7 @@ import { assessMifPriceDisplacement } from "../analysis/price-displacement/asses
 import { assessMifBuyerSellerPressure } from "../analysis/buyer-seller-pressure/assess-buyer-seller-pressure.js";
 import { assessMifCandlestickPatterns } from "../analysis/candlestick-patterns/assess-candlestick-patterns.js";
 import { assessMifDeepTechnicalIntelligence } from "../analysis/deep-technical-intelligence/assess-deep-technical-intelligence.js";
+import { deepTechnicalMarketContext } from "../analysis/deep-technical-intelligence/market-freshness.js";
 import { sourceObservationDigest } from "../analysis/deep-technical-intelligence/source-applicability.js";
 import { assessMifMultiTimeframeRelationships } from "../analysis/mtf-relationships/assess-mtf-relationships.js";
 import type { MifMtfTimeframeSources } from "../analysis/mtf-relationships/types.js";
@@ -362,6 +363,7 @@ function assessOneTf(input: {
   });
   const regime = assessMifMarketRegime({
     candles: [...input.candles],
+    expectedIntervalAuthority: input.expectedIntervalAuthority ?? null,
     providerSymbol: input.symbol,
     timeframe: input.timeframe,
     quality,
@@ -1121,6 +1123,7 @@ export function runMifHfmOpportunityPipelineFromSeries(
       ? "HISTORICAL_AS_OF"
       : "LIVE",
     mtfRelationships: mtf,
+    marketContext: input.marketContext ?? null,
     timeframeBundles: resolvedTimeframes
       .filter((tf) => bundlesByTf.has(tf))
       .map((tf) => {
@@ -1561,7 +1564,13 @@ export function runMifHfmOpportunityPipelineFromSeries(
       },
     } : {}),
     umeCandlestickPatternsEvidence,
-    warnings: [...warnings, ...detection.outcomes.flatMap((o) => o.warnings)].slice(0, 50),
+    warnings: [
+      ...(input.marketContext != null || deepTechnicalIntelligence.evaluationScope === "HISTORICAL_AS_OF"
+        ? deepTechnicalIntelligence.marketFreshness?.limitations ?? []
+        : []),
+      ...warnings,
+      ...detection.outcomes.flatMap((o) => o.warnings),
+    ].slice(0, 50),
     errors,
     failureCodes: [...new Set(failureCodes)],
     contextSummary: {
@@ -1842,6 +1851,11 @@ export async function runMifHfmOpportunityPipelineLive(
       timeframes,
       primaryTimeframe: input.primaryTimeframe,
       series,
+      marketContext: input.revisionCutoffUtcSec != null ? null : deepTechnicalMarketContext(
+        symbol,
+        getHfmQuoteService().getQuote(symbol),
+        series.find((s) => normalizeTf(s.timeframe) === normalizeTf(input.primaryTimeframe ?? MIF_PRODUCTION_PRIMARY_TIMEFRAME))?.freshness ?? null,
+      ),
       assessmentTimestamp,
       maxCandleAgeSec: input.maxCandleAgeSec,
       instrument:fibSource?.instrument, fibCatalog:fibSource?.catalog,

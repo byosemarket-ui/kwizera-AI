@@ -172,15 +172,23 @@ export interface HfmTechnicalConfluenceCoverage {
   eligibleFamilyCount: number;
   independentDependencyGroupCount: number;
   countedFamilyCount: number;
-  supportingCount: number;
-  opposingCount: number;
+  /** Absent on historical records created before conclusion-relative counters. */
+  supportSemantics?: "CONCLUSION_RELATIVE_V1";
+  supportReference?: "BULLISH" | "BEARISH" | null;
+  bullishCount?: number;
+  bearishCount?: number;
+  bullishWeight?: number;
+  bearishWeight?: number;
+  /** Relative to supportReference. Null when no directional conclusion is declared. */
+  supportingCount: number | null;
+  opposingCount: number | null;
   omittedCount: number;
   duplicateExclusionCount: number;
   configuredWeight: number;
   availableWeight: number;
   countedIndependentWeight: number;
-  supportingWeight: number;
-  opposingWeight: number;
+  supportingWeight: number | null;
+  opposingWeight: number | null;
   coverageDenominator: number;
   configuredCoverage: number | null;
   applicableCoverage: number | null;
@@ -272,6 +280,7 @@ export interface MifDeepTechnicalIntelligenceAssessment extends MifSafetyFlags {
   /** Caller correlation only. Never replaces content identity. */
   requestCorrelationId?: string | null;
   evaluationScope?: "LIVE" | "HISTORICAL_AS_OF";
+  marketFreshness?: import("./market-freshness.js").HfmDtiMarketFreshness;
   decisionIdentity?: string;
   policyHash?: string;
   analyticalDirection?: HfmDeepTechnicalTrendDirection | "WITHHELD";
@@ -306,6 +315,11 @@ export interface MifDeepTechnicalIntelligenceAssessment extends MifSafetyFlags {
   evidenceQuality: HfmDeepTechnicalEvidenceQuality;
   supportingEvidence: string[];
   contradictingEvidence: string[];
+  /** Counted directional votes, retained even when no directional conclusion is declared. */
+  bullishEvidence?: string[];
+  bearishEvidence?: string[];
+  /** Contextual conflicts that are not counted opposing votes. */
+  contextualConflicts?: string[];
   missingInputs: string[];
   limitations: string[];
   sourceRefs: {
