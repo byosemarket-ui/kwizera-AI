@@ -79,6 +79,7 @@ export interface MifProductionTfSeriesInput {
  * Never fabricates OHLC.
  */
 export interface MifProductionPipelineFromSeriesInput {
+  marketContext?: import("../analysis/deep-technical-intelligence/market-freshness.js").HfmDtiMarketContext | null;
   fibCatalog?: import("../analysis/fibonacci/authority.js").FibContext["catalog"];
   requestId?: string | null;
   providerId?: string;

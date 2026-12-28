@@ -11,6 +11,7 @@ import type {
 } from "../../analysis/price-displacement/types.js";
 import type { MifBuyerSellerPressureAssessment } from "../../analysis/buyer-seller-pressure/types.js";
 import type { MifDeepTechnicalIntelligenceAssessment } from "../../analysis/deep-technical-intelligence/types.js";
+import { projectDeepTechnicalSupport } from "../../analysis/deep-technical-intelligence/support-projection.js";
 import type { MifCandlestickPatternsAssessment } from "../../analysis/candlestick-patterns/assess-candlestick-patterns.js";
 import type { MifExternalMarketIntelligenceAssessment } from "../../analysis/external-market-intelligence/types.js";
 import type { MifSupportResistanceAssessment } from "../../analysis/support-resistance/types.js";
@@ -1029,7 +1030,11 @@ export function adaptDeepTechnicalIntelligenceToEvidence(
     eventTime: assessment.assessmentTimestamp,
     observedAt: assessment.assessmentTimestamp,
     candleStatus: assessment.provisional ? "FORMING" : "CLOSED",
-    warnings: assessment.provisional ? ["provisional_tip"] : [],
+    warnings: [
+      ...(assessment.provisional ? ["provisional_tip"] : []),
+      ...(assessment.marketFreshness?.limitations ?? []),
+      ...(assessment.confluence.singleSourceLimitation ? ["SINGLE_INDEPENDENT_SOURCE"] : []),
+    ],
     limitations: assessment.limitations,
     measurements: [
       { id: "status", name: "status", value: assessment.status, unit: null, note: null },
@@ -1123,6 +1128,34 @@ export function adaptDeepTechnicalIntelligenceToEvidence(
         value: assessment.harmonicOutcome ?? null,
         unit: null,
         note: "NO_MATCH_is_not_confirmed_directional_harmonic",
+      },
+      ...Object.entries(projectDeepTechnicalSupport(assessment)).map(([id, value]) => ({
+        id,
+        name: id,
+        value,
+        unit: null,
+        note: "conclusion_relative_dti_support",
+      })),
+      {
+        id: "marketFreshness",
+        name: "marketFreshness",
+        value: assessment.marketFreshness?.classification ?? null,
+        unit: null,
+        note: "data_integrity_does_not_establish_current_market_freshness",
+      },
+      {
+        id: "currentLiveEvidenceEligible",
+        name: "currentLiveEvidenceEligible",
+        value: assessment.marketFreshness?.currentLiveEvidenceEligible === true,
+        unit: null,
+        note: null,
+      },
+      {
+        id: "evaluationScope",
+        name: "evaluationScope",
+        value: assessment.evaluationScope ?? null,
+        unit: null,
+        note: null,
       },
       {
         id: "elliottWaveStatus",

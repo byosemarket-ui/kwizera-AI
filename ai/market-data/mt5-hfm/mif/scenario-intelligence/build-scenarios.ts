@@ -2,6 +2,7 @@
  * Phase 4 — deterministic bullish + bearish scenario synthesis.
  * Reuses existing OD candidates and evidence. Non-LLM. No second market fetch.
  */
+import { projectDeepTechnicalSupport } from "../analysis/deep-technical-intelligence/support-projection.js";
 import type { MifOpportunityCandidate } from "../opportunity-detection/types.js";
 import type { MifOpportunityRankingRun } from "../opportunity-ranking/types.js";
 import type { MifProductionIntegrationResult } from "../production-integration/types.js";
@@ -468,6 +469,7 @@ export function buildScenarioIntelligence(
     ...bullish.warnings,
     ...bearish.warnings,
     ...timeframeContext.conflictNotes,
+    ...(pipeline.deepTechnicalIntelligence?.marketFreshness?.limitations ?? []),
     ...(input.deadlineAtMs != null && Date.now() >= input.deadlineAtMs
       ? ["SCENARIO_BUILT_NEAR_DEADLINE"]
       : []),
@@ -505,6 +507,15 @@ export function buildScenarioIntelligence(
     strongerSide,
     comparisonExplanation,
     timeframeContext,
+    deepTechnical: pipeline.deepTechnicalIntelligence ? {
+      assessmentId: pipeline.deepTechnicalIntelligence.assessmentId,
+      primaryTimeframe: pipeline.deepTechnicalIntelligence.primaryTimeframe,
+      analyticalDirection: pipeline.deepTechnicalIntelligence.analyticalDirection ?? pipeline.deepTechnicalIntelligence.overallTrendDirection,
+      directionalConclusion: pipeline.deepTechnicalIntelligence.directionalConclusion ?? null,
+      support: projectDeepTechnicalSupport(pipeline.deepTechnicalIntelligence),
+      marketFreshness: pipeline.deepTechnicalIntelligence.marketFreshness?.classification ?? null,
+      currentLiveEvidenceEligible: pipeline.deepTechnicalIntelligence.marketFreshness?.currentLiveEvidenceEligible === true,
+    } : null,
     warnings,
     completenessTrusted,
     analyticalPackageOnly: true,

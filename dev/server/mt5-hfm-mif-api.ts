@@ -1,4 +1,5 @@
 import { awaitObservedSecond, loadFibCatalog } from "../../ai/market-data/mt5-hfm/mif/analysis/fibonacci/catalog.js";
+import { deepTechnicalMarketContext } from "../../ai/market-data/mt5-hfm/mif/analysis/deep-technical-intelligence/market-freshness.js";
 import { randomUUID } from "node:crypto";
 import { pressureCurrentContext } from "../../ai/market-data/mt5-hfm/mif/analysis/buyer-seller-pressure/assess-buyer-seller-pressure.js";
 import { getHfmQuoteService } from "../../ai/market-data/mt5-hfm/quote-service.js";
@@ -627,6 +628,7 @@ export async function handleMt5HfmMifApi(
 
       const payload = {
         ...publicResultPayload(result),
+        marketFreshness: result.deepTechnicalIntelligence?.marketFreshness ?? null,
         ...(!persist ? { traceId, persisted: result.persistence?.persisted === true } : {}),
         ...(result.e4PolicyDenied
           ? {
@@ -4269,6 +4271,9 @@ export async function handleMt5HfmMifApi(
       supplyDemandZones: "PARTIALLY_IMPLEMENTED",
       candlestickPatterns: "IMPLEMENTED",
       confluenceIsWinProbability: false,
+      supportSemantics: "CONCLUSION_RELATIVE_V1",
+      nonDirectionalSupportCounters: "NULL_WITH_SEPARATE_BULLISH_AND_BEARISH_TOTALS",
+      marketFreshnessClassification: true,
       doesNotConfirmOrInvalidateLifecycleAlone: true,
       placesOrders: false,
       mutatesBroker: false,
@@ -4554,6 +4559,11 @@ export async function handleMt5HfmMifApi(
           assessmentTimestamp,
           instrument: fibSource?.instrument ?? null,
           evaluationScope: explicitAssessmentTimestamp ? "HISTORICAL_AS_OF" : "LIVE",
+          marketContext: explicitAssessmentTimestamp ? null : deepTechnicalMarketContext(
+            symbol,
+            getHfmQuoteService().getQuote(symbol),
+            technicalLoaded.find((x) => x.tf === primaryTimeframe)?.hist.freshness ?? null,
+          ),
           assessmentId: typeof body.assessmentId === "string" ? body.assessmentId : undefined,
         })
       : null;

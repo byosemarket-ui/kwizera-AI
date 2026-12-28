@@ -176,21 +176,34 @@ export function computeDeepTechnicalConfluence(input: {
   ].reduce((a, v) => a + (Number.isFinite(v) ? v : 0), 0);
   const coverageBase = (countedVotes: typeof counted, scorePresent: boolean): HfmTechnicalConfluenceCoverage => {
     const groups = new Set(countedVotes.map((v) => v.inputDependencyGroup));
-    const supporting = countedVotes.filter((v) => v.contribution > 0);
-    const opposing = countedVotes.filter((v) => v.contribution < 0);
+    const bullish = countedVotes.filter((v) => v.contribution > 0);
+    const bearish = countedVotes.filter((v) => v.contribution < 0);
+    const conflict = bullish.length > 0 && bearish.length > 0;
+    // Only a unanimous directional conclusion establishes a support reference.
+    const supportReference: "BULLISH" | "BEARISH" | null = !scorePresent || conflict
+      ? null
+      : bullish.length > 0
+        ? "BULLISH"
+        : bearish.length > 0
+          ? "BEARISH"
+          : null;
+    const supporting = supportReference === "BULLISH" ? bullish : supportReference === "BEARISH" ? bearish : [];
+    const opposing = supportReference === "BULLISH" ? bearish : supportReference === "BEARISH" ? bullish : [];
+    const bullishWeight = bullish.reduce((a, v) => a + v.weight, 0);
+    const bearishWeight = bearish.reduce((a, v) => a + v.weight, 0);
     const countedWeight = countedVotes.reduce((a, v) => a + v.weight, 0);
     const duplicateExclusionCount = votes.filter((v) => v.skipReason === "double_count_guard_group_already_used").length;
     const limitations: string[] = [];
     if (groups.size === 1) limitations.push("SINGLE_INDEPENDENT_SOURCE");
     if (groups.size === 0) limitations.push("NO_INDEPENDENT_DIRECTIONAL_SOURCE");
-    if (opposing.length && supporting.length) limitations.push("OPPOSING_COUNTED_EVIDENCE");
+    if (conflict) limitations.push("OPPOSING_COUNTED_EVIDENCE");
     limitations.push("CONFIGURED_DENOMINATOR_RETAINS_UNCOUNTED_FAMILIES");
     if (votes.some((v) => v.sourceAssessmentIds.length === 0)) {
       limitations.push("MISSING_REQUIRED_FAMILIES_RETAINED_IN_CONFIGURED_DENOMINATOR");
     }
     const agreement = !scorePresent || groups.size === 0
       ? "INSUFFICIENT_DATA"
-      : supporting.length && opposing.length
+      : conflict
         ? "CONFLICT"
         : groups.size === 1
           ? "SINGLE_SOURCE"
@@ -202,15 +215,21 @@ export function computeDeepTechnicalConfluence(input: {
       eligibleFamilyCount: countedVotes.length,
       independentDependencyGroupCount: groups.size,
       countedFamilyCount: countedVotes.length,
-      supportingCount: supporting.length,
-      opposingCount: opposing.length,
+      supportSemantics: "CONCLUSION_RELATIVE_V1",
+      supportReference,
+      bullishCount: bullish.length,
+      bearishCount: bearish.length,
+      bullishWeight,
+      bearishWeight,
+      supportingCount: supportReference ? supporting.length : null,
+      opposingCount: supportReference ? opposing.length : null,
       omittedCount: votes.length - countedVotes.length,
       duplicateExclusionCount,
       configuredWeight,
       availableWeight: votes.filter((v) => v.sourceAssessmentIds.length > 0).reduce((a, v) => a + v.weight, 0),
       countedIndependentWeight: countedWeight,
-      supportingWeight: supporting.reduce((a, v) => a + v.weight, 0),
-      opposingWeight: opposing.reduce((a, v) => a + v.weight, 0),
+      supportingWeight: supportReference ? supporting.reduce((a, v) => a + v.weight, 0) : null,
+      opposingWeight: supportReference ? opposing.reduce((a, v) => a + v.weight, 0) : null,
       coverageDenominator: configuredWeight,
       configuredCoverage: configuredWeight > 0 ? countedWeight / configuredWeight : null,
       applicableCoverage: (() => {
@@ -221,7 +240,7 @@ export function computeDeepTechnicalConfluence(input: {
       })(),
       limitationReasons: limitations,
       agreementClassification: agreement,
-      fullIndependentConfluence: groups.size >= 2 && !(supporting.length && opposing.length),
+      fullIndependentConfluence: groups.size >= 2 && !conflict,
     };
   };
 

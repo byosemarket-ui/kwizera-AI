@@ -12,6 +12,7 @@ import type { MifProbabilityBundle } from "../probability-intelligence/types.js"
 import { MIF_AI_MARKET_REASONING_CONTEXT_VERSION } from "./contracts.js";
 import { evaluateHfmMt5ProviderIdentity } from "./provider-identity.js";
 import type { MifAiReasoningContext } from "./types.js";
+import { projectDeepTechnicalSupport } from "../analysis/deep-technical-intelligence/support-projection.js";
 
 const MAX_EVIDENCE = 80;
 const MAX_CANDIDATES = 20;
@@ -312,6 +313,7 @@ export function buildMifAiReasoningContext(
     knownLimitationsRaw.push("deepTechnicalIntelligence=MISSING");
   } else {
     knownLimitationsRaw.push("DTI_confluence_is_not_win_probability");
+    knownLimitationsRaw.push(...(r.deepTechnicalIntelligence.marketFreshness?.limitations ?? []));
     if (r.deepTechnicalIntelligence.confluence.singleSourceLimitation === true) {
       knownLimitationsRaw.push("DTI_SINGLE_INDEPENDENT_SOURCE_is_not_full_confluence");
     }
@@ -449,6 +451,10 @@ export function buildMifAiReasoningContext(
           coverage: r.deepTechnicalIntelligence.confluence.coverage?.configuredCoverage ?? null,
           singleSourceLimitation: r.deepTechnicalIntelligence.confluence.singleSourceLimitation === true,
           harmonicOutcome: r.deepTechnicalIntelligence.harmonicOutcome ?? null,
+          evidenceQuality: r.deepTechnicalIntelligence.evidenceQuality,
+          support: projectDeepTechnicalSupport(r.deepTechnicalIntelligence),
+          marketFreshness: r.deepTechnicalIntelligence.marketFreshness?.classification ?? null,
+          currentLiveEvidenceEligible: r.deepTechnicalIntelligence.marketFreshness?.currentLiveEvidenceEligible === true,
           withholdingReasons: r.deepTechnicalIntelligence.withholdingReasons ?? [],
           isWinProbability: false as const,
         }

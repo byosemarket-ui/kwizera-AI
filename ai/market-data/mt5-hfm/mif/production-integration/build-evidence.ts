@@ -1,3 +1,4 @@
+import { projectDeepTechnicalSupport } from "../analysis/deep-technical-intelligence/support-projection.js";
 import { applicableFib } from "../analysis/fibonacci/authority.js";
 import { applicableHarmonic } from "../analysis/harmonics/authority.js";
 import { projectTypedHarmonicEvidence } from "../analysis/harmonics/typed-harmonic-evidence.js";
@@ -1872,6 +1873,15 @@ export function buildProductionEvidenceRefs(
               `coverage=${dti.confluence.coverage?.configuredCoverage ?? "null"}`,
               `singleSource=${dti.confluence.singleSourceLimitation === true}`,
               `harmonicOutcome=${dti.harmonicOutcome ?? "UNAVAILABLE"}`,
+              `marketFreshness=${dti.marketFreshness?.classification ?? "UNAVAILABLE"}`,
+              `supportSemantics=${projectDeepTechnicalSupport(dti).supportSemantics}`,
+              `supportReference=${projectDeepTechnicalSupport(dti).supportReference ?? "null"}`,
+              `supportingCount=${projectDeepTechnicalSupport(dti).supportingCount ?? "null"}`,
+              `opposingCount=${projectDeepTechnicalSupport(dti).opposingCount ?? "null"}`,
+              `supportingWeight=${projectDeepTechnicalSupport(dti).supportingWeight ?? "null"}`,
+              `opposingWeight=${projectDeepTechnicalSupport(dti).opposingWeight ?? "null"}`,
+              `bullishCount=${projectDeepTechnicalSupport(dti).bullishCount ?? "null"}`,
+              `bearishCount=${projectDeepTechnicalSupport(dti).bearishCount ?? "null"}`,
               `notWinProbability=TRUE`,
               `doesNotConfirmLifecycleAlone=TRUE`,
             ].join("; ");
@@ -2093,6 +2103,7 @@ export function buildProductionEvidenceRefs(
         `regime=${dti.overallRegimeLabel}`,
         `confluence=${dti.confluence.grade}`,
         `conflictKind=${conflictReport.kind}`,
+        `marketFreshness=${dti.marketFreshness?.classification ?? "UNAVAILABLE"}`,
         `notWinProbability=TRUE`,
         `supplementalProjection=TRUE`,
         `presentationOverlay=TRUE`,
@@ -2110,6 +2121,13 @@ export function buildProductionEvidenceRefs(
         meas("harmonicOutcome", dti.harmonicOutcome ?? null, null, null),
         meas("primaryTimeframe", dti.primaryTimeframe, null, null),
         meas("calculationStatus", dti.status, null, null),
+        meas("marketFreshness", dti.marketFreshness?.classification ?? null, null, "data_integrity_does_not_establish_current_market_freshness"),
+        meas("currentLiveEvidenceEligible", dti.marketFreshness?.currentLiveEvidenceEligible === true, null, null),
+        meas("directionalConclusion", dti.directionalConclusion ?? null, null, null),
+        meas("evaluationScope", dti.evaluationScope ?? null, null, null),
+        meas("evidenceQuality", dti.evidenceQuality, null, null),
+        ...Object.entries(projectDeepTechnicalSupport(dti)).map(([id, value]) =>
+          meas(id, value, null, "conclusion_relative_dti_support")),
       ],
     });
   }

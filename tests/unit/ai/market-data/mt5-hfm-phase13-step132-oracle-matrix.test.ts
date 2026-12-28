@@ -4,6 +4,7 @@
  * These rows are controlled mathematical or fixture cases, not live market observations.
  */
 import { mkdirSync, writeFileSync } from "node:fs";
+import { csv } from "./fixtures/p13-targeted-helpers";
 import { describe, expect, it } from "vitest";
 import {
   assessMifBuyerSellerPressure,
@@ -252,6 +253,22 @@ describe("Phase 13 96-case directional matrix", () => {
             expect(assessment.analyticalDirection).toBe(bull ? "BULLISH" : "BEARISH");
             expect(assessment.directionalConclusion).toBe("SUPPORTED");
           }
+          const serialized = JSON.parse(JSON.stringify(assessment));
+          const coverage = serialized.confluence.coverage;
+          const expectedDirection = bull ? "BULLISH" : "BEARISH";
+          expect(serialized.analyticalDirection).toBe(expectedDirection);
+          expect(coverage.supportSemantics).toBe("CONCLUSION_RELATIVE_V1");
+          expect(coverage.supportReference).toBe(expectedDirection);
+          expect(coverage.supportingCount).toBe(1);
+          expect(coverage.opposingCount).toBe(0);
+          expect(coverage.supportingWeight).toBeCloseTo(0.22, 12);
+          expect(coverage.opposingWeight).toBe(0);
+          expect(coverage.countedIndependentWeight).toBeCloseTo(coverage.supportingWeight + coverage.opposingWeight, 12);
+          expect(serialized.supportingEvidence).toEqual([`MARKET_STRUCTURE:${expectedDirection}:structure_family`]);
+          expect(serialized.contradictingEvidence).toEqual([]);
+          expect(serialized.withholdingReasons).toContain("SINGLE_INDEPENDENT_SOURCE");
+          expect(serialized.placesOrders).toBe(false);
+          expect(serialized.acceptsForExecution).toBe(false);
           recorded.push({
             symbol,
             timeframe: tf,
@@ -272,6 +289,30 @@ describe("Phase 13 96-case directional matrix", () => {
             counted: assessment.confluence.families.filter((f) => f.counted).map((f) => f.family),
             status: assessment.status,
             publication: assessment.directionalConclusion ?? null,
+            evidenceClass: "CONTROLLED_FIXTURE_NOT_BROKER_AUTHORITY",
+            supportingCount: coverage.supportingCount,
+            opposingCount: coverage.opposingCount,
+            supportingWeight: coverage.supportingWeight,
+            opposingWeight: coverage.opposingWeight,
+            familyDirections: serialized.confluence.families.map((f: any) => ({ family: f.family, direction: f.direction, counted: f.counted })),
+            dependencyGroups: serialized.confluence.families.map((f: any) => ({ family: f.family, group: f.inputDependencyGroup, skipReason: f.skipReason })),
+            supportingEvidence: serialized.supportingEvidence,
+            contradictingEvidence: serialized.contradictingEvidence,
+            omittedEvidence: serialized.omittedEvidence,
+            publicationLimitations: serialized.withholdingReasons,
+            marketFreshness: serialized.marketFreshness?.classification ?? null,
+            serializedAssessmentId: serialized.assessmentId,
+            finalSerializedEvidence: {
+              assessmentId: serialized.assessmentId,
+              analyticalDirection: serialized.analyticalDirection,
+              directionalConclusion: serialized.directionalConclusion,
+              coverage,
+              supportingEvidence: serialized.supportingEvidence,
+              contradictingEvidence: serialized.contradictingEvidence,
+              placesOrders: serialized.placesOrders,
+              acceptsForExecution: serialized.acceptsForExecution,
+            },
+            assertion: "PASS",
           });
           rows += 1;
         }
@@ -279,10 +320,13 @@ describe("Phase 13 96-case directional matrix", () => {
     }
     expect(rows).toBe(96);
     expect(recorded).toHaveLength(96);
+    expect(recorded.filter((r) => r.orientation === "BEARISH")).toHaveLength(48);
+    expect(recorded.filter((r) => r.orientation === "BULLISH")).toHaveLength(48);
     const evidenceDir = process.env.P13_EVIDENCE_DIR;
     if (evidenceDir) {
       mkdirSync(evidenceDir, { recursive: true });
       writeFileSync(`${evidenceDir}/matrix-96.json`, JSON.stringify(recorded, null, 2));
+      writeFileSync(`${evidenceDir}/matrix-96.csv`, csv(recorded));
     }
   });
 

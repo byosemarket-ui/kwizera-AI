@@ -102,6 +102,8 @@ export interface AssessMifMarketRegimeInput {
   providerSymbol: string;
   timeframe: string;
   instrument?: MifCanonicalInstrument | null;
+  /** When supplied by the pipeline, quality must have been assessed under this same calendar authority. */
+  expectedIntervalAuthority?: { authorityId: string; authorityVersion: string } | null;
   quality:
     | { kind: "step1-data-integrity"; assessment: MifStep1DataIntegrityAssessment }
     | { kind: "step3-unified-quality"; assessment: MifUnifiedQualityAssessment }
@@ -329,14 +331,41 @@ function admittedClosedMifFromAdapter(
   return out;
 }
 
+type RecordedQualityIdentity = {
+  coverageRequirementForIdentity?: { consumerId: string; minValidCandles: number } | null;
+  authorityIdForIdentity?: string | null;
+  authorityVersionForIdentity?: string | null;
+};
+
+/** Reconstruct the identity context recorded by Step 1. The candle series is still recomputed. */
+function recordedQualityIdentity(value: unknown) {
+  const a = (value ?? {}) as RecordedQualityIdentity;
+  return {
+    coverageRequirement: a.coverageRequirementForIdentity ?? null,
+    authorityId: a.authorityIdForIdentity ?? null,
+    authorityVersion: a.authorityVersionForIdentity ?? null,
+  };
+}
+
 function qualitySeriesMatches(
   quality: AssessMifMarketRegimeInput["quality"],
   candles: readonly MifCanonicalCandle[],
   providerSymbol: string,
   timeframe: string,
+  expectedAuthority?: AssessMifMarketRegimeInput["expectedIntervalAuthority"],
 ): boolean {
   if (!quality) return false;
   const authorityBind = computeRegimeAuthorityBindDigest(candles);
+  const source = quality.kind === "step1-data-integrity"
+    ? quality.assessment
+    : (quality.assessment as MifUnifiedQualityAssessment as { dataIntegrity?: unknown }).dataIntegrity;
+  const recorded = recordedQualityIdentity(source);
+  if (expectedAuthority !== undefined) {
+    if (
+      recorded.authorityId !== (expectedAuthority?.authorityId ?? null)
+      || recorded.authorityVersion !== (expectedAuthority?.authorityVersion ?? null)
+    ) return false;
+  }
   if (quality.kind === "step1-data-integrity") {
     const expected = computeStep1InputIdentity({
       candles,
@@ -348,9 +377,7 @@ function qualitySeriesMatches(
       policyVersion: quality.assessment.policyVersion ?? MIF_QUALITY_STEP1_POLICY_VERSION,
       contractId: MIF_QUALITY_CONTRACT_ID,
       contractVersion: MIF_QUALITY_CONTRACT_VERSION,
-      coverageRequirement: null,
-      authorityId: null,
-      authorityVersion: null,
+      ...recorded,
     });
     if (quality.assessment.inputIdentity !== expected) return false;
     const stored = quality.assessment.regimeAuthorityBindDigest;
@@ -381,9 +408,7 @@ function qualitySeriesMatches(
       policyVersion: MIF_QUALITY_STEP1_POLICY_VERSION,
       contractId: MIF_QUALITY_CONTRACT_ID,
       contractVersion: MIF_QUALITY_CONTRACT_VERSION,
-      coverageRequirement: null,
-      authorityId: null,
-      authorityVersion: null,
+      ...recorded,
     });
     if (di.inputIdentity !== expected) return false;
     if (di.regimeAuthorityBindDigest != null && di.regimeAuthorityBindDigest !== authorityBind) {
@@ -769,7 +794,7 @@ export function assessMifMarketRegime(input: AssessMifMarketRegimeInput): MifMar
   }
 
   // P05-F011 — quality must bind to the exact supplied series (reject detached VALID).
-  if (!qualitySeriesMatches(input.quality, rawCandles, providerSymbol, timeframe)) {
+  if (!qualitySeriesMatches(input.quality, rawCandles, providerSymbol, timeframe, input.expectedIntervalAuthority)) {
     findings.push({
       code: MIF_REG_QUALITY_SERIES_MISMATCH,
       severity: "blocking",
