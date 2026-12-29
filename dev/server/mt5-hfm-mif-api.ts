@@ -4409,6 +4409,7 @@ export async function handleMt5HfmMifApi(
         });
         let candles = adapted.candles;
         if (revisionCutoffUtcSec != null) {
+          for (const e of hist.errors ?? []) if (e.startsWith("PRE_CLOSE_REVISIONS_WITHHELD")) errors.push(`${tf}:${e}`);
           const admission = admitNumericalObservations({
             candles, timeframe: tf, consumerAsOfSec: revisionCutoffUtcSec,
             providerId: MIF_PROVIDER_ID, providerSymbol: symbol, mode: "strict", requiredClosedDepth: 2,

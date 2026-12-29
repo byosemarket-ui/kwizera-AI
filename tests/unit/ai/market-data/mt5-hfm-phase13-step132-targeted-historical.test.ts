@@ -1134,6 +1134,68 @@ describe("P13 step 13.2 historical DTI causality", () => {
       rmSync(temp, { recursive: true, force: true });
     }
   }, 120_000);
+
+  it("P13-F036 as-of reader withholds revisions captured before the candle closed", async () => {
+    const temp = mkdtempSync(path.join(os.tmpdir(), "p13-preclose-reader-"));
+    const previousRoot = process.env.KWIZERA_STORAGE_ROOT;
+    const offset = 7200;
+    const archivePath = path.join(temp, "mt5-hfm", "offset-archive", "broker-utc-offset.json");
+    mkdirSync(path.dirname(archivePath), { recursive: true });
+    writeFileSync(archivePath, JSON.stringify({
+      schemaVersion: 1, provider: "HFM_MT5", updatedAt: iso(END),
+      observations: [{
+        offsetSec: offset, measuredDeltaSec: offset,
+        firstObservedAtBrokerSec: startOf("H1") + offset, firstObservedAtGmtSec: startOf("H1"),
+        observedAtBrokerSec: END + offset, observedAtGmtSec: END,
+        status: "NORMALIZED", source: "open_session_observation",
+        brokerIdentity: "controlled-fixture", sessionContext: null, reason: null,
+      }],
+    }));
+    const rows = prefixSeries("H1", true);
+    const tip = rows[N - 1]!;
+    const captured = observed(tip, END - 700);
+    const final = observed(tip, END + 600, 500);
+    const cutoff = END + 300;
+    transport.handler = (_method, args) => {
+      const selected = [...rows.slice(0, N - 1), args.asOfUtcSec == null || args.asOfUtcSec >= END + 600 ? final : captured];
+      return {
+        ok: true,
+        result: {
+          asOfUtcSec: args.asOfUtcSec, source: "system_observed_history", contract: "hfm-observed-v1",
+          provider: "HFM_MT5", symbol: SYMBOL, timeframe: "H1", available: true,
+          candles: rawBars(selected, offset).map((b) => ({
+            time: b.time, open: b.open, high: b.high, low: b.low, close: b.close, tickVolume: b.tickVolume,
+            materialRevisionAvailableAtUtcSec: b.materialRevisionAvailableAtUtcSec,
+            materialRevisionSource: b.materialRevisionSource, materialRevisionId: b.materialRevisionId,
+          })),
+        },
+      };
+    };
+    try {
+      process.env.KWIZERA_STORAGE_ROOT = temp;
+      vi.resetModules();
+      const engine = await import("../../../../ai/market-data/mt5-hfm/historical-engine");
+      const read = (asOfUtcSec: number) => engine.fetchHfmHistoricalCandles({ symbol: SYMBOL, timeframe: "H1", limit: 300, asOfUtcSec });
+      const before = await read(cutoff);
+      const after = await read(END + 600);
+      const view = (r: typeof before) => ({ count: r.count, newestTimestamp: r.newestTimestamp, errors: r.errors, tip: r.bars[r.bars.length - 1] });
+      records["cold/pre-close-capture"] = json({ cutoff, before: view(before), after: view(after) });
+      expect(before.available).toBe(true);
+      expect(before.bars).toHaveLength(N - 1);
+      expect(before.count).toBe(N - 1);
+      expect(before.newestTimestamp).toBe(END - 7200 + offset);
+      expect(before.errors).toContain("PRE_CLOSE_REVISIONS_WITHHELD:1");
+      expect(after.bars).toHaveLength(N);
+      expect(after.bars[N - 1]!.materialRevisionId).toBe(500);
+      expect(after.errors).toEqual([]);
+    } finally {
+      transport.handler = null;
+      vi.resetModules();
+      if (previousRoot === undefined) delete process.env.KWIZERA_STORAGE_ROOT;
+      else process.env.KWIZERA_STORAGE_ROOT = previousRoot;
+      rmSync(temp, { recursive: true, force: true });
+    }
+  }, 120_000);
 });
 
 type HcmCatalog = HfmPointInTimeCatalogSnapshot;
