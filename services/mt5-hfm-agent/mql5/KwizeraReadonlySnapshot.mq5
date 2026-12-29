@@ -5,14 +5,34 @@
 //| Catalog discovery does NOT mass-SymbolSelect the universe.       |
 //+------------------------------------------------------------------+
 #property copyright "KWIZERA AI STUDIO"
-#property version   "1.40"
+#property version   "1.50"
 #property description "Read-only snapshot + on-demand CopyRates/CopyTicks. No trading."
 
 #include <Trade/AccountInfo.mqh>
 
+// P13-F039 transport contract. Additive envelope over the existing schemas.
+#define KWIZERA_EXPERT_VERSION "1.50"
+#define KWIZERA_BUILD_ID       "kwz-f039-r1"
+#define KWIZERA_CONTRACT       "hfm-snapshot-transport-v1"
+#define KWIZERA_PRODUCER       "KwizeraReadonlySnapshot"
+#define KWIZERA_TICK_MS        500
+#define KWIZERA_SLICE_MS       200      // Candle work budget per timer event
+#define KWIZERA_SLICE_SERIES   27       // Hard cap on series per timer event
+#define KWIZERA_SYNC_GRACE_MS  6000     // Wait for history synchronization
+#define KWIZERA_SLOW_COPY_MS   1000
+#define KWIZERA_BACKOFF_MS     60000    // Pause after a slow failed acquisition
+#define KWIZERA_GEN_LIMIT_MS   60000    // Abandon an overlong generation
+#define KWIZERA_MAX_BARS       80       // 108 x 80 bars stays inside the candle bound
+#define KWIZERA_QUOTE_MAX      65536
+#define KWIZERA_CANDLE_MAX     1500000
+#define KWIZERA_RESPONSE_MAX   262144
+#define KWIZERA_SYMBOLS        9
+#define KWIZERA_TIMEFRAMES     12
+#define KWIZERA_SERIES         108
+
 input int SnapshotIntervalSec = 3;     // Quote/account timer (seconds)
 input int CandleBars = 64;             // Bars per timeframe (bounded for VPS)
-input int CandleEveryN = 5;            // Write candles every N snapshots (+ durable file)
+input int CandleEveryN = 5;            // Candle generation period in quote intervals
 input int CatalogBatchSize = 20;       // Symbols per timer tick (catalog)
 input int CatalogRefreshSec = 21600;   // Full rediscovery interval (6h)
 input int MaxOnDemandBars = 300;       // Hard cap for history request CopyRates
@@ -95,16 +115,147 @@ string ReadTextFile(const string name)
    return out;
   }
 
+// --- P13-F039 publication primitives ---------------------------------
+int    g_lock = INVALID_HANDLE;
+string g_instance = "";
+long   g_instanceStarted = 0;
+long   g_publishFailures = 0;
+string g_lastPublishError = "";
+long   g_lastWriteMs = 0;
+
+string IsoAt(const long t)
+  {
+   return TimeToString((datetime)t, TIME_DATE|TIME_SECONDS) + "Z";
+  }
+
+string Bool(const bool v)
+  {
+   return v ? "true" : "false";
+  }
+
+string StrOrNull(const string v)
+  {
+   return StringLen(v) > 0 ? "\"" + JsonEscape(v) + "\"" : "null";
+  }
+
+bool PublishFailed(const string name, const string why)
+  {
+   g_publishFailures++;
+   g_lastPublishError = why;
+   if(g_publishFailures <= 5 || g_publishFailures % 100 == 0)
+      Print("KwizeraReadonlySnapshot: publish failed file=", name, " reason=", why, " err=", GetLastError(),
+            " total=", g_publishFailures);
+   return false;
+  }
+
+// One fixed temporary name per publication; readers only ever see a complete file.
+bool PublishBytes(const string name, const uchar &bytes[], const int len, const int maxBytes)
+  {
+   ulong t0 = GetTickCount64();
+   if(len <= 0 || len > maxBytes)
+      return PublishFailed(name, "PAYLOAD_OUT_OF_BOUNDS");
+   string tmp = name + ".tmp";
+   int h = FileOpen(tmp, FILE_WRITE|FILE_BIN|FILE_COMMON);
+   if(h == INVALID_HANDLE)
+      return PublishFailed(name, "TEMP_OPEN_FAILED");
+   uint written = FileWriteArray(h, bytes, 0, len);
+   FileFlush(h);
+   ulong size = FileSize(h);
+   FileClose(h);
+   if((int)written != len || size != (ulong)len)
+     {
+      FileDelete(tmp, FILE_COMMON);
+      return PublishFailed(name, "SHORT_WRITE");
+     }
+   if(!FileMove(tmp, FILE_COMMON, name, FILE_COMMON|FILE_REWRITE))
+     {
+      FileDelete(tmp, FILE_COMMON);
+      return PublishFailed(name, "REPLACE_FAILED");
+     }
+   g_lastWriteMs = (long)(GetTickCount64() - t0);
+   return true;
+  }
+
+bool PublishText(const string name, const string body, const int maxBytes)
+  {
+   uchar bytes[];
+   int len = StringToCharArray(body, bytes, 0, WHOLE_ARRAY, CP_UTF8) - 1;
+   return PublishBytes(name, bytes, len, maxBytes);
+  }
+
+int AppendBytes(uchar &buf[], int len, const string text)
+  {
+   uchar part[];
+   int n = StringToCharArray(text, part, 0, WHOLE_ARRAY, CP_UTF8) - 1;
+   if(n <= 0)
+      return len;
+   ArrayResize(buf, len + n, 262144);
+   ArrayCopy(buf, part, len, 0, n);
+   return len + n;
+  }
+
+// body holds the object members without the closing brace.
+bool PublishSealed(const string name, uchar &buf[], int len, const int maxBytes)
+  {
+   uchar key[], digest[];
+   ArrayResize(buf, len);
+   if(CryptEncode(CRYPT_HASH_SHA256, buf, key, digest) != 32)
+      return PublishFailed(name, "CHECKSUM_FAILED");
+   string hex = "";
+   for(int i = 0; i < 32; i++)
+      hex += StringFormat("%02x", digest[i]);
+   int total = AppendBytes(buf, len, ",\"integrity\":{\"algorithm\":\"sha256\",\"payloadBytes\":"
+                           + IntegerToString(len) + ",\"sha256\":\"" + hex + "\"}}");
+   return PublishBytes(name, buf, total, maxBytes);
+  }
+
+string ProducerIdentity(const string kind, const string generationId, const string server)
+  {
+   return "\"contract\":\"" + KWIZERA_CONTRACT + "\","
+        + "\"kind\":\"" + kind + "\","
+        + "\"producer\":\"" + KWIZERA_PRODUCER + "\","
+        + "\"producerVersion\":\"" + KWIZERA_EXPERT_VERSION + "\","
+        + "\"buildId\":\"" + KWIZERA_BUILD_ID + "\","
+        + "\"compiledAt\":" + IntegerToString((long)__DATETIME__) + ","
+        + "\"terminalBuild\":" + IntegerToString(TerminalInfoInteger(TERMINAL_BUILD)) + ","
+        + "\"instanceId\":\"" + g_instance + "\","
+        + "\"instanceStartedAt\":" + IntegerToString(g_instanceStarted) + ","
+        + "\"generationId\":\"" + generationId + "\","
+        + "\"provider\":\"HFM_MT5\","
+        + "\"brokerServer\":\"" + JsonEscape(server) + "\",";
+  }
+
+string BarJson(const MqlRates &r)
+  {
+   return "{\"time\":" + IntegerToString((long)r.time)
+        + ",\"open\":" + NumOrNull(r.open)
+        + ",\"high\":" + NumOrNull(r.high)
+        + ",\"low\":" + NumOrNull(r.low)
+        + ",\"close\":" + NumOrNull(r.close)
+        + ",\"tickVolume\":" + IntegerToString((long)r.tick_volume)
+        + ",\"realVolume\":" + IntegerToString((long)r.real_volume)
+        + ",\"spread\":" + IntegerToString((long)r.spread) + "}";
+  }
+
+// Oldest first. Each series is built in its own preallocated string.
+string BarsJson(const MqlRates &rates[], const int copied)
+  {
+   string out;
+   StringInit(out, copied * 170 + 16);
+   StringAdd(out, "[");
+   for(int i = copied - 1; i >= 0; i--)
+     {
+      if(i != copied - 1)
+         StringAdd(out, ",");
+      StringAdd(out, BarJson(rates[i]));
+     }
+   StringAdd(out, "]");
+   return out;
+  }
+
 bool WriteTextFile(const string name, const string body)
   {
-   int h = FileOpen(name, FILE_WRITE|FILE_TXT|FILE_ANSI|FILE_COMMON);
-   if(h == INVALID_HANDLE)
-      h = FileOpen(name, FILE_WRITE|FILE_TXT|FILE_ANSI);
-   if(h == INVALID_HANDLE)
-      return false;
-   FileWriteString(h, body);
-   FileClose(h);
-   return true;
+   return PublishText(name, body, KWIZERA_RESPONSE_MAX);
   }
 
 void DeleteRequest(const string name)
@@ -177,13 +328,13 @@ void ProcessQuoteWatchRequest()
    );
   }
 
-void ProcessHistoryRequest()
+bool ProcessHistoryRequest()
   {
    // Line: requestId|symbol|timeframe|count|startPos
    // startPos = bar index from present (0 = latest). Expert never executes trades.
    string raw = ReadTextFile("kwizera_history.request");
    if(StringLen(raw) <= 0)
-      return;
+      return false;
    DeleteRequest("kwizera_history.request");
    string line = raw;
    int nl = StringFind(line, "\n");
@@ -206,8 +357,11 @@ void ProcessHistoryRequest()
    ENUM_TIMEFRAMES tf = ParseTimeframe(tfName);
    string err = "";
    int copied = 0;
-   string barsJson = "[";
+   string barsJson = "[]";
    bool available = false;
+   // Clocks precede acquisition so they never postdate the bars.
+   long broker = (long)TimeCurrent();
+   long gmt = (long)TimeGMT();
 
    if(tf == PERIOD_CURRENT)
       err = "UNSUPPORTED_TIMEFRAME";
@@ -225,26 +379,9 @@ void ProcessHistoryRequest()
       else
         {
          available = true;
-         bool firstBar = true;
-         for(int i = copied - 1; i >= 0; i--)
-           {
-            if(!firstBar)
-               barsJson += ",";
-            firstBar = false;
-            barsJson += "{";
-            barsJson += "\"time\":" + IntegerToString((long)rates[i].time) + ",";
-            barsJson += "\"open\":" + NumOrNull(rates[i].open) + ",";
-            barsJson += "\"high\":" + NumOrNull(rates[i].high) + ",";
-            barsJson += "\"low\":" + NumOrNull(rates[i].low) + ",";
-            barsJson += "\"close\":" + NumOrNull(rates[i].close) + ",";
-            barsJson += "\"tickVolume\":" + IntegerToString((long)rates[i].tick_volume) + ",";
-            barsJson += "\"realVolume\":" + IntegerToString((long)rates[i].real_volume) + ",";
-            barsJson += "\"spread\":" + IntegerToString((long)rates[i].spread);
-            barsJson += "}";
-           }
+         barsJson = BarsJson(rates, copied);
         }
      }
-   barsJson += "]";
 
    bool hasMore = available && (copied >= count);
    string json = "{";
@@ -252,7 +389,7 @@ void ProcessHistoryRequest()
    json += "\"provider\":\"HFM_MT5\",";
    json += "\"environment\":\"demo\",";
    json += "\"schemaVersion\":1,";
-   json += "\"expertVersion\":\"1.40\",";
+   json += "\"expertVersion\":\"" + KWIZERA_EXPERT_VERSION + "\",";
    json += "\"requestId\":\"" + JsonEscape(requestId) + "\",";
    json += "\"symbol\":\"" + JsonEscape(symbol) + "\",";
    json += "\"timeframe\":\"" + JsonEscape(tfName) + "\",";
@@ -262,22 +399,23 @@ void ProcessHistoryRequest()
    json += "\"available\":" + (available ? "true" : "false") + ",";
    json += "\"hasMore\":" + (hasMore ? "true" : "false") + ",";
    json += "\"error\":" + (StringLen(err) > 0 ? ("\"" + JsonEscape(err) + "\"") : "null") + ",";
-   json += "\"brokerTime\":" + IntegerToString((long)TimeCurrent()) + ",";
-   json += "\"gmtTime\":" + IntegerToString((long)TimeGMT()) + ",";
-   json += "\"retrievedAt\":\"" + GmtIsoNow() + "\",";
+   json += "\"brokerTime\":" + IntegerToString(broker) + ",";
+   json += "\"gmtTime\":" + IntegerToString(gmt) + ",";
+   json += "\"retrievedAt\":\"" + IsoAt(gmt) + "\",";
    json += "\"candles\":" + barsJson + ",";
    json += "\"placesOrders\":false,\"mutatesBroker\":false,\"acceptsForExecution\":false";
    json += "}";
    WriteTextFile("kwizera_history.response.json", json);
+   return true;
   }
 
-void ProcessTicksRequest()
+bool ProcessTicksRequest()
   {
    // Line: requestId|symbol|count|fromMs|toMs
    // fromMs/toMs = 0 means "latest count ticks via CopyTicks"
    string raw = ReadTextFile("kwizera_ticks.request");
    if(StringLen(raw) <= 0)
-      return;
+      return false;
    DeleteRequest("kwizera_ticks.request");
    string line = raw;
    int nl = StringFind(line, "\n");
@@ -297,7 +435,9 @@ void ProcessTicksRequest()
 
    string err = "";
    int copied = 0;
-   string ticksJson = "[";
+   string ticksJson;
+   StringInit(ticksJson, count * 200 + 16);
+   StringAdd(ticksJson, "[");
    bool available = false;
 
    if(StringLen(symbol) < 2 || StringLen(symbol) > 32)
@@ -323,29 +463,27 @@ void ProcessTicksRequest()
          for(int i = copied - 1; i >= 0; i--)
            {
             if(!first)
-               ticksJson += ",";
+               StringAdd(ticksJson, ",");
             first = false;
-            ticksJson += "{";
-            ticksJson += "\"time\":" + IntegerToString((long)ticks[i].time) + ",";
-            ticksJson += "\"timeMsc\":" + IntegerToString((long)ticks[i].time_msc) + ",";
-            ticksJson += "\"bid\":" + NumOrNull(ticks[i].bid) + ",";
-            ticksJson += "\"ask\":" + NumOrNull(ticks[i].ask) + ",";
-            ticksJson += "\"last\":" + NumOrNull(ticks[i].last) + ",";
-            ticksJson += "\"volume\":" + IntegerToString((long)ticks[i].volume) + ",";
-            ticksJson += "\"volumeReal\":" + NumOrNull(ticks[i].volume_real) + ",";
-            ticksJson += "\"flags\":" + IntegerToString((long)ticks[i].flags);
-            ticksJson += "}";
+            StringAdd(ticksJson, "{\"time\":" + IntegerToString((long)ticks[i].time)
+               + ",\"timeMsc\":" + IntegerToString((long)ticks[i].time_msc)
+               + ",\"bid\":" + NumOrNull(ticks[i].bid)
+               + ",\"ask\":" + NumOrNull(ticks[i].ask)
+               + ",\"last\":" + NumOrNull(ticks[i].last)
+               + ",\"volume\":" + IntegerToString((long)ticks[i].volume)
+               + ",\"volumeReal\":" + NumOrNull(ticks[i].volume_real)
+               + ",\"flags\":" + IntegerToString((long)ticks[i].flags) + "}");
            }
         }
      }
-   ticksJson += "]";
+   StringAdd(ticksJson, "]");
 
    string json = "{";
    json += "\"source\":\"mql5_ondemand_copyticks\",";
    json += "\"provider\":\"HFM_MT5\",";
    json += "\"environment\":\"demo\",";
    json += "\"schemaVersion\":1,";
-   json += "\"expertVersion\":\"1.40\",";
+   json += "\"expertVersion\":\"" + KWIZERA_EXPERT_VERSION + "\",";
    json += "\"requestId\":\"" + JsonEscape(requestId) + "\",";
    json += "\"symbol\":\"" + JsonEscape(symbol) + "\",";
    json += "\"requestedCount\":" + IntegerToString(count) + ",";
@@ -360,6 +498,7 @@ void ProcessTicksRequest()
    json += "\"placesOrders\":false,\"mutatesBroker\":false,\"acceptsForExecution\":false";
    json += "}";
    WriteTextFile("kwizera_ticks.response.json", json);
+   return true;
   }
 
 void WriteChartTick()
@@ -391,11 +530,13 @@ void WriteChartTick()
    WriteTextFile("kwizera_chart_tick.json", json);
   }
 
-void ProcessAcquisitionRequests()
+// At most one acquisition per event; the other waits for the next event.
+bool ProcessAcquisitionRequests()
   {
    ProcessQuoteWatchRequest();
-   ProcessHistoryRequest();
-   ProcessTicksRequest();
+   if(ProcessHistoryRequest())
+      return true;
+   return ProcessTicksRequest();
   }
 
 void WriteCatalogMeta(const string status)
@@ -817,8 +958,11 @@ void ProcessCatalogBatch()
    FileSeek(h, 0, SEEK_END);
 
    int processed = 0;
+   ulong batchStart = GetTickCount64();
    while(processed < batch && g_catalogIndex < g_generalTotal)
      {
+      if(processed > 0 && GetTickCount64() - batchStart > 500)
+         break;
       string name = SymbolName(g_catalogIndex, false);
       g_catalogIndex++;
       processed++;
@@ -847,6 +991,9 @@ void ProcessCatalogBatch()
    if(g_catalogIndex >= g_generalTotal)
       FinishCatalogDiscovery();
   }
+
+int   g_quoteCount = 0;
+long  g_newestTickMs = 0;
 
 void AppendQuote(string &json, const string symbol, bool &first)
   {
@@ -888,6 +1035,10 @@ void AppendQuote(string &json, const string symbol, bool &first)
    if(!first)
       json += ",";
    first = false;
+   g_quoteCount++;
+   long seenMs = tickTimeMs > 0 ? tickTimeMs : tickTime * 1000;
+   if(seenMs > g_newestTickMs)
+      g_newestTickMs = seenMs;
    json += "{";
    json += "\"symbol\":\"" + JsonEscape(symbol) + "\",";
    // Never invent prices: emit null when Bid/Ask are non-positive.
@@ -913,38 +1064,366 @@ void AppendQuote(string &json, const string symbol, bool &first)
    json += "}";
   }
 
-void AppendCandles(string &json, const string symbol, const ENUM_TIMEFRAMES tf, const string tfName, bool &firstTf)
+// --- P13-F039 incremental candle generations -------------------------
+string g_candleSymbols[KWIZERA_SYMBOLS] = {"EURUSD","GBPUSD","USDJPY","USDCHF","USDCAD","AUDUSD","NZDUSD","XAUUSD","XAGUSD"};
+ENUM_TIMEFRAMES g_tfs[KWIZERA_TIMEFRAMES];
+string g_tfNames[KWIZERA_TIMEFRAMES];
+int    g_tfCount = 0;
+
+// Per-series state for the generation under construction. Never visible to readers.
+int    g_seriesState[KWIZERA_SERIES];   // 0 pending, 1 collected, 2 unavailable
+string g_seriesBars[KWIZERA_SERIES];
+string g_seriesMeta[KWIZERA_SERIES];
+// Learned per series: some terminals serve history without raising the sync flag.
+bool   g_seriesServedUnsynced[KWIZERA_SERIES];
+ulong  g_seriesRetryMs[KWIZERA_SERIES];
+
+bool   g_genActive = false;
+long   g_genNumber = 0;
+long   g_genSeq = 0;
+long   g_genBroker = 0;
+long   g_genGmt = 0;
+string g_genServer = "";
+ulong  g_genStartMs = 0;
+ulong  g_nextGenMs = 0;
+int    g_genCursor = 0;
+int    g_genRemaining = 0;
+int    g_genCollected = 0;
+int    g_genShort = 0;
+int    g_genRecords = 0;
+int    g_genChars = 0;
+int    g_genSlices = 0;
+int    g_genDeferred = 0;
+long   g_genCopyUs = 0;
+long   g_genSerializeUs = 0;
+long   g_genMaxSliceMs = 0;
+long   g_genMaxCopyMs = 0;
+int    g_genBars = 64;
+
+string g_lastGenId = "";
+string g_lastGenState = "NONE";
+long   g_lastGenAt = 0;
+long   g_genAborted = 0;
+long   g_lastGenWriteMs = 0;
+
+void RegisterTimeframe(const ENUM_TIMEFRAMES tf, const string name)
   {
+   g_tfs[g_tfCount] = tf;
+   g_tfNames[g_tfCount] = name;
+   g_tfCount++;
+  }
+
+void RegisterTimeframes()
+  {
+   g_tfCount = 0;
+   ArrayInitialize(g_seriesServedUnsynced, false);
+   ArrayInitialize(g_seriesRetryMs, 0);
+   // STEP 1C.2 — all twelve required acquisition timeframes (bounded CandleBars).
+   RegisterTimeframe(PERIOD_M1, "M1");
+   RegisterTimeframe(PERIOD_M3, "M3");
+   RegisterTimeframe(PERIOD_M5, "M5");
+   RegisterTimeframe(PERIOD_M15, "M15");
+   RegisterTimeframe(PERIOD_M30, "M30");
+   RegisterTimeframe(PERIOD_H1, "H1");
+   RegisterTimeframe(PERIOD_H2, "H2");
+   RegisterTimeframe(PERIOD_H4, "H4");
+   RegisterTimeframe(PERIOD_H6, "H6");
+   RegisterTimeframe(PERIOD_H12, "H12");
+   RegisterTimeframe(PERIOD_D1, "D1");
+   RegisterTimeframe(PERIOD_W1, "W1");
+  }
+
+int QuoteIntervalSec()
+  {
+   int sec = SnapshotIntervalSec;
+   if(sec < 2) sec = 2;
+   if(sec > 30) sec = 30;
+   return sec;
+  }
+
+ulong CandlePeriodMs()
+  {
+   int everyN = CandleEveryN;
+   if(everyN < 1) everyN = 1;
+   return (ulong)everyN * (ulong)QuoteIntervalSec() * 1000;
+  }
+
+void ClearGeneration()
+  {
+   for(int i = 0; i < KWIZERA_SERIES; i++)
+     {
+      g_seriesState[i] = 0;
+      g_seriesBars[i] = "";
+      g_seriesMeta[i] = "";
+     }
+   g_genActive = false;
+  }
+
+void AbortGeneration(const string why)
+  {
+   ClearGeneration();
+   g_genAborted++;
+   g_lastGenState = why;
+   g_nextGenMs = GetTickCount64() + 3000;
+   Print("KwizeraReadonlySnapshot: candle generation abandoned reason=", why);
+  }
+
+void StartGeneration()
+  {
+   ClearGeneration();
+   g_genBars = CandleBars;
+   if(g_genBars < 1) g_genBars = 1;
+   if(g_genBars > KWIZERA_MAX_BARS) g_genBars = KWIZERA_MAX_BARS;
+   g_genActive = true;
+   g_genNumber++;
+   g_genSeq = (long)g_seq;
+   // The earliest clock pair of the generation: a legacy reader can only
+   // under-state closure, never treat a forming bar as closed.
+   g_genBroker = (long)TimeCurrent();
+   g_genGmt = (long)TimeGMT();
+   g_genServer = AccountInfoString(ACCOUNT_SERVER);
+   g_genStartMs = GetTickCount64();
+   g_nextGenMs = g_genStartMs + CandlePeriodMs();
+   g_genCursor = 0;
+   g_genRemaining = KWIZERA_SERIES;
+   g_genCollected = 0;
+   g_genShort = 0;
+   g_genRecords = 0;
+   g_genChars = 0;
+   g_genSlices = 0;
+   g_genDeferred = 0;
+   g_genCopyUs = 0;
+   g_genSerializeUs = 0;
+   g_genMaxSliceMs = 0;
+   g_genMaxCopyMs = 0;
+  }
+
+string SeriesHead(const int idx)
+  {
+   return "{\"symbol\":\"" + g_candleSymbols[idx / KWIZERA_TIMEFRAMES] + "\",\"timeframe\":\""
+        + g_tfNames[idx % KWIZERA_TIMEFRAMES] + "\",\"requested\":" + IntegerToString(g_genBars) + ",";
+  }
+
+void MarkUnavailable(const int idx, const string why)
+  {
+   g_seriesState[idx] = 2;
+   g_seriesMeta[idx] = SeriesHead(idx) + "\"count\":0,\"state\":\"UNAVAILABLE\",\"error\":\"" + why + "\"}";
+   g_genRemaining--;
+  }
+
+// Returns false when the series was deferred for synchronization.
+bool CollectSeries(const int idx, const bool graceOver)
+  {
+   string symbol = g_candleSymbols[idx / KWIZERA_TIMEFRAMES];
+   ENUM_TIMEFRAMES tf = g_tfs[idx % KWIZERA_TIMEFRAMES];
    if(!SymbolSelect(symbol, true))
-      return;
+     {
+      MarkUnavailable(idx, "SYMBOL_SELECT_FAILED");
+      return true;
+     }
+   ulong t0 = GetMicrosecondCount();
+   // Asking for the series starts its background build without blocking.
+   bool synced = (SeriesInfoInteger(symbol, tf, SERIES_SYNCHRONIZED) != 0);
+   if(!synced && GetTickCount64() < g_seriesRetryMs[idx])
+     {
+      MarkUnavailable(idx, "HISTORY_NOT_SYNCHRONIZED");
+      return true;
+     }
+   if(!synced && !graceOver && !g_seriesServedUnsynced[idx])
+     {
+      g_genDeferred++;
+      g_genCopyUs += (long)(GetMicrosecondCount() - t0);
+      return false;
+     }
+   long broker = (long)TimeCurrent();
+   long gmt = (long)TimeGMT();
    MqlRates rates[];
    ArraySetAsSeries(rates, true);
-   int copied = CopyRates(symbol, tf, 0, CandleBars, rates);
+   int copied = CopyRates(symbol, tf, 0, g_genBars, rates);
+   ulong t1 = GetMicrosecondCount();
+   g_genCopyUs += (long)(t1 - t0);
+   long copyMs = (long)((t1 - t0) / 1000);
+   if(copyMs > g_genMaxCopyMs)
+      g_genMaxCopyMs = copyMs;
    if(copied <= 0)
-      return;
-   if(!firstTf)
-      json += ",";
-   firstTf = false;
-   json += "\"" + tfName + "\":[";
-   bool firstBar = true;
-   for(int i = copied - 1; i >= 0; i--)
      {
-      if(!firstBar)
-         json += ",";
-      firstBar = false;
-      json += "{";
-      json += "\"time\":" + IntegerToString((long)rates[i].time) + ",";
-      json += "\"open\":" + NumOrNull(rates[i].open) + ",";
-      json += "\"high\":" + NumOrNull(rates[i].high) + ",";
-      json += "\"low\":" + NumOrNull(rates[i].low) + ",";
-      json += "\"close\":" + NumOrNull(rates[i].close) + ",";
-      json += "\"tickVolume\":" + IntegerToString((long)rates[i].tick_volume) + ",";
-      json += "\"realVolume\":" + IntegerToString((long)rates[i].real_volume) + ",";
-      json += "\"spread\":" + IntegerToString((long)rates[i].spread);
-      json += "}";
+      g_seriesServedUnsynced[idx] = false;
+      if(!synced && copyMs >= KWIZERA_SLOW_COPY_MS)
+         g_seriesRetryMs[idx] = GetTickCount64() + KWIZERA_BACKOFF_MS;
+      MarkUnavailable(idx, synced ? "COPYRATES_EMPTY" : "HISTORY_NOT_SYNCHRONIZED");
+      return true;
      }
-   json += "]";
+   g_seriesRetryMs[idx] = 0;
+   if(!synced)
+     {
+      synced = (SeriesInfoInteger(symbol, tf, SERIES_SYNCHRONIZED) != 0);
+      g_seriesServedUnsynced[idx] = !synced && copyMs < KWIZERA_SLOW_COPY_MS;
+     }
+   g_seriesBars[idx] = BarsJson(rates, copied);
+   g_genSerializeUs += (long)(GetMicrosecondCount() - t1);
+   bool full = (copied >= g_genBars);
+   g_seriesMeta[idx] = SeriesHead(idx)
+      + "\"count\":" + IntegerToString(copied)
+      + ",\"state\":\"" + (full ? "COMPLETE" : "SHORT") + "\",\"error\":null"
+      + ",\"synchronized\":" + Bool(synced)
+      + ",\"brokerTime\":" + IntegerToString(broker)
+      + ",\"observedAt\":" + IntegerToString(gmt)
+      + ",\"firstBarTime\":" + IntegerToString((long)rates[copied - 1].time)
+      + ",\"lastBarTime\":" + IntegerToString((long)rates[0].time) + "}";
+   g_seriesState[idx] = 1;
+   g_genCollected++;
+   if(!full)
+      g_genShort++;
+   g_genRecords += copied;
+   g_genChars += StringLen(g_seriesBars[idx]);
+   g_genRemaining--;
+   return true;
   }
+
+void PublishGeneration()
+  {
+   if(g_genCollected == 0)
+     {
+      AbortGeneration("NO_HISTORY_AVAILABLE");
+      return;
+     }
+   string genId = g_instance + "-c" + IntegerToString(g_genNumber);
+   bool complete = (g_genCollected == KWIZERA_SERIES && g_genShort == 0);
+   string state = complete ? "COMPLETE" : "PARTIAL";
+   uchar buf[];
+   ArrayResize(buf, 0, g_genChars + 65536);
+   int len = AppendBytes(buf, 0, "{\"source\":\"mql5_readonly_candles\",\"provider\":\"HFM_MT5\","
+      + "\"environment\":\"demo\",\"schemaVersion\":1,"
+      + "\"seq\":" + IntegerToString(g_genSeq) + ","
+      + "\"brokerTime\":" + IntegerToString(g_genBroker) + ","
+      + "\"gmtTime\":" + IntegerToString(g_genGmt) + ","
+      + "\"retrievedAt\":\"" + IsoAt(g_genGmt) + "\","
+      + "\"expertVersion\":\"" + KWIZERA_EXPERT_VERSION + "\","
+      + "\"candles\":{");
+   bool firstSym = true;
+   for(int s = 0; s < KWIZERA_SYMBOLS; s++)
+     {
+      bool firstTf = true;
+      for(int t = 0; t < KWIZERA_TIMEFRAMES; t++)
+        {
+         int idx = s * KWIZERA_TIMEFRAMES + t;
+         if(g_seriesState[idx] != 1)
+            continue;
+         string prefix = ",";
+         if(firstTf)
+           {
+            prefix = (firstSym ? "\"" : ",\"") + g_candleSymbols[s] + "\":{";
+            firstSym = false;
+            firstTf = false;
+           }
+         len = AppendBytes(buf, len, prefix + "\"" + g_tfNames[t] + "\":");
+         len = AppendBytes(buf, len, g_seriesBars[idx]);
+         g_seriesBars[idx] = "";
+        }
+      if(!firstTf)
+         len = AppendBytes(buf, len, "}");
+     }
+   long publishedAt = (long)TimeGMT();
+   len = AppendBytes(buf, len, "},\"transport\":{" + ProducerIdentity("candles", genId, g_genServer)
+      + "\"generation\":" + IntegerToString(g_genNumber) + ","
+      + "\"seq\":" + IntegerToString(g_genSeq) + ","
+      + "\"observedAt\":" + IntegerToString(g_genGmt) + ","
+      + "\"publishedAt\":" + IntegerToString(publishedAt) + ","
+      + "\"provenance\":\"CopyRates\","
+      + "\"requestedBars\":" + IntegerToString(g_genBars) + ","
+      + "\"expectedSeries\":" + IntegerToString(KWIZERA_SERIES) + ","
+      + "\"seriesCount\":" + IntegerToString(g_genCollected) + ","
+      + "\"recordCount\":" + IntegerToString(g_genRecords) + ","
+      + "\"completeness\":\"" + state + "\","
+      + "\"generationComplete\":true,"
+      + "\"error\":" + (complete ? "null" : "\"SERIES_INCOMPLETE\"") + ","
+      + "\"generationMs\":" + IntegerToString((long)(GetTickCount64() - g_genStartMs)) + ","
+      + "\"slices\":" + IntegerToString(g_genSlices) + ","
+      + "\"maxSliceMs\":" + IntegerToString(g_genMaxSliceMs) + ","
+      + "\"maxCopyMs\":" + IntegerToString(g_genMaxCopyMs) + ","
+      + "\"copyMs\":" + IntegerToString(g_genCopyUs / 1000) + ","
+      + "\"serializeMs\":" + IntegerToString(g_genSerializeUs / 1000) + ","
+      + "\"deferrals\":" + IntegerToString(g_genDeferred) + ","
+      + "\"previousPublishMs\":" + IntegerToString(g_lastGenWriteMs) + ","
+      + "\"series\":[");
+   for(int i = 0; i < KWIZERA_SERIES; i++)
+      len = AppendBytes(buf, len, (i > 0 ? "," : "") + g_seriesMeta[i]);
+   len = AppendBytes(buf, len, "]}");
+   ulong t0 = GetTickCount64();
+   if(PublishSealed("kwizera_readonly_candles.json", buf, len, KWIZERA_CANDLE_MAX))
+     {
+      g_lastGenWriteMs = (long)(GetTickCount64() - t0);
+      g_lastGenId = genId;
+      g_lastGenState = state;
+      g_lastGenAt = publishedAt;
+     }
+   else
+      g_lastGenState = "PUBLISH_FAILED";
+   ClearGeneration();
+  }
+
+// Bounded slice of candle work. Every series is visited in fixed rotation.
+void ProcessCandleSlice()
+  {
+   ulong now = GetTickCount64();
+   bool connected = (TerminalInfoInteger(TERMINAL_CONNECTED) != 0);
+   if(!g_genActive)
+     {
+      if(!connected || now < g_nextGenMs)
+         return;
+      StartGeneration();
+     }
+   else if(!connected)
+     {
+      AbortGeneration("TERMINAL_DISCONNECTED");
+      return;
+     }
+   else if(AccountInfoString(ACCOUNT_SERVER) != g_genServer)
+     {
+      AbortGeneration("SERVER_CHANGED");
+      return;
+     }
+   else if(now - g_genStartMs > KWIZERA_GEN_LIMIT_MS)
+     {
+      AbortGeneration("GENERATION_TIMEOUT");
+      return;
+     }
+
+   if(g_genRemaining == 0)
+     {
+      // Assembly and publication take an event of their own.
+      PublishGeneration();
+      return;
+     }
+
+   bool graceOver = (now - g_genStartMs) >= KWIZERA_SYNC_GRACE_MS;
+   g_genSlices++;
+   int visited = 0, done = 0;
+   while(g_genRemaining > 0 && visited < KWIZERA_SERIES && done < KWIZERA_SLICE_SERIES)
+     {
+      int idx = g_genCursor;
+      g_genCursor = (g_genCursor + 1) % KWIZERA_SERIES;
+      visited++;
+      if(g_seriesState[idx] != 0)
+         continue;
+      if(CollectSeries(idx, graceOver))
+         done++;
+      if(GetTickCount64() - now >= KWIZERA_SLICE_MS)
+         break;
+     }
+   long spent = (long)(GetTickCount64() - now);
+   if(spent > g_genMaxSliceMs)
+      g_genMaxSliceMs = spent;
+  }
+
+// --- Quote publication -----------------------------------------------
+ulong g_nextQuoteMs = 0;
+long  g_maxHandlerMs = 0;
+long  g_lastHandlerMs = 0;
+long  g_missedCycles = 0;
+long  g_lastBroker = 0;
+long  g_brokerAdvancedAt = 0;
+bool  g_brokerAdvanceSeen = false;
 
 void WriteSnapshot()
   {
@@ -965,14 +1444,27 @@ void WriteSnapshot()
    double marginLevel = AccountInfoDouble(ACCOUNT_MARGIN_LEVEL);
    int positions = PositionsTotal();
    int pending = OrdersTotal();
+   long broker = (long)TimeCurrent();
+   long observed = (long)TimeGMT();
+   if(g_lastBroker == 0)
+     {
+      g_lastBroker = broker;
+      g_brokerAdvancedAt = observed;
+     }
+   else if(broker > g_lastBroker)
+     {
+      g_lastBroker = broker;
+      g_brokerAdvancedAt = observed;
+      g_brokerAdvanceSeen = true;
+     }
 
    string json = "{";
    json += "\"source\":\"mql5_readonly_snapshot\",";
    json += "\"schemaVersion\":2,";
    json += "\"seq\":" + IntegerToString((long)g_seq) + ",";
-   json += "\"brokerTime\":" + IntegerToString((long)TimeCurrent()) + ",";
-   json += "\"gmtTime\":" + IntegerToString((long)TimeGMT()) + ",";
-   json += "\"retrievedAt\":\"" + TimeToString(TimeGMT(), TIME_DATE|TIME_SECONDS) + "Z\",";
+   json += "\"brokerTime\":" + IntegerToString(broker) + ",";
+   json += "\"gmtTime\":" + IntegerToString(observed) + ",";
+   json += "\"retrievedAt\":\"" + IsoAt(observed) + "\",";
    json += "\"account\":{";
    json += "\"loginExact\":\"" + JsonEscape(login) + "\",";
    json += "\"server\":\"" + JsonEscape(server) + "\",";
@@ -996,6 +1488,8 @@ void WriteSnapshot()
    // Core quote universe + bounded STEP 2 chart-context extras (never full catalog).
    json += "\"quotes\":[";
    bool firstQ = true;
+   g_quoteCount = 0;
+   g_newestTickMs = 0;
    string candidates[] = {"EURUSD","GBPUSD","USDJPY","USDCHF","USDCAD","AUDUSD","NZDUSD","XAUUSD","XAGUSD"};
    for(int i=0;i<ArraySize(candidates);i++)
       AppendQuote(json, candidates[i], firstQ);
@@ -1015,117 +1509,129 @@ void WriteSnapshot()
          AppendQuote(json, esym, firstQ);
      }
    json += "],";
-   json += "\"expertVersion\":\"1.40\",";
-
-   int everyN = CandleEveryN;
-   if(everyN < 1) everyN = 1;
-   bool includeCandles = ((long)g_seq % everyN) == 1;
-   json += "\"candlesIncluded\":" + (includeCandles ? "true" : "false") + ",";
-   if(includeCandles)
-     {
-      // Quote-universe symbols only (not full catalog). Keep CopyRates bounded.
-      string candleSymbols[] = {"EURUSD","GBPUSD","USDJPY","USDCHF","USDCAD","AUDUSD","NZDUSD","XAUUSD","XAGUSD"};
-      string candlesObj = "{";
-      bool firstSym = true;
-      for(int si=0; si<ArraySize(candleSymbols); si++)
-        {
-         string csym = candleSymbols[si];
-         string tfJson = "";
-         bool firstTf = true;
-         // STEP 1C.2 — all twelve required acquisition timeframes (bounded CandleBars).
-         AppendCandles(tfJson, csym, PERIOD_M1, "M1", firstTf);
-         AppendCandles(tfJson, csym, PERIOD_M3, "M3", firstTf);
-         AppendCandles(tfJson, csym, PERIOD_M5, "M5", firstTf);
-         AppendCandles(tfJson, csym, PERIOD_M15, "M15", firstTf);
-         AppendCandles(tfJson, csym, PERIOD_M30, "M30", firstTf);
-         AppendCandles(tfJson, csym, PERIOD_H1, "H1", firstTf);
-         AppendCandles(tfJson, csym, PERIOD_H2, "H2", firstTf);
-         AppendCandles(tfJson, csym, PERIOD_H4, "H4", firstTf);
-         AppendCandles(tfJson, csym, PERIOD_H6, "H6", firstTf);
-         AppendCandles(tfJson, csym, PERIOD_H12, "H12", firstTf);
-         AppendCandles(tfJson, csym, PERIOD_D1, "D1", firstTf);
-         AppendCandles(tfJson, csym, PERIOD_W1, "W1", firstTf);
-         if(StringLen(tfJson) <= 0)
-            continue;
-         if(!firstSym)
-            candlesObj += ",";
-         firstSym = false;
-         candlesObj += "\"" + csym + "\":{" + tfJson + "}";
-        }
-      candlesObj += "}";
-      json += "\"candles\":" + candlesObj + ",";
-
-      // Durable candle artifact so agent can serve history between quote-only snapshots.
-      string candleDoc = "{";
-      candleDoc += "\"source\":\"mql5_readonly_candles\",";
-      candleDoc += "\"provider\":\"HFM_MT5\",";
-      candleDoc += "\"environment\":\"demo\",";
-      candleDoc += "\"schemaVersion\":1,";
-      candleDoc += "\"seq\":" + IntegerToString((long)g_seq) + ",";
-      candleDoc += "\"brokerTime\":" + IntegerToString((long)TimeCurrent()) + ",";
-      candleDoc += "\"gmtTime\":" + IntegerToString((long)TimeGMT()) + ",";
-      candleDoc += "\"retrievedAt\":\"" + TimeToString(TimeGMT(), TIME_DATE|TIME_SECONDS) + "Z\",";
-      candleDoc += "\"candles\":" + candlesObj;
-      candleDoc += "}";
-      int hc = FileOpen("kwizera_readonly_candles.json", FILE_WRITE|FILE_TXT|FILE_ANSI|FILE_COMMON);
-      if(hc == INVALID_HANDLE)
-         hc = FileOpen("kwizera_readonly_candles.json", FILE_WRITE|FILE_TXT|FILE_ANSI);
-      if(hc != INVALID_HANDLE)
-        {
-         FileWriteString(hc, candleDoc);
-         FileClose(hc);
-        }
-     }
-   else
-     {
-      json += "\"candles\":{},";
-     }
+   json += "\"expertVersion\":\"" + KWIZERA_EXPERT_VERSION + "\",";
+   // Candles travel only in the dedicated candle publication.
+   json += "\"candlesIncluded\":false,";
+   json += "\"candles\":{},";
 
    json += "\"catalogDiscoveryStatus\":\"" + (g_catalogComplete ? "COMPLETE" : (g_catalogRunning ? "IN_PROGRESS" : "IDLE")) + "\",";
    json += "\"catalogEnumerated\":" + IntegerToString(g_enumerated) + ",";
    json += "\"catalogGeneralTotal\":" + IntegerToString(g_generalTotal) + ",";
    json += "\"ordersEnabled\":false,";
-   json += "\"note\":\"Periodic read-only snapshot. No OrderSend. Catalog is a separate artifact.\"";
-   json += "}";
+   json += "\"note\":\"Periodic read-only snapshot. No OrderSend. Catalog is a separate artifact.\",";
 
-   int h = FileOpen("kwizera_readonly_snapshot.json", FILE_WRITE|FILE_TXT|FILE_ANSI|FILE_COMMON);
-   if(h == INVALID_HANDLE)
-      h = FileOpen("kwizera_readonly_snapshot.json", FILE_WRITE|FILE_TXT|FILE_ANSI);
-   if(h == INVALID_HANDLE)
+   bool connected = (TerminalInfoInteger(TERMINAL_CONNECTED) != 0);
+   bool full = (g_quoteCount >= ArraySize(candidates));
+   string err = !connected ? "TERMINAL_DISCONNECTED" : (full ? "" : "QUOTES_INCOMPLETE");
+   json += "\"transport\":{" + ProducerIdentity("quotes", g_instance + "-q" + IntegerToString((long)g_seq), server)
+      + "\"seq\":" + IntegerToString((long)g_seq) + ","
+      + "\"observedAt\":" + IntegerToString(observed) + ","
+      + "\"heartbeatAt\":" + IntegerToString(observed) + ","
+      + "\"publishedAt\":" + IntegerToString((long)TimeGMT()) + ","
+      + "\"intervalSec\":" + IntegerToString(QuoteIntervalSec()) + ","
+      + "\"terminalConnected\":" + Bool(connected) + ","
+      + "\"newestTickTimeMs\":" + IntegerToString(g_newestTickMs) + ","
+      + "\"brokerAdvanceObserved\":" + Bool(g_brokerAdvanceSeen) + ","
+      + "\"brokerUnchangedSince\":" + IntegerToString(g_brokerAdvancedAt) + ","
+      + "\"provenance\":\"SymbolInfoTick\","
+      + "\"recordCount\":" + IntegerToString(g_quoteCount) + ","
+      + "\"completeness\":\"" + (full ? "COMPLETE" : "PARTIAL") + "\","
+      + "\"generationComplete\":true,"
+      + "\"error\":" + StrOrNull(err) + ","
+      + "\"candleGenerationId\":" + StrOrNull(g_lastGenId) + ","
+      + "\"candleGenerationState\":\"" + g_lastGenState + "\","
+      + "\"candlePublishedAt\":" + IntegerToString(g_lastGenAt) + ","
+      + "\"candleGenerationActive\":" + Bool(g_genActive) + ","
+      + "\"candleGenerationsAborted\":" + IntegerToString(g_genAborted) + ","
+      + "\"missedCycles\":" + IntegerToString(g_missedCycles) + ","
+      + "\"lastHandlerMs\":" + IntegerToString(g_lastHandlerMs) + ","
+      + "\"maxHandlerMs\":" + IntegerToString(g_maxHandlerMs) + ","
+      + "\"publishFailures\":" + IntegerToString(g_publishFailures) + ","
+      + "\"lastPublishError\":" + StrOrNull(g_lastPublishError) + "}";
+
+   uchar buf[];
+   int len = AppendBytes(buf, 0, json);
+   PublishSealed("kwizera_readonly_snapshot.json", buf, len, KWIZERA_QUOTE_MAX);
+  }
+
+bool PublishQuotesIfDue()
+  {
+   ulong now = GetTickCount64();
+   if(now + KWIZERA_TICK_MS / 2 < g_nextQuoteMs)
+      return false;
+   ulong period = (ulong)QuoteIntervalSec() * 1000;
+   g_nextQuoteMs += period;
+   if(g_nextQuoteMs <= now)
      {
-      Print("KwizeraReadonlySnapshot: FileOpen failed ", GetLastError());
-      return;
+      g_missedCycles += (long)((now - g_nextQuoteMs) / period) + 1;
+      g_nextQuoteMs = now + period;
      }
-   FileWriteString(h, json);
-   FileClose(h);
+   WriteSnapshot();
+   return true;
   }
 
 int OnInit()
   {
-   int sec = SnapshotIntervalSec;
-   if(sec < 2) sec = 2;
-   if(sec > 30) sec = 30;
-   EventSetTimer(sec);
+   // Exclusive handle: a second instance in this terminal cannot publish.
+   g_lock = FileOpen("kwizera_producer.lock", FILE_WRITE|FILE_BIN|FILE_COMMON);
+   if(g_lock == INVALID_HANDLE)
+     {
+      Print("KwizeraReadonlySnapshot: another producer instance holds the writer lock; refusing to start");
+      return(INIT_FAILED);
+     }
+   g_instanceStarted = (long)TimeGMT();
+   g_instance = IntegerToString(g_instanceStarted) + "-" + IntegerToString((long)(GetMicrosecondCount() % 1000000))
+              + "-" + IntegerToString(ChartID() % 100000);
+   string leftovers[] = {"kwizera_readonly_snapshot.json.tmp", "kwizera_readonly_candles.json.tmp",
+                         "kwizera_history.response.json.tmp", "kwizera_ticks.response.json.tmp",
+                         "kwizera_chart_tick.json.tmp", "kwizera_quote_watch.status.json.tmp"};
+   for(int i = 0; i < ArraySize(leftovers); i++)
+      if(FileIsExist(leftovers[i], FILE_COMMON))
+         FileDelete(leftovers[i], FILE_COMMON);
+   RegisterTimeframes();
+   if(!EventSetMillisecondTimer(KWIZERA_TICK_MS))
+     {
+      FileClose(g_lock);
+      g_lock = INVALID_HANDLE;
+      return(INIT_FAILED);
+     }
    WriteSnapshot();
-   // Kick catalog after first quote snapshot so login/account path stays responsive.
-   ProcessCatalogBatch();
-   Print("KwizeraReadonlySnapshot: v1.40 timer=", sec, "s login=", AccountInfoInteger(ACCOUNT_LOGIN),
-         " catalogBatch=", CatalogBatchSize);
+   g_nextQuoteMs = GetTickCount64() + (ulong)QuoteIntervalSec() * 1000;
+   Print("KwizeraReadonlySnapshot: v", KWIZERA_EXPERT_VERSION, " build=", KWIZERA_BUILD_ID,
+         " contract=", KWIZERA_CONTRACT, " compiledAt=", (long)__DATETIME__, " instance=", g_instance,
+         " timer=", QuoteIntervalSec(), "s catalogBatch=", CatalogBatchSize);
    return(INIT_SUCCEEDED);
   }
 
 void OnDeinit(const int reason)
   {
+   if(g_lock == INVALID_HANDLE)
+      return;
    EventKillTimer();
+   ClearGeneration();
+   FileClose(g_lock);
+   g_lock = INVALID_HANDLE;
+   Print("KwizeraReadonlySnapshot: stopped instance=", g_instance, " reason=", reason);
   }
 
 void OnTimer()
   {
-   // On-demand history/ticks before snapshot so agent waiters see responses quickly.
-   ProcessAcquisitionRequests();
-   // Quotes/account first — catalog batches must not starve the existing engine.
-   WriteSnapshot();
-   ProcessCatalogBatch();
+   // One event queue serves this program, so quotes go first and all other
+   // work in the same event is bounded.
+   ulong t0 = GetTickCount64();
+   bool quoteCycle = PublishQuotesIfDue();
+   if(ProcessAcquisitionRequests())
+      PublishQuotesIfDue();
+   else
+      ProcessCandleSlice();
+   if(quoteCycle)
+     {
+      PublishQuotesIfDue();
+      ProcessCatalogBatch();
+     }
+   g_lastHandlerMs = (long)(GetTickCount64() - t0);
+   if(g_lastHandlerMs > g_maxHandlerMs)
+      g_maxHandlerMs = g_lastHandlerMs;
   }
 
 void OnTick()
