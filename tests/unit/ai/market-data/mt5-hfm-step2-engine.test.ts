@@ -17,9 +17,9 @@ function read(rel: string): string {
 }
 
 describe("STEP 2 HFM market data engine", () => {
-  it("Expert source is v1.40 with on-demand CopyRates/CopyTicks and OnTick", () => {
+  it("Expert source is v1.50 with on-demand CopyRates/CopyTicks and OnTick", () => {
     const mq5 = read("services/mt5-hfm-agent/mql5/KwizeraReadonlySnapshot.mq5");
-    expect(mq5).toContain('#property version   "1.40"');
+    expect(mq5).toContain('#property version   "1.50"');
     expect(mq5).toContain("ProcessHistoryRequest");
     expect(mq5).toContain("CopyRates");
     expect(mq5).toContain("CopyTicks");

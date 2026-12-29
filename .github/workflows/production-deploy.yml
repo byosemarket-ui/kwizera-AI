@@ -234,6 +234,12 @@ jobs:
           python3 services/mt5-hfm-agent/tests/test_revision_order.py
           python3 services/mt5-hfm-agent/tests/test_release_identity.py
 
+      # Compiled MQL execution is a separate VPS gate: services/mt5-hfm-agent/mql5/gate/run_gate.py
+      - name: Run HFM producer transport and activation checks
+        run: |
+          python3 -B services/mt5-hfm-agent/tests/test_f039_transport.py
+          python3 -B services/mt5-hfm-agent/tests/test_f039_activation.py
+
       - name: Test release manifest and attempt records
         run: node --test tests/deploy/immutable-release.test.mjs tests/deploy/ci-release-authorization.test.mjs tests/deploy/release-smoke-safety.test.mjs tests/deploy/release-transaction-fault.test.mjs
 

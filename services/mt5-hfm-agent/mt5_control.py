@@ -185,7 +185,7 @@ HISTORY_CACHE_MAX_KEYS = 48
 HISTORY_CACHE_MAX_BARS = 500
 EXPERT_MQ5_NAME = "KwizeraReadonlySnapshot.mq5"
 EXPERT_EX5_NAME = "KwizeraReadonlySnapshot.ex5"
-EXPERT_SOURCE_VERSION = "1.40"
+EXPERT_SOURCE_VERSION = "1.50"
 
 
 def _write_login_ini(login: str, server: str, password: str, *, start_snapshot_expert: bool = True) -> Path:
@@ -350,6 +350,247 @@ def _mcp_account(server_hint: str | None = None) -> dict[str, Any] | None:
         return {"error": str(exc), "source": "mt5_mcp"}
 
 
+# --- P13-F039 snapshot transport contract (hfm-snapshot-transport-v1) ---
+# See docs/hfm-snapshot-transport-contract.md. Files without a `transport`
+# envelope from producers older than 1.50 keep the legacy read path.
+TRANSPORT_CONTRACT = "hfm-snapshot-transport-v1"
+TRANSPORT_PRODUCER = "KwizeraReadonlySnapshot"
+QUOTE_MAX_BYTES = 512_000
+CONTRACT_QUOTE_MAX_BYTES = 65_536
+CANDLE_MAX_BYTES = 1_500_000
+CONTRACT_MAX_BARS = 80
+CONTRACT_FUTURE_SKEW_SEC = 5
+CONTRACT_SYMBOLS = ("EURUSD", "GBPUSD", "USDJPY", "USDCHF", "USDCAD", "AUDUSD", "NZDUSD", "XAUUSD", "XAGUSD")
+CONTRACT_TIMEFRAMES = ("M1", "M3", "M5", "M15", "M30", "H1", "H2", "H4", "H6", "H12", "D1", "W1")
+_INTEGRITY_RE = re.compile(rb',"integrity":\{"algorithm":"sha256","payloadBytes":(\d{1,9}),"sha256":"([0-9a-f]{64})"\}\}\Z')
+
+# Last verified contract publications, keyed by path. Reused only with their original age.
+_quote_state: dict[str, dict[str, Any]] = {}
+_candle_state: dict[str, dict[str, Any]] = {}
+
+
+def _reset_transport_state() -> None:
+    _quote_state.clear()
+    _candle_state.clear()
+
+
+def _read_bounded(path: Path, limit: int) -> tuple[bytes, os.stat_result]:
+    """Read at most limit+1 bytes and the stat of the same open inode."""
+    with open(path, "rb") as fh:
+        st = os.fstat(fh.fileno())
+        if st.st_size > limit:
+            return b"\0" * (limit + 1), st
+        return fh.read(limit + 1), st
+
+
+def _is_int(value: Any) -> bool:
+    return type(value) is int
+
+
+def _requires_contract(data: dict[str, Any]) -> bool:
+    if "transport" in data or "integrity" in data:
+        return True
+    version = data.get("expertVersion")
+    if isinstance(version, str) and re.fullmatch(r"\d+\.\d+", version):
+        return tuple(int(p) for p in version.split(".")) >= (1, 50)
+    return False
+
+
+def _check_envelope(raw: bytes, data: dict[str, Any], kind: str) -> str | None:
+    env = data.get("transport")
+    if not isinstance(env, dict):
+        return "TRANSPORT_MISSING"
+    if env.get("contract") != TRANSPORT_CONTRACT:
+        return "TRANSPORT_UNSUPPORTED"
+    source, schema = ("mql5_readonly_snapshot", 2) if kind == "quotes" else ("mql5_readonly_candles", 1)
+    if data.get("schemaVersion") != schema:
+        return "SCHEMA_UNSUPPORTED"
+    if (data.get("source") != source or env.get("kind") != kind or env.get("producer") != TRANSPORT_PRODUCER
+            or env.get("provider") != "HFM_MT5"):
+        return "SOURCE_MISMATCH"
+    match = _INTEGRITY_RE.search(raw[-200:])
+    if not match:
+        return "INTEGRITY_MISSING"
+    body = raw[:len(raw) - len(match.group(0))]
+    if int(match.group(1)) != len(body) or hashlib.sha256(body).hexdigest().encode() != match.group(2):
+        return "INTEGRITY_MISMATCH"
+    for key in ("instanceId", "generationId", "buildId", "producerVersion", "provenance"):
+        if not isinstance(env.get(key), str) or not env[key]:
+            return "ENVELOPE_INVALID"
+    for key in ("seq", "observedAt", "publishedAt", "instanceStartedAt", "recordCount"):
+        if not _is_int(env.get(key)) or env[key] < 0:
+            return "ENVELOPE_INVALID"
+    if env["producerVersion"] != data.get("expertVersion"):
+        return "SOURCE_MISMATCH"
+    if env["seq"] != data.get("seq") or env["observedAt"] != data.get("gmtTime") or not _is_int(data.get("brokerTime")):
+        return "ENVELOPE_MISMATCH"
+    if env["publishedAt"] < env["observedAt"] or env["observedAt"] <= 0:
+        return "ENVELOPE_INVALID"
+    if env["publishedAt"] > time.time() + CONTRACT_FUTURE_SKEW_SEC:
+        return "CLOCK_IN_FUTURE"
+    if env.get("generationComplete") is not True or env.get("completeness") not in ("COMPLETE", "PARTIAL"):
+        return "GENERATION_INCOMPLETE"
+    server = env.get("brokerServer")
+    if not isinstance(server, str) or server not in DEMO_SERVER_ALLOW:
+        return "SERVER_REJECTED"
+    return None
+
+
+def _check_quote_contract(raw: bytes, data: dict[str, Any]) -> str | None:
+    if len(raw) > CONTRACT_QUOTE_MAX_BYTES:
+        return "MQL_SNAPSHOT_TOO_LARGE"
+    error = _check_envelope(raw, data, "quotes")
+    if error:
+        return error
+    env, acct, quotes = data["transport"], data.get("account"), data.get("quotes")
+    if not isinstance(acct, dict) or acct.get("server") != env["brokerServer"]:
+        return "SERVER_REJECTED"
+    if not isinstance(quotes, list) or len(quotes) != env["recordCount"] or len(quotes) > len(CONTRACT_SYMBOLS) + 8:
+        return "RECORD_COUNT_MISMATCH"
+    if data.get("candlesIncluded") or data.get("candles"):
+        return "ENVELOPE_MISMATCH"
+    if not isinstance(env.get("terminalConnected"), bool) or not _is_int(env.get("brokerUnchangedSince")):
+        return "ENVELOPE_INVALID"
+    seen = set()
+    for quote in quotes:
+        symbol = quote.get("symbol") if isinstance(quote, dict) else None
+        if (not isinstance(symbol, str) or not re.fullmatch(r"[A-Za-z0-9._#&+!-]{2,32}", symbol)
+                or symbol in seen or quote.get("provider") != "HFM_MT5"):
+            return "SYMBOL_REJECTED"
+        seen.add(symbol)
+    return None
+
+
+def _check_candle_contract(raw: bytes, data: dict[str, Any]) -> tuple[str | None, dict[str, dict[str, Any]]]:
+    error = _check_envelope(raw, data, "candles")
+    if error:
+        return error, {}
+    env, candles = data["transport"], data.get("candles")
+    series, requested = env.get("series"), env.get("requestedBars")
+    expected = len(CONTRACT_SYMBOLS) * len(CONTRACT_TIMEFRAMES)
+    if data.get("provider") != "HFM_MT5":
+        return "SOURCE_MISMATCH", {}
+    if (not isinstance(candles, dict) or not isinstance(series, list) or len(series) != expected
+            or env.get("expectedSeries") != expected or not _is_int(env.get("generation"))
+            or not _is_int(requested) or not 1 <= requested <= CONTRACT_MAX_BARS):
+        return "ENVELOPE_INVALID", {}
+    for symbol, frames in candles.items():
+        if symbol not in CONTRACT_SYMBOLS or not isinstance(frames, dict):
+            return "SYMBOL_REJECTED", {}
+        if any(tf not in CONTRACT_TIMEFRAMES for tf in frames):
+            return "TIMEFRAME_REJECTED", {}
+    clocks: dict[str, dict[str, Any]] = {}
+    seen, records, full = set(), 0, 0
+    for item in series:
+        if not isinstance(item, dict):
+            return "ENVELOPE_INVALID", {}
+        symbol, tf, state = item.get("symbol"), item.get("timeframe"), item.get("state")
+        if symbol not in CONTRACT_SYMBOLS:
+            return "SYMBOL_REJECTED", {}
+        if tf not in CONTRACT_TIMEFRAMES:
+            return "TIMEFRAME_REJECTED", {}
+        key = f"{symbol}|{tf}"
+        if key in seen:
+            return "SERIES_DUPLICATE", {}
+        seen.add(key)
+        bars = candles.get(symbol, {}).get(tf)
+        if state == "UNAVAILABLE":
+            if bars is not None or item.get("count") != 0:
+                return "RECORD_COUNT_MISMATCH", {}
+            continue
+        if state not in ("COMPLETE", "SHORT") or not isinstance(bars, list) or not bars:
+            return "RECORD_COUNT_MISMATCH", {}
+        if len(bars) != item.get("count") or len(bars) > requested or (len(bars) == requested) != (state == "COMPLETE"):
+            return "RECORD_COUNT_MISMATCH", {}
+        observed, broker = item.get("observedAt"), item.get("brokerTime")
+        if (not _is_int(observed) or not _is_int(broker)
+                or not env["observedAt"] <= observed <= env["publishedAt"]):
+            return "SERIES_CLOCK_INVALID", {}
+        previous = 0
+        for bar in bars:
+            stamp = bar.get("time") if isinstance(bar, dict) else None
+            if not _is_int(stamp) or stamp <= previous:
+                return "SERIES_ORDER_INVALID", {}
+            previous = stamp
+        if bars[0]["time"] != item.get("firstBarTime") or previous != item.get("lastBarTime"):
+            return "SERIES_ORDER_INVALID", {}
+        clocks[key] = {"brokerTime": broker, "gmtTime": observed, "state": state,
+                       "synchronized": item.get("synchronized") is True}
+        records += len(bars)
+        full += state == "COMPLETE"
+    present = sum(len(frames) for frames in candles.values())
+    if present != len(clocks) or len(clocks) != env.get("seriesCount") or records != env["recordCount"]:
+        return "RECORD_COUNT_MISMATCH", {}
+    if (full == expected) != (env["completeness"] == "COMPLETE"):
+        return "COMPLETENESS_MISMATCH", {}
+    return None, clocks
+
+
+def _order_publication(prior: dict[str, Any] | None, env: dict[str, Any], digest: str, counter: str) -> str:
+    """Classify a contract publication against the last accepted one."""
+    if not prior:
+        return "ACCEPT"
+    old = prior["env"]
+    if env["instanceId"] == old["instanceId"]:
+        if env[counter] > old[counter]:
+            return "ACCEPT"
+        if env[counter] == old[counter]:
+            return "DUPLICATE" if digest == prior["digest"] else "SEQUENCE_CONFLICT"
+        return "SEQUENCE_OUT_OF_ORDER"
+    # A different instance is a restart only when it is genuinely newer.
+    if env["instanceStartedAt"] >= old["instanceStartedAt"] and env["observedAt"] >= old["observedAt"]:
+        return "ACCEPT_RESTART"
+    return "STALE_INSTANCE"
+
+
+def _observation_age(file_mtime: float, observed_at: float) -> float:
+    """Age from the earlier of observation and file time; touching a file cannot refresh it."""
+    return max(0.0, time.time() - min(file_mtime, float(observed_at)))
+
+
+def _mql_time(epoch: int) -> str:
+    return time.strftime("%Y.%m.%d %H:%M:%SZ", time.gmtime(epoch))
+
+
+def _broker_progress(env: dict[str, Any], market_closed: bool) -> dict[str, Any]:
+    """Feed-wide broker clock movement, independent of producer heartbeat."""
+    unchanged = max(0.0, time.time() - env["brokerUnchangedSince"])
+    if not env["terminalConnected"]:
+        state = "TERMINAL_DISCONNECTED"
+    elif market_closed:
+        state = "MARKET_CLOSED"
+    elif unchanged > 180.0:
+        state = "STALLED"
+    elif unchanged > 15.0:
+        state = "DELAYED"
+    elif env.get("brokerAdvanceObserved") is True:
+        state = "ADVANCING"
+    else:
+        state = "UNCONFIRMED"
+    return {"state": state, "unchangedSec": unchanged, "unchangedSince": env["brokerUnchangedSince"],
+            "advanceObserved": env.get("brokerAdvanceObserved") is True,
+            "newestTickTimeMs": env.get("newestTickTimeMs")}
+
+
+def _accept_quote_contract(path: Path, raw: bytes, data: dict[str, Any], mtime: float):
+    """Return (data, mtime, rejection). Falls back to the last verified publication."""
+    key = str(path)
+    prior = _quote_state.get(key)
+    error = _check_quote_contract(raw, data)
+    if error is None:
+        env, digest = data["transport"], data["integrity"]["sha256"]
+        order = _order_publication(prior, env, digest, "seq")
+        if order in ("ACCEPT", "ACCEPT_RESTART"):
+            _quote_state[key] = {"env": env, "digest": digest, "data": data, "mtime": mtime, "order": order}
+            return data, mtime, None
+        if order == "DUPLICATE":
+            return prior["data"], min(mtime, prior["mtime"]), None
+        error = order
+    if prior and error not in ("SERVER_REJECTED", "SOURCE_MISMATCH", "TRANSPORT_UNSUPPORTED", "SCHEMA_UNSUPPORTED"):
+        return prior["data"], prior["mtime"], error
+    return None, mtime, error
+
+
 def _read_mql_snapshot(max_age_sec: float = 120.0) -> dict[str, Any] | None:
     """Read read-only MQL5 Expert dump if present. Never contains passwords.
 
@@ -375,20 +616,22 @@ def _read_mql_snapshot(max_age_sec: float = 120.0) -> dict[str, Any] | None:
     age = time.time() - newest_mtime
     if age > max_age_sec:
         return {"error": "MQL_SNAPSHOT_STALE", "ageSec": age, "source": "mql5_readonly_snapshot", "path": str(newest)}
-    # Expert opens the snapshot with FILE_WRITE (truncate) then writes the body.
-    # A poll that lands in that window sees partial JSON. Retry briefly; a torn
-    # read is not a logout.
+    # Legacy experts truncate the snapshot before writing the body. A poll that
+    # lands in that window sees partial JSON. Retry briefly; a torn read is not a logout.
     data = None
+    raw = b""
     decode_error: str | None = None
     for attempt in range(4):
         try:
-            raw = newest.read_bytes()
-            if len(raw) > 512_000:
+            raw, st = _read_bounded(newest, QUOTE_MAX_BYTES)
+            newest_mtime = st.st_mtime
+            age = time.time() - newest_mtime
+            if len(raw) > QUOTE_MAX_BYTES:
                 return {"error": "MQL_SNAPSHOT_TOO_LARGE", "ageSec": age, "source": "mql5_readonly_snapshot"}
             data = json.loads(raw.decode("utf-8"))
             decode_error = None
             break
-        except json.JSONDecodeError:
+        except (json.JSONDecodeError, RecursionError):
             decode_error = "MQL_SNAPSHOT_BAD_JSON"
             if attempt < 3:
                 time.sleep(0.05)
@@ -399,14 +642,41 @@ def _read_mql_snapshot(max_age_sec: float = 120.0) -> dict[str, Any] | None:
                 "source": "mql5_readonly_snapshot",
                 "transient": True,
             }
+    rejection = None
+    contract = False
+    prior = _quote_state.get(str(newest))
     if decode_error is not None or not isinstance(data, dict):
+        if prior:
+            rejection = decode_error or "MQL_SNAPSHOT_BAD_JSON"
+            data, newest_mtime, contract = prior["data"], prior["mtime"], True
+    elif _requires_contract(data):
+        data, newest_mtime, rejection = _accept_quote_contract(newest, raw, data, newest_mtime)
+        if data is None:
+            return {"error": rejection, "ageSec": age, "source": "mql5_readonly_snapshot", "transient": True}
+        contract = True
+    elif prior:
+        # Rollback to a legacy producer: its file must postdate the contract publication.
+        if newest_mtime > prior["mtime"]:
+            _quote_state.pop(str(newest), None)
+        else:
+            data, newest_mtime, contract, rejection = prior["data"], prior["mtime"], True, "LEGACY_REPLAY"
+    if contract:
+        age = _observation_age(newest_mtime, data["transport"]["observedAt"])
+        if age > max_age_sec:
+            return {"error": "MQL_SNAPSHOT_STALE", "ageSec": age, "source": "mql5_readonly_snapshot", "path": str(newest)}
+    if not contract and (decode_error is not None or not isinstance(data, dict)):
         return {
             "error": decode_error or "MQL_SNAPSHOT_BAD_JSON",
             "source": "mql5_readonly_snapshot",
             "transient": True,
         }
     acct = data.get("account") if isinstance(data.get("account"), dict) else {}
+    extra: dict[str, Any] = {}
+    if contract:
+        extra = {"transport": data["transport"], "transportRejection": rejection,
+                 "fileAgeSec": max(0.0, time.time() - newest_mtime)}
     return {
+        **extra,
         "loginExact": acct.get("loginExact"),
         "loginHint": (f"••••{str(acct.get('loginExact'))[-4:]}" if acct.get("loginExact") else None),
         "server": acct.get("server"),
@@ -550,6 +820,27 @@ def stream_snapshot(include_candles: bool = False) -> dict[str, Any]:
     if not terminal_ok:
         freshness = "DISCONNECTED"
         market_closed = False
+    transport_out: dict[str, Any] = {}
+    env = mql.get("transport")
+    if isinstance(env, dict):
+        progress = _broker_progress(env, market_closed)
+        if not env["terminalConnected"] and freshness == "LIVE":
+            # The producer is alive but the terminal has lost the broker.
+            freshness = "STALE"
+        transport_out = {
+            "brokerProgress": progress,
+            "transport": {
+                **{k: env.get(k) for k in (
+                    "contract", "producer", "producerVersion", "buildId", "compiledAt", "terminalBuild",
+                    "instanceId", "generationId", "seq", "observedAt", "heartbeatAt", "publishedAt",
+                    "terminalConnected", "recordCount", "completeness", "error", "candleGenerationId",
+                    "candleGenerationState", "candlePublishedAt", "missedCycles", "maxHandlerMs", "publishFailures")},
+                "fileAgeSec": mql.get("fileAgeSec"),
+                "observationAgeSec": age,
+                "rejected": mql.get("transportRejection"),
+                "reusedLastVerified": mql.get("transportRejection") is not None,
+            },
+        }
     quotes_out = []
     for item in mql.get("quotes") or []:
         if not isinstance(item, dict):
@@ -593,6 +884,7 @@ def stream_snapshot(include_candles: bool = False) -> dict[str, Any]:
         if candles_out:
             _persist_candle_cache(candles_out, seq=mql.get("seq"), source="mql5_readonly_snapshot")
     return {
+        **transport_out,
         "broker": "HFM_MT5",
         "environment": "demo",
         "terminalRunning": terminal_ok,
@@ -673,7 +965,6 @@ def ensure_readonly_expert_installed() -> dict[str, Any]:
                 }
         except OSError:
             pass
-    dst.write_bytes(src_bytes)
     metaeditor = TERM_ROOT / "MetaEditor64.exe"
     if not metaeditor.is_file():
         metaeditor = TERM_ROOT / "metaeditor64.exe"
@@ -717,18 +1008,8 @@ def ensure_readonly_expert_installed() -> dict[str, Any]:
         pass
     prev_mtime = ex5.stat().st_mtime if ex5.is_file() else 0.0
     prev_size = ex5.stat().st_size if ex5.is_file() else 0
-    # Keep a backup until the new EX5 lands.
+    # The installed source/binary pair stays untouched until a new EX5 exists.
     bak = experts / (EXPERT_EX5_NAME + ".bak")
-    try:
-        if ex5.is_file():
-            try:
-                if bak.is_file():
-                    bak.unlink()
-            except OSError:
-                pass
-            ex5.replace(bak)
-    except OSError:
-        pass
     try:
         proc = subprocess.Popen(
             [WINE_BIN, "cmd", "/c", r"C:\users\mt5\kwizera-mql-compile\compile_kwizera.bat"],
@@ -750,7 +1031,12 @@ def ensure_readonly_expert_installed() -> dict[str, Any]:
                         time.sleep(0.5)
                         size2 = produced.stat().st_size if produced.is_file() else 0
                         if size1 == size2 and size2 > 0:
-                            ex5.write_bytes(produced.read_bytes())
+                            if ex5.is_file():
+                                bak.write_bytes(ex5.read_bytes())
+                            staged = experts / (EXPERT_EX5_NAME + ".new")
+                            staged.write_bytes(produced.read_bytes())
+                            staged.replace(ex5)
+                            dst.write_bytes(src_bytes)
                             rebuilt = True
                             break
                 except OSError:
@@ -1354,8 +1640,8 @@ def _read_json_file(path: Path, *, max_age_sec: float | None = None) -> dict[str
         age = time.time() - path.stat().st_mtime
         if max_age_sec is not None and age > max_age_sec:
             return {"error": "CANDLES_STALE", "ageSec": age, "path": str(path)}
-        raw = path.read_bytes()
-        if len(raw) > 1_500_000:
+        raw, _ = _read_bounded(path, CANDLE_MAX_BYTES)
+        if len(raw) > CANDLE_MAX_BYTES:
             return {"error": "CANDLES_TOO_LARGE", "ageSec": age, "path": str(path)}
         data = json.loads(raw.decode("utf-8"))
         if not isinstance(data, dict):
@@ -1364,8 +1650,73 @@ def _read_json_file(path: Path, *, max_age_sec: float | None = None) -> dict[str
         data.setdefault("ageSec", age)
         data.setdefault("path", str(path))
         return data
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, RecursionError):
         return None
+
+
+def _read_candle_dump(path: Path, *, max_age_sec: float) -> dict[str, Any] | None:
+    """Read the periodic candle publication, validating contract generations once."""
+    key = str(path)
+    prior = _candle_state.get(key)
+
+    def served(entry: dict[str, Any], rejection: str | None) -> dict[str, Any]:
+        age = _observation_age(entry["mtime"], entry["env"]["observedAt"])
+        if age > max_age_sec:
+            return {"error": "CANDLES_STALE", "ageSec": age, "path": key}
+        return {**entry["data"], "ageSec": age, "path": key, "seriesClocks": entry["clocks"],
+                "transportRejection": rejection, "fileMtime": entry["mtime"]}
+
+    def refuse(error: str) -> dict[str, Any]:
+        if prior and error not in ("SERVER_REJECTED", "SOURCE_MISMATCH", "TRANSPORT_UNSUPPORTED", "SCHEMA_UNSUPPORTED"):
+            return served(prior, error)
+        return {"error": error, "path": key}
+
+    try:
+        if not path.is_file():
+            return None
+        st = path.stat()
+        signature = (st.st_ino, st.st_mtime_ns, st.st_size)
+        if prior and prior["signature"] == signature:
+            return served(prior, None)
+        if time.time() - st.st_mtime > max_age_sec:
+            return _read_json_file(path, max_age_sec=max_age_sec)
+        raw, st = _read_bounded(path, CANDLE_MAX_BYTES)
+        if len(raw) > CANDLE_MAX_BYTES:
+            return {"error": "CANDLES_TOO_LARGE", "ageSec": time.time() - st.st_mtime, "path": key}
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError, RecursionError):
+            return refuse("DUMP_UNREADABLE") if prior else None
+    except OSError:
+        return None
+    if not isinstance(data, dict):
+        return refuse("CANDLES_BAD_JSON")
+    if not _requires_contract(data):
+        if prior:
+            if st.st_mtime <= prior["mtime"]:
+                return served(prior, "LEGACY_REPLAY")
+            _candle_state.pop(key, None)
+        data.setdefault("ageSec", time.time() - st.st_mtime)
+        data.setdefault("path", key)
+        data.pop("seriesClocks", None)
+        return data
+    error, clocks = _check_candle_contract(raw, data)
+    if error:
+        return refuse(error)
+    env, digest = data["transport"], data["integrity"]["sha256"]
+    quotes = _quote_state.get(str(path.with_name(SNAPSHOT_COMMON.name)))
+    if quotes and quotes["env"]["brokerServer"] != env["brokerServer"]:
+        return refuse("SERVER_REJECTED")
+    order = _order_publication(prior, env, digest, "generation")
+    if order == "DUPLICATE":
+        prior["signature"] = (st.st_ino, st.st_mtime_ns, st.st_size)
+        return served(prior, None)
+    if order not in ("ACCEPT", "ACCEPT_RESTART"):
+        return refuse(order)
+    entry = {"env": env, "digest": digest, "data": data, "clocks": clocks, "mtime": st.st_mtime,
+             "signature": (st.st_ino, st.st_mtime_ns, st.st_size)}
+    _candle_state[key] = entry
+    return served(entry, None)
 
 
 def _read_candle_cache_meta() -> dict[str, Any]:
@@ -1391,6 +1742,7 @@ def _read_candle_cache_meta() -> dict[str, Any]:
             "gmtTime": data.get("gmtTime"),
             "clockSource": data.get("clockSource"),
             "clockSeq": data.get("clockSeq"),
+            "generation": data.get("generation") if isinstance(data.get("generation"), dict) else None,
         }
     except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         return {}
@@ -1405,18 +1757,33 @@ def _persist_candle_cache(
     incoming_observed_at: Any = None,
     broker_time: Any = None,
     gmt_time: Any = None,
+    generation: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     if not snapshot_is_well_formed(candles_by_symbol):
         return {"updated": False, "reason": "REJECT_MALFORMED"}
     existing = _read_candle_cache_meta()
-    accept, reason = should_accept_incoming_snapshot(
-        incoming_seq=seq,
-        existing_seq=existing.get("seq"),
-        incoming_mtime=incoming_mtime,
-        existing_mtime=existing.get("mtime") if isinstance(existing.get("mtime"), (int, float)) else None,
-        incoming_observed_at=incoming_observed_at,
-        existing_observed_at=existing.get("dumpRetrievedAt") or existing.get("cachedAt"),
-    )
+    cached_generation = existing.get("generation")
+    if generation is not None and cached_generation:
+        order = _order_publication({"env": cached_generation, "digest": cached_generation.get("sha256")},
+                                   generation, generation["sha256"], "generation")
+        if order not in ("ACCEPT", "ACCEPT_RESTART"):
+            return {"updated": False, "reason": "UNCHANGED_GENERATION" if order == "DUPLICATE" else order,
+                    "existingSeq": existing.get("seq"), "incomingSeq": seq}
+        accept, reason = True, "ACCEPT_GENERATION" if order == "ACCEPT" else "ACCEPT_GENERATION_RESTART"
+    elif generation is not None and existing.get("gmtTime") is not None:
+        # First contract generation after a legacy producer.
+        old = existing.get("gmtTime")
+        newer = not isinstance(old, (int, float)) or generation["observedAt"] >= old
+        accept, reason = newer, "ACCEPT_GENERATION_UPGRADE" if newer else "REJECT_OLDER_GENERATION"
+    else:
+        accept, reason = should_accept_incoming_snapshot(
+            incoming_seq=seq,
+            existing_seq=existing.get("seq"),
+            incoming_mtime=incoming_mtime,
+            existing_mtime=existing.get("mtime") if isinstance(existing.get("mtime"), (int, float)) else None,
+            incoming_observed_at=incoming_observed_at,
+            existing_observed_at=existing.get("dumpRetrievedAt") or existing.get("cachedAt"),
+        )
     if not accept:
         return {
             "updated": False,
@@ -1428,6 +1795,9 @@ def _persist_candle_cache(
         RUN_DIR.mkdir(parents=True, exist_ok=True)
         # Partial dumps must not erase unrelated symbol/timeframe entries.
         merged = merge_candle_maps(existing.get("candles"), candles_by_symbol)
+        if generation is not None:
+            # One contract generation per cache; never blend clocks of two generations.
+            merged = candles_by_symbol
         # Preserve prior dump clocks when this accept has none (should be rare).
         clock_broker = broker_time if broker_time is not None else existing.get("brokerTime")
         clock_gmt = gmt_time if gmt_time is not None else existing.get("gmtTime")
@@ -1445,6 +1815,8 @@ def _persist_candle_cache(
             "candles": merged,
             "acceptReason": reason,
         }
+        if generation is not None:
+            payload["generation"] = generation
         tmp = CANDLES_CACHE.with_suffix(".tmp")
         tmp.write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
         # Core (kwizera) must be able to read cache for C7 reconcile / diagnostics.
@@ -1469,6 +1841,16 @@ def _persist_candle_cache(
         return {"updated": False, "reason": f"IO_{type(exc).__name__}"}
 
 
+def _generation_record(dumped: dict[str, Any]) -> dict[str, Any] | None:
+    if "seriesClocks" not in dumped:
+        return None
+    env = dumped["transport"]
+    record = {k: env[k] for k in ("contract", "instanceId", "instanceStartedAt", "generationId", "generation",
+                                  "observedAt", "publishedAt", "completeness", "buildId")}
+    record.update(sha256=dumped["integrity"]["sha256"], seriesClocks=dumped["seriesClocks"])
+    return record
+
+
 def _sync_periodic_candle_dump_cache() -> dict[str, Any]:
     """
     Event-driven cache refresh from the Expert durable candle dump file.
@@ -1486,7 +1868,7 @@ def _sync_periodic_candle_dump_cache() -> dict[str, Any]:
             if time.time() - st.st_mtime > 1800.0:
                 last = {"updated": False, "reason": "DUMP_TOO_OLD", "path": str(path), "mtime": st.st_mtime}
                 continue
-            dumped = _read_json_file(path, max_age_sec=1800.0)
+            dumped = _read_candle_dump(path, max_age_sec=1800.0)
             if not dumped or dumped.get("error"):
                 last = {"updated": False, "reason": (dumped or {}).get("error") or "DUMP_UNREADABLE", "path": str(path)}
                 continue
@@ -1494,16 +1876,28 @@ def _sync_periodic_candle_dump_cache() -> dict[str, Any]:
             if not by_symbol:
                 last = {"updated": False, "reason": "DUMP_EMPTY_CANDLES", "path": str(path)}
                 continue
-            result = _persist_candle_cache(
-                by_symbol,
-                seq=dumped.get("seq"),
-                source="mql5_readonly_candles",
-                incoming_mtime=st.st_mtime,
-                incoming_observed_at=dumped.get("retrievedAt"),
-                broker_time=dumped.get("brokerTime"),
-                gmt_time=dumped.get("gmtTime"),
-            )
+            generation = _generation_record(dumped)
+            entry = _candle_state.get(str(path)) if generation else None
+            if entry is not None and entry.get("synced") and CANDLES_CACHE.is_file():
+                result = {"updated": False, "reason": "UNCHANGED_GENERATION"}
+            else:
+                result = _persist_candle_cache(
+                    by_symbol,
+                    seq=dumped.get("seq"),
+                    source="mql5_readonly_candles",
+                    incoming_mtime=st.st_mtime,
+                    incoming_observed_at=dumped.get("retrievedAt"),
+                    broker_time=dumped.get("brokerTime"),
+                    gmt_time=dumped.get("gmtTime"),
+                    **({"generation": generation} if generation else {}),
+                )
+                if entry is not None and (result.get("updated") or result.get("reason") == "UNCHANGED_GENERATION"):
+                    entry["synced"] = True
             result = dict(result)
+            if generation:
+                result.update(generationId=generation["generationId"], completeness=generation["completeness"],
+                              candleAgeSec=dumped.get("ageSec"), rejected=dumped.get("transportRejection"),
+                              candleFreshness=_freshness_from_age(dumped.get("ageSec")))
             result["path"] = str(path)
             result["dumpSeq"] = dumped.get("seq")
             result["dumpRetrievedAt"] = dumped.get("retrievedAt")
@@ -1549,19 +1943,25 @@ def _load_candle_sources(*, wait_for_cycle_sec: float = 0.0) -> tuple[dict[str, 
                 return by_symbol, meta
 
         for path in (CANDLES_COMMON, CANDLES_LOCAL):
-            dumped = _read_json_file(path, max_age_sec=600.0)
+            dumped = _read_candle_dump(path, max_age_sec=600.0)
             if dumped and not dumped.get("error"):
                 by_symbol = _candle_map_from_payload(dumped)
                 if by_symbol:
-                    _persist_candle_cache(
+                    generation = _generation_record(dumped)
+                    persisted = _persist_candle_cache(
                         by_symbol,
                         seq=dumped.get("seq"),
                         source="mql5_readonly_candles",
                         incoming_observed_at=dumped.get("retrievedAt"),
                         broker_time=dumped.get("brokerTime"),
                         gmt_time=dumped.get("gmtTime"),
+                        **({"generation": generation} if generation else {}),
                     )
+                    if generation and persisted.get("reason") in (
+                            "SEQUENCE_CONFLICT", "SEQUENCE_OUT_OF_ORDER", "STALE_INSTANCE", "REJECT_OLDER_GENERATION"):
+                        continue
                     meta = {
+                        **({"generation": generation} if generation else {}),
                         "source": "mql5_readonly_candles",
                         "ageSec": dumped.get("ageSec"),
                         "seq": dumped.get("seq"),
@@ -1577,7 +1977,11 @@ def _load_candle_sources(*, wait_for_cycle_sec: float = 0.0) -> tuple[dict[str, 
         if cached and not cached.get("error"):
             by_symbol = _candle_map_from_payload(cached)
             if by_symbol:
+                generation = cached.get("generation") if isinstance(cached.get("generation"), dict) else None
+                if generation:
+                    cached["ageSec"] = _observation_age(time.time() - cached["ageSec"], generation["observedAt"])
                 meta = {
+                    **({"generation": generation} if generation else {}),
                     "source": "agent_candles_cache",
                     "ageSec": cached.get("ageSec"),
                     "seq": cached.get("seq"),
@@ -2112,6 +2516,17 @@ def candles(
     sym_map = by_symbol.get(sym_u) if isinstance(by_symbol, dict) else None
     if isinstance(sym_map, dict) and isinstance(sym_map.get(tf_key), list):
         cleaned, norm_diag = _normalize_mql_candle_bars(sym_map[tf_key], limit)
+        generation = meta.get("generation")
+        if cleaned and generation:
+            # Each series carries the clocks sampled just before its own CopyRates.
+            clock = generation["seriesClocks"].get(f"{sym_u}|{tf_key}")
+            if not clock:
+                cleaned = []
+            else:
+                meta = {**meta, "brokerTime": clock["brokerTime"], "gmtTime": clock["gmtTime"],
+                        "dumpRetrievedAt": _mql_time(clock["gmtTime"]),
+                        "ageSec": max(float(meta.get("ageSec") or 0.0) - (clock["gmtTime"] - generation["observedAt"]),
+                                      time.time() - clock["gmtTime"], 0.0)}
         if cleaned:
             age = meta.get("ageSec")
             _persist_history_bars(sym_u, tf_key, cleaned, source="periodic_snapshot", source_clock=meta.get("gmtTime"))
@@ -2126,6 +2541,8 @@ def candles(
                     dump_broker = mql.get("brokerTime")
                     dump_gmt = mql.get("gmtTime")
             return {
+                **({"generationId": generation["generationId"],
+                    "generationCompleteness": generation["completeness"]} if generation else {}),
                 "symbol": sym_u,
                 "timeframe": tf_key,
                 "candles": cleaned,
@@ -2245,6 +2662,8 @@ def _read_catalog_meta() -> dict[str, Any] | None:
     if path is None:
         return None
     try:
+        if path.stat().st_size > 65_536:
+            return None
         raw = path.read_text(encoding="utf-8", errors="replace").strip()
         if not raw:
             return None
@@ -2255,7 +2674,13 @@ def _read_catalog_meta() -> dict[str, Any] | None:
 
 
 def _ndjson_path() -> Path | None:
-    return _catalog_file(CATALOG_NDJSON_NAME)
+    path = _catalog_file(CATALOG_NDJSON_NAME)
+    try:
+        if path is not None and path.stat().st_size > 16_000_000:
+            return None
+    except OSError:
+        return None
+    return path
 
 
 def _sha256_file(path: Path) -> str | None:
