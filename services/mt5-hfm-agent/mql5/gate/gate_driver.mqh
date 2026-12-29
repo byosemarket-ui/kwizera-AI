@@ -36,7 +36,7 @@ void GateApply(const string cmd)
       else if(k == "delay") gate_copy_delay = v;
       else if(k == "available") gate_available = v;
       else if(k == "bars") CandleBars = v;
-      else if(k == "every") CandleEveryN = v;
+      else if(k == "every") { CandleEveryN = v; GateLog("period ms=" + IntegerToString((long)CandlePeriodMs())); }
       else if(k == "interval") { SnapshotIntervalSec = v; g_nextQuoteMs = GetTickCount64(); }
       else if(k == "freeze") { gate_frozen = v != 0; gate_frozen_at = GateNow() - (v > 1 ? v : 0); }
       else if(k == "now") g_nextGenMs = 0;

@@ -12,12 +12,13 @@
 
 // P13-F039 transport contract. Additive envelope over the existing schemas.
 #define KWIZERA_EXPERT_VERSION "1.50"
-#define KWIZERA_BUILD_ID       "kwz-f039-r1"
+#define KWIZERA_BUILD_ID       "kwz-f039-r2"
 #define KWIZERA_CONTRACT       "hfm-snapshot-transport-v1"
 #define KWIZERA_PRODUCER       "KwizeraReadonlySnapshot"
 #define KWIZERA_TICK_MS        500
 #define KWIZERA_SLICE_MS       200      // Candle work budget per timer event
-#define KWIZERA_SLICE_SERIES   27       // Hard cap on series per timer event
+#define KWIZERA_SLICE_SERIES   54       // Hard cap on series per timer event
+#define KWIZERA_CANDLE_PERIOD_MAX_MS 6000 // Keeps candle age inside the 15 s LIVE limit
 #define KWIZERA_SYNC_GRACE_MS  6000     // Wait for history synchronization
 #define KWIZERA_SLOW_COPY_MS   1000
 #define KWIZERA_BACKOFF_MS     60000    // Pause after a slow failed acquisition
@@ -32,7 +33,7 @@
 
 input int SnapshotIntervalSec = 3;     // Quote/account timer (seconds)
 input int CandleBars = 64;             // Bars per timeframe (bounded for VPS)
-input int CandleEveryN = 5;            // Candle generation period in quote intervals
+input int CandleEveryN = 2;            // Candle generation period in quote intervals (max 6 s)
 input int CatalogBatchSize = 20;       // Symbols per timer tick (catalog)
 input int CatalogRefreshSec = 21600;   // Full rediscovery interval (6h)
 input int MaxOnDemandBars = 300;       // Hard cap for history request CopyRates
@@ -1145,7 +1146,12 @@ ulong CandlePeriodMs()
   {
    int everyN = CandleEveryN;
    if(everyN < 1) everyN = 1;
-   return (ulong)everyN * (ulong)QuoteIntervalSec() * 1000;
+   ulong period = (ulong)everyN * (ulong)QuoteIntervalSec() * 1000;
+   // Consumers age a generation from its start and keep serving it until the
+   // next one is published, so the period must leave room below 15 s.
+   if(period > KWIZERA_CANDLE_PERIOD_MAX_MS)
+      period = KWIZERA_CANDLE_PERIOD_MAX_MS;
+   return period;
   }
 
 void ClearGeneration()
@@ -1369,7 +1375,7 @@ void ProcessCandleSlice()
    bool connected = (TerminalInfoInteger(TERMINAL_CONNECTED) != 0);
    if(!g_genActive)
      {
-      if(!connected || now < g_nextGenMs)
+      if(!connected || now + KWIZERA_TICK_MS / 2 < g_nextGenMs)
          return;
       StartGeneration();
      }
