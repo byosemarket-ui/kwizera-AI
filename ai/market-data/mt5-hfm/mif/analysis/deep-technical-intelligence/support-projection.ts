@@ -1,4 +1,83 @@
+import { MIF_DTI_PRESSURE_INDEPENDENCE_SEMANTICS } from "./pressure-independence.js";
 import type { MifDeepTechnicalIntelligenceAssessment } from "./types.js";
+
+/**
+ * Compact A6/A7 decision. Records without the current marker keep their stored
+ * outcome and are labelled legacy; they are never reinterpreted.
+ */
+export function projectDeepTechnicalPressure(a: MifDeepTechnicalIntelligenceAssessment) {
+  const p = a.pressureIndependence;
+  if (a.pressureIndependenceSemantics !== MIF_DTI_PRESSURE_INDEPENDENCE_SEMANTICS) {
+    return {
+      semantics: "LEGACY_OR_UNAVAILABLE" as string,
+      outcome: "LEGACY_OR_UNAVAILABLE" as string,
+      reasonCode: "LEGACY_OR_UNAVAILABLE",
+      displacementBinding: null as string | null,
+      evidenceNature: "MATHEMATICAL_PRESSURE_PROXY" as const,
+    };
+  }
+  return {
+    semantics: MIF_DTI_PRESSURE_INDEPENDENCE_SEMANTICS as string,
+    outcome: (p?.outcome ?? "WITHHELD") as string,
+    reasonCode: p?.reasonCode ?? "PRESSURE_WITHHELD_NO_DECISION",
+    displacementBinding: (p?.displacement?.binding ?? null) as string | null,
+    evidenceNature: "MATHEMATICAL_PRESSURE_PROXY" as const,
+  };
+}
+
+/** Bounded measurement form. The semantics marker travels in the measurement note. */
+export function deepTechnicalPressureMeasurements(a: MifDeepTechnicalIntelligenceAssessment) {
+  const p = projectDeepTechnicalPressure(a);
+  const note = `${p.semantics};mathematical_pressure_proxy_not_aggressor_volume`;
+  return [
+    { id: "pressureDecision", value: p.reasonCode as string | number | null, note },
+    { id: "independentSourceCount", value: (a.confluence?.coverage?.independentDependencyGroupCount ?? null) as string | number | null, note: "counted_independent_dependency_groups" },
+    { id: "decisionTimeReuse", value: deepTechnicalReuseClass(a) as string | number | null, note: "point_in_time_reuse_class" },
+  ];
+}
+
+/** Note form for the production ref, whose assembled projection is at the measurement cap. */
+export function deepTechnicalDecisionNotes(a: MifDeepTechnicalIntelligenceAssessment): string[] {
+  return [`pressureSemantics=${projectDeepTechnicalPressure(a).semantics}`,
+    ...deepTechnicalPressureMeasurements(a).map((m) => `${m.id}=${m.value ?? "null"}`)];
+}
+
+/** Read the bounded decision fields from either evidence carrier. */
+export function readDeepTechnicalDecision(item: {
+  measurements?: readonly { id: string; value: unknown; note?: string | null }[];
+  warnings?: readonly string[];
+  notes?: string | null;
+}) {
+  const notes = [item.notes ?? "", ...(item.warnings ?? [])].join("; ").split(/;\s*/);
+  const note = (k: string) => {
+    const v = notes.find((n) => n.startsWith(`${k}=`))?.slice(k.length + 1) ?? null;
+    return v === "null" ? null : v;
+  };
+  const m = (k: string) => item.measurements?.find((x) => x.id === k);
+  const get = (k: string) => m(k)?.value ?? note(k);
+  const count = get("independentSourceCount");
+  return {
+    pressure: {
+      semantics: String(m("pressureDecision")?.note ?? "").split(";")[0] || note("pressureSemantics") || "LEGACY_OR_UNAVAILABLE",
+      reasonCode: String(get("pressureDecision") ?? "LEGACY_OR_UNAVAILABLE"),
+      evidenceNature: "MATHEMATICAL_PRESSURE_PROXY" as const,
+    },
+    independentSourceCount: count == null ? null : Number(count),
+    decisionTimeReuse: String(get("decisionTimeReuse") ?? "LEGACY_OR_UNAVAILABLE"),
+  };
+}
+
+/** Whether the published decision time can support authoritative reuse. */
+export function deepTechnicalReuseClass(a: MifDeepTechnicalIntelligenceAssessment): string {
+  if (!a.decisionTimeAuthority) return "LEGACY_OR_UNAVAILABLE";
+  if (a.decisionTimeAuthority !== "KNOWN") return "NOT_REUSABLE";
+  if (a.pressureIndependenceSemantics !== MIF_DTI_PRESSURE_INDEPENDENCE_SEMANTICS) return "LEGACY_POLICY_NOT_REUSABLE";
+  if (a.evaluationScope === "HISTORICAL_AS_OF"
+    && (a.decisionTimeQualifications ?? []).includes("HISTORICAL_RETROSPECTIVE_CLOSE_FALLBACK_NOT_POINT_IN_TIME")) {
+    return "RETROSPECTIVE_ONLY";
+  }
+  return "REUSABLE_AT_OR_AFTER_BOUNDARY";
+}
 
 /**
  * Compact consumer projection of the authoritative DTI support classification.

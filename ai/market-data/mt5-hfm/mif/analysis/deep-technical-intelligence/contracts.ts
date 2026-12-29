@@ -20,6 +20,11 @@ export const MIF_DEEP_TECHNICAL_LEGACY_CONTRACT_VERSION = "1.0.0" as const;
  * latestRequiredUsableTimeSec is the complete decision usable time.
  * primaryStructureUsableTimeSec retains the previous primary-structure swing meaning.
  * The additive semantics are identified by decisionTimeContractVersion = DTI_DECISION_TIME_V1.
+ *
+ * 1.1.0 additive A6/A7 semantics are identified by
+ * pressureIndependenceSemantics = DTI_PRESSURE_INDEPENDENCE_V1 and folded into identity.
+ * Records without that marker were produced under the earlier presence-based guard.
+ * Harmonic projections carry applicability.contract = HARMONIC_CONSUMER_APPLICABILITY_V1.
  */
 
 /** Minimum distinct usable timeframes for full MTF alignment claims. */
@@ -28,7 +33,7 @@ export const MIF_DTI_MIN_MTF_FRAMES = 2 as const;
 /**
  * Confluence family weights (normalized at runtime).
  * Rationale: structure + MTF bias are primary; pressure is a correlated
- * candle-body proxy so weight is lower to reduce double-counting.
+ * candle-body proxy so weight is lower to limit its influence.
  */
 export const MIF_DTI_WEIGHT_STRUCTURE = 0.22 as const;
 export const MIF_DTI_WEIGHT_REGIME = 0.16 as const;

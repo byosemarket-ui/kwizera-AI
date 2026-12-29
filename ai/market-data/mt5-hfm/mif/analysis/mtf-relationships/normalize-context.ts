@@ -1,6 +1,6 @@
 import { applicableFib } from "../fibonacci/authority.js";
 import { applicableHarmonic, harmonicDetectionEligible } from "../harmonics/authority.js";
-import { projectTypedHarmonicEvidence } from "../harmonics/typed-harmonic-evidence.js";
+import { evaluateHarmonicConsumerApplicability, projectHarmonicEvidenceForConsumer } from "../harmonics/consumer-applicability.js";
 import { projectTypedUnifiedEvidence, verifyUnifiedAssessment } from "../unified/typed-unified-evidence.js";
 /**
  * Phase 5C Step 3 — per-timeframe context normalization from existing assessments.
@@ -124,7 +124,13 @@ export function normalizeTimeframeContext(
   }
 
   const harmonicOrientations: string[] = [];
-  if (harmonic?.evidence?.eligible === true) {
+  // P13-F037: only evidence effective in this context contributes. Standalone callers
+  // without a decision are held to the verified proof in the source's own scope.
+  const harmonicTyped = harmonic ? projectHarmonicEvidenceForConsumer(harmonic, sources.harmonicApplicability
+    ?? evaluateHarmonicConsumerApplicability(harmonic, {
+      consumer: "MTF", symbol: sources.providerSymbol || undefined, timeframe, stale: sources.tipCandleState === "STALE",
+    })) : null;
+  if (harmonic && harmonicTyped?.eligible === true) {
     for (const d of harmonic.detections) {
       if (!harmonicDetectionEligible(d)) continue;
       harmonicOrientations.push(d.orientation === "BULLISH" ? "UP" : "DOWN");
@@ -183,7 +189,7 @@ export function normalizeTimeframeContext(
     regimeComposite,
     patternDirections,
     harmonicOrientations,
-    harmonicEvidence: projectTypedHarmonicEvidence(harmonic),
+    harmonicEvidence: harmonicTyped,
     unifiedEvidence: projectTypedUnifiedEvidence(unified, { symbol: sources.providerSymbol, timeframe }),
     fibonacciEvidence:fibonacci?.evidence,
     fibonacciPresent:

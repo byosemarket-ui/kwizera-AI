@@ -139,6 +139,11 @@ import {
   assessMifDeepTechnicalIntelligence,
   sourceObservationDigest,
   buildDtiSourceObservationAuthority,
+  buildDtiCandleBodyBinding,
+  guardStoredDeepTechnicalReadback,
+  harmonicApplicability,
+  narrowHarmonicApplicability,
+  MIF_DTI_PRESSURE_INDEPENDENCE_SEMANTICS,
   assessMifExternalMarketIntelligence,
   assessMifFibonacci,
   assessMifHarmonicPatterns,
@@ -3748,8 +3753,9 @@ export async function handleMt5HfmMifApi(
     }
 
     // Build the real production reasoning context identity (not a fabricated snapshot field).
+    const storedResult = guardStoredDeepTechnicalReadback(run.resultSnapshot);
     const reasoningContext = buildMifAiReasoningContext({
-      result: run.resultSnapshot,
+      result: storedResult,
       rankingRun,
       probabilityBundle,
       focusCandidateId,
@@ -3871,7 +3877,7 @@ export async function handleMt5HfmMifApi(
       return true;
     }
     const reasoning = await runMifAiMarketReasoning({
-      result: run.resultSnapshot,
+      result: storedResult,
       rankingRun,
       probabilityBundle,
       focusCandidateId,
@@ -4274,6 +4280,8 @@ export async function handleMt5HfmMifApi(
       candlestickPatterns: "IMPLEMENTED",
       confluenceIsWinProbability: false,
       supportSemantics: "CONCLUSION_RELATIVE_V1",
+      pressureIndependenceSemantics: MIF_DTI_PRESSURE_INDEPENDENCE_SEMANTICS,
+      harmonicApplicabilityContract: "HARMONIC_CONSUMER_APPLICABILITY_V1",
       nonDirectionalSupportCounters: "NULL_WITH_SEPARATE_BULLISH_AND_BEARISH_TOTALS",
       marketFreshnessClassification: true,
       doesNotConfirmOrInvalidateLifecycleAlone: true,
@@ -4529,6 +4537,11 @@ export async function handleMt5HfmMifApi(
           timeframe: tf,
           sourceObservationDigest: sourceObservationDigest(candles),
           sourceObservationAuthority: buildDtiSourceObservationAuthority(candles, symbol, tf),
+          candleBodyBinding: buildDtiCandleBodyBinding({
+            providerSymbol: symbol, timeframe: tf, server: fibSource?.catalog?.server ?? null,
+            evaluationScope: explicitAssessmentTimestamp ? "HISTORICAL_AS_OF" : "LIVE", assessmentTimestamp,
+            sourceObservationDigest: sourceObservationDigest(candles), displacement: priceDisplacement, pressure: buyerSellerPressure,
+          }),
           tipCandleState: tip?.candleState ?? null,
           integrity,
           marketStructure,
@@ -4553,6 +4566,8 @@ export async function handleMt5HfmMifApi(
           providerSymbol: symbol,
           regime,
           harmonic,
+          harmonicApplicability: narrowHarmonicApplicability(harmonicApplicability(bundles[bundles.length - 1]!, symbol,
+            assessmentTimestamp, explicitAssessmentTimestamp ? "HISTORICAL_AS_OF" : "LIVE").consumer!, "MTF"),
           fibonacci,
           chartPatterns,
           unified,

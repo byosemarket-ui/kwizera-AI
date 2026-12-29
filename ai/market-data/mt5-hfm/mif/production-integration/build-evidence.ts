@@ -1,7 +1,7 @@
-import { projectDeepTechnicalSupport, projectDeepTechnicalTime } from "../analysis/deep-technical-intelligence/support-projection.js";
+import { deepTechnicalDecisionNotes, projectDeepTechnicalSupport, projectDeepTechnicalTime } from "../analysis/deep-technical-intelligence/support-projection.js";
 import { applicableFib } from "../analysis/fibonacci/authority.js";
 import { applicableHarmonic } from "../analysis/harmonics/authority.js";
-import { projectTypedHarmonicEvidence } from "../analysis/harmonics/typed-harmonic-evidence.js";
+import { evaluateHarmonicConsumerApplicability, narrowHarmonicApplicability, projectHarmonicEvidenceForConsumer, type MifHarmonicConsumerApplicability } from "../analysis/harmonics/consumer-applicability.js";
 import { projectTypedUnifiedEvidence } from "../analysis/unified/typed-unified-evidence.js";
 /**
  * Phase 5D.5/5D.6 — project assessments into strategy evidence refs.
@@ -547,6 +547,8 @@ export interface BuildProductionEvidenceInput {
   priceDisplacement?: MifPriceDisplacementAssessment | null;
   buyerSellerPressure?: MifBuyerSellerPressureAssessment | null;
   deepTechnicalIntelligence?: MifDeepTechnicalIntelligenceAssessment | null;
+  /** P13-F037: opportunity-context decision for the primary harmonic assessment. */
+  harmonicApplicability?: MifHarmonicConsumerApplicability | null;
   candlestickPatterns?: MifCandlestickPatternsAssessment | null;
   /** Pre-projected UMEP candlestick item (optional; otherwise built from assessment). */
   umeCandlestickPatternsEvidence?: MifUnifiedMarketEvidence | null;
@@ -706,9 +708,17 @@ export function buildProductionEvidenceRefs(
     && (input.chartPatterns.detections?.length ?? 0) > 0;
 
   const harmonicDetectionCount = input.harmonic?.detections?.filter((d) => d.eligible && d.prz.convergenceOk).length ?? 0;
+  const harApp = !input.harmonic ? null : input.harmonicApplicability
+    ? narrowHarmonicApplicability(input.harmonicApplicability, "OPPORTUNITY_DETECTION", { liveOnly: true })
+    : evaluateHarmonicConsumerApplicability(input.harmonic, {
+      consumer: "OPPORTUNITY_DETECTION", evaluationScope: "LIVE", liveOnly: true,
+      symbol: input.integrity?.providerSymbol, timeframe: tf, assessmentTimestamp: ts,
+    });
   const harPresent =
     !!input.harmonic && applicableHarmonic(input.harmonic, input.integrity?.providerSymbol, tf, ts)
+    && harApp?.effectiveEligible === true && harApp.sourceAssessmentId === input.harmonic.assessmentId
     && usableQuality(harQ) && harmonicDetectionCount > 0;
+  const harTyped = harApp ? projectHarmonicEvidenceForConsumer(input.harmonic, harApp) : undefined;
 
   const structurePartialPresent =
     regimePresent
@@ -1884,6 +1894,7 @@ export function buildProductionEvidenceRefs(
               `bearishCount=${projectDeepTechnicalSupport(dti).bearishCount ?? "null"}`,
               `usableTimeStatus=${projectDeepTechnicalTime(dti).usableTimeStatus}`,
               `decisionUsableTimeSec=${projectDeepTechnicalTime(dti).decisionUsableTimeSec ?? "null"}`,
+              ...deepTechnicalDecisionNotes(dti),
               `notWinProbability=TRUE`,
               `doesNotConfirmLifecycleAlone=TRUE`,
             ].join("; ");
@@ -1891,7 +1902,7 @@ export function buildProductionEvidenceRefs(
             presence = "ABSENT";
             qualityStatus = mapAssessmentStatus(dti.status);
             sourceAssessmentId = dti.assessmentId;
-            notes = `DEEP_TECHNICAL_INTELLIGENCE status=${dti.status}`;
+            notes = [`DEEP_TECHNICAL_INTELLIGENCE status=${dti.status}`, ...deepTechnicalDecisionNotes(dti)].join("; ");
           } else {
             presence = "ABSENT";
             qualityStatus = "MISSING";
@@ -1966,7 +1977,7 @@ export function buildProductionEvidenceRefs(
     out.push(
       ref({
         fibonacciEvidence:family === "FIBONACCI" ? input.fibonacci?.evidence : undefined,
-        harmonicEvidence:family === "HARMONIC_PATTERN" ? projectTypedHarmonicEvidence(input.harmonic) : undefined,
+        harmonicEvidence:family === "HARMONIC_PATTERN" ? harTyped : undefined,
         unifiedEvidence:family === "GEOMETRIC_PATTERN" ? (projectTypedUnifiedEvidence(input.unified) ?? undefined) : undefined,
         evidenceId: req.evidenceId,
         family,
@@ -2106,6 +2117,7 @@ export function buildProductionEvidenceRefs(
         `confluence=${dti.confluence.grade}`,
         `conflictKind=${conflictReport.kind}`,
         `marketFreshness=${dti.marketFreshness?.classification ?? "UNAVAILABLE"}`,
+        ...deepTechnicalDecisionNotes(dti),
         `notWinProbability=TRUE`,
         `supplementalProjection=TRUE`,
         `presentationOverlay=TRUE`,

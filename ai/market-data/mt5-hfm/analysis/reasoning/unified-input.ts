@@ -22,6 +22,8 @@ import {
 import type { HfmAnalysisContextResult } from "../types.js";
 import type { HfmReasoningImageRef, HfmUnifiedInputCompleteness } from "./types.js";
 import { stableSerialize } from "../../mif/quality/stable-identity.js";
+import { rescopeHarmonicEvidence } from "../../mif/analysis/harmonics/consumer-applicability.js";
+import { readDeepTechnicalDecision } from "../../mif/analysis/deep-technical-intelligence/support-projection.js";
 import { filterIdsToAllowlist } from "../../mif/market-evidence/integrity.js";
 import { prioritizeEvidenceItemsForCap } from "../../mif/market-evidence/package.js";
 import type { MifMarketEvidencePackage, MifUnifiedMarketEvidence } from "../../mif/market-evidence/types.js";
@@ -162,11 +164,12 @@ function prioritizeMeasurementsForAi(
 function summarizeEvidenceItem(e: MifUnifiedMarketEvidence): Record<string, unknown> {
   return {
     ...(e.fibonacciEvidence ? {fibonacciEvidence:e.fibonacciEvidence} : {}),
-    ...(e.harmonicEvidence ? {harmonicEvidence:e.harmonicEvidence} : {}),
+    ...(e.harmonicEvidence ? {harmonicEvidence:rescopeHarmonicEvidence(e.harmonicEvidence, "AI_CONTEXT")} : {}),
     ...(e.unifiedEvidence ? {unifiedEvidence:e.unifiedEvidence} : {}),
     evidenceId: e.evidenceId,
     evidenceType: e.evidenceType,
-    direction: e.direction,
+    direction: e.harmonicEvidence && !rescopeHarmonicEvidence(e.harmonicEvidence, "AI_CONTEXT").eligible
+      && (e.direction === "BULLISH" || e.direction === "BEARISH") ? "NEUTRAL" : e.direction,
     timeframe: e.timeframe,
     sourceEngine: e.sourceEngine,
     candleStatus: e.candleStatus,
@@ -778,6 +781,7 @@ export function buildHfmUnifiedAiAnalysisInput(
                 "decisionTimeAuthority"].map((id) => [id, dtiMeasure(id)
                   ?? (id === "usableTimeStatus" || id === "decisionTimeAuthority" ? "LEGACY_OR_UNAVAILABLE" : null)]),
             ),
+            ...readDeepTechnicalDecision(dtiItem),
             isWinProbability: false,
           }
         : null,

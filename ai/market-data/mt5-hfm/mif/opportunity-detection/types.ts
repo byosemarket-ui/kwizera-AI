@@ -118,6 +118,8 @@ export interface MifOpportunityDetectionContext extends MifSafetyFlags {
   /** Optional Phase 5C assessment references — never mutated. */
   regime?: MifMarketRegimeAssessment | null;
   harmonic?: MifHarmonicAssessment | null;
+  /** P13-F037: effective eligibility of `harmonic` for this context. */
+  harmonicApplicability?: import("../analysis/harmonics/consumer-applicability.js").MifHarmonicConsumerApplicability | null;
   fibonacci?: MifFibonacciAssessment | null;
   chartPatterns?: MifChartPatternAssessment | null;
   unified?: MifUnifiedChartAnalysisAssessment | null;

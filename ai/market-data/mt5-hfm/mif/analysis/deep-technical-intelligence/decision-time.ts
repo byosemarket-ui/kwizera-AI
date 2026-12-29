@@ -10,6 +10,13 @@ import { resolveTimeframeDurationSec, type MifCanonicalCandle } from "../../cano
 import { MIF_PROVIDER_ID } from "../../canonical/types.js";
 import { parseRevisionAvailableAtSec, resolveComparableClose } from "../market-structure/evidence-availability.js";
 import type { MifMtfNormalizedContext, MifMtfRelationshipsAssessment } from "../mtf-relationships/types.js";
+import {
+  MIF_DEEP_TECHNICAL_CONTRACT_ID,
+  MIF_DEEP_TECHNICAL_CONTRACT_VERSION,
+  MIF_DEEP_TECHNICAL_ENGINE_ID,
+  MIF_DEEP_TECHNICAL_ENGINE_VERSION,
+} from "./contracts.js";
+import { MIF_DTI_PRESSURE_DUPLICATE_SKIP, MIF_DTI_PRESSURE_INDEPENDENCE_SEMANTICS } from "./pressure-independence.js";
 import { sourceObservationDigest, type DtiEvaluationScope } from "./source-applicability.js";
 import type {
   HfmDeepTechnicalTimeframeBundle,
@@ -519,7 +526,6 @@ export function deriveDeepTechnicalDecisionTime(input: {
   const bound = boundDtiObservationAuthority(primary, symbol);
   const primaryStructure = primaryStructureUsableTimeSec(primary.marketStructure);
   const vote = (family: string) => input.families.find((v) => v.family === family);
-  const directional = (d: unknown) => d === "BULLISH" || d === "BEARISH";
 
   const add = (
     family: string,
@@ -640,20 +646,14 @@ export function deriveDeepTechnicalDecisionTime(input: {
 
   const pv = vote("BUYER_SELLER_PRESSURE");
   if (input.pressureEligible) {
-    const guarded = pv?.skipReason === "shared_candle_body_inputs_with_displacement";
-    if (!guarded) {
+    if (pv?.skipReason === MIF_DTI_PRESSURE_DUPLICATE_SKIP) {
+      // The counted owner contributes its own dependency; pressure determined the exclusion.
+      add("BUYER_SELLER_PRESSURE", "MATERIAL_EXCLUSION", "buyer-seller-pressure", primary.buyerSellerPressure?.assessmentId,
+        primaryTf, pressureAuthority(primary, bound), "PRESSURE_DEDUPLICATED_BY_COUNTED_EVIDENCE", primary, skipOf(pv));
+    } else {
       add("BUYER_SELLER_PRESSURE", roleOf(pv), "buyer-seller-pressure", primary.buyerSellerPressure?.assessmentId,
         primaryTf, pressureAuthority(primary, bound),
         pv?.counted ? "COUNTED_PRESSURE_VOTE" : "PRESSURE_APPLICABILITY", primary, skipOf(pv));
-    } else if (directional(pv?.direction)) {
-      // The guard removed an otherwise countable vote. Both inputs determine that exclusion.
-      const d = primary.priceDisplacement;
-      const guard = bound
-        ? seriesAuthority(bound, "DISPLACEMENT_GUARD_CLOSED_SERIES_UTC")
-        : unknown("SERIES_OBSERVATION_AUTHORITY_ABSENT");
-      add("BUYER_SELLER_PRESSURE", "MATERIAL_EXCLUSION", "price-displacement", d?.assessmentId, primaryTf,
-        merge([pressureAuthority(primary, bound), guard], "DISPLACEMENT_GUARD_CLOSED_SERIES_UTC"),
-        "PRESSURE_EXCLUDED_BY_DISPLACEMENT_GUARD", primary, skipOf(pv));
     }
   }
 
@@ -756,23 +756,113 @@ export function decisionTimeIdentityContent(time: DecisionTimeAssessment) {
   };
 }
 
+/** Strict ISO-8601 instant with an explicit zone. Lenient Date.parse forms are rejected. */
+export function parseStrictDtiTimestampSec(value: unknown): number | null {
+  if (typeof value !== "string") return null;
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?(Z|[+-]\d{2}:\d{2})$/.exec(value);
+  if (!m) return null;
+  const [y, mo, d, h, mi, s] = m.slice(1, 7).map(Number) as [number, number, number, number, number, number];
+  const day = new Date(Date.UTC(y, mo - 1, d));
+  if (day.getUTCFullYear() !== y || day.getUTCMonth() !== mo - 1 || day.getUTCDate() !== d || h > 23 || mi > 59 || s > 59) return null;
+  const parsed = Date.parse(value) / 1000;
+  return finite(parsed) ? parsed : null;
+}
+
+/** Identity the reusing consumer expects. Every supplied field must match exactly. */
+export interface DtiReuseExpectation {
+  providerSymbol?: string;
+  primaryTimeframe?: string;
+  evaluationScope?: DtiEvaluationScope;
+  assessmentId?: string;
+  sourceObservationDigest?: string;
+  policyHash?: string;
+  materialRevisionIds?: readonly string[];
+}
+
+type ReusableAssessment = Partial<Pick<MifDeepTechnicalIntelligenceAssessment,
+  "decisionTimeAuthority" | "decisionUsableTimeSec" | "evaluationScope" | "assessmentTimestamp"
+  | "decisionTimeContractVersion" | "latestRequiredUsableTimeSec" | "decisionTimeDependencies"
+  | "decisionTimeLimitations" | "decisionTimeQualifications" | "contractId" | "contractVersion"
+  | "engineId" | "engineVersion" | "providerId" | "providerSymbol" | "primaryTimeframe" | "assessmentId"
+  | "sourceObservationDigest" | "policyHash" | "pressureIndependenceSemantics" | "pressureIndependence">>;
+
 /**
- * Guard for any cache or readback that reuses a DTI assessment at a knowledge boundary.
- * Unknown or legacy authority is never treated as available.
+ * P13-F038 — fail-closed guard for any cache or readback that reuses a DTI assessment
+ * at a knowledge boundary. Every field is validated explicitly; wall-clock time is
+ * never substituted for missing knowledge.
  */
 export function deepTechnicalReuseDecision(
-  assessment: Pick<MifDeepTechnicalIntelligenceAssessment,
-    "decisionTimeAuthority" | "decisionUsableTimeSec" | "evaluationScope" | "assessmentTimestamp"> | null | undefined,
+  assessment: ReusableAssessment | null | undefined,
   atUtcSec: number,
+  expected?: DtiReuseExpectation | null,
 ): { reusable: boolean; reason: string } {
-  if (!assessment?.decisionTimeAuthority) return { reusable: false, reason: "LEGACY_OR_UNAVAILABLE" };
-  if (assessment.decisionTimeAuthority !== "KNOWN" || !finite(assessment.decisionUsableTimeSec)) {
-    return { reusable: false, reason: assessment.decisionTimeAuthority };
+  const no = (reason: string) => ({ reusable: false, reason });
+  const a = assessment;
+  if (!a || typeof a !== "object" || Array.isArray(a) || !a.decisionTimeAuthority) return no("LEGACY_OR_UNAVAILABLE");
+  if (a.decisionTimeContractVersion == null) return no("DECISION_TIME_CONTRACT_MISSING");
+  if (a.decisionTimeContractVersion !== MIF_DTI_DECISION_TIME_CONTRACT_VERSION) return no("DECISION_TIME_CONTRACT_UNSUPPORTED");
+  if (a.decisionTimeAuthority === "UNKNOWN_REQUIRED_AUTHORITY" || a.decisionTimeAuthority === "NO_APPLICABLE_USABLE_TIME") {
+    return no(a.decisionTimeAuthority);
   }
-  if (!finite(atUtcSec)) return { reusable: false, reason: "REUSE_BOUNDARY_INVALID" };
-  if (atUtcSec < assessment.decisionUsableTimeSec) return { reusable: false, reason: "BEFORE_DECISION_AVAILABILITY" };
-  if (assessment.evaluationScope === "HISTORICAL_AS_OF" && Date.parse(assessment.assessmentTimestamp) / 1000 > atUtcSec) {
-    return { reusable: false, reason: "BEFORE_EVALUATION_CUTOFF" };
+  if (a.decisionTimeAuthority !== "KNOWN") return no("DECISION_TIME_AUTHORITY_UNSUPPORTED");
+  const usable = a.decisionUsableTimeSec;
+  if (!finite(usable)) return no("DECISION_USABLE_TIME_INVALID");
+  if (a.latestRequiredUsableTimeSec !== usable) return no("DECISION_TIME_INCONSISTENT");
+  if (!finite(atUtcSec)) return no("REUSE_BOUNDARY_INVALID");
+  const scope = a.evaluationScope;
+  if (typeof scope !== "string") return no("EVALUATION_SCOPE_INVALID");
+  if (scope !== "LIVE" && scope !== "HISTORICAL_AS_OF") return no("EVALUATION_SCOPE_UNSUPPORTED");
+  const cutoff = parseStrictDtiTimestampSec(a.assessmentTimestamp);
+  if (cutoff == null) return no("ASSESSMENT_TIMESTAMP_INVALID");
+
+  if (a.contractId !== MIF_DEEP_TECHNICAL_CONTRACT_ID || a.contractVersion !== MIF_DEEP_TECHNICAL_CONTRACT_VERSION
+    || a.engineId !== MIF_DEEP_TECHNICAL_ENGINE_ID || a.engineVersion !== MIF_DEEP_TECHNICAL_ENGINE_VERSION) {
+    return no("DTI_CONTRACT_UNSUPPORTED");
   }
+  if (a.providerId !== MIF_PROVIDER_ID || !norm(a.providerSymbol) || !norm(a.primaryTimeframe)
+    || typeof a.assessmentId !== "string" || !a.assessmentId) return no("SOURCE_IDENTITY_INVALID");
+  if (a.pressureIndependenceSemantics !== MIF_DTI_PRESSURE_INDEPENDENCE_SEMANTICS
+    || a.pressureIndependence?.semantics !== MIF_DTI_PRESSURE_INDEPENDENCE_SEMANTICS) return no("POLICY_SEMANTICS_MISMATCH");
+
+  const deps = a.decisionTimeDependencies;
+  if (!Array.isArray(deps) || !deps.length || !Array.isArray(a.decisionTimeLimitations) || a.decisionTimeLimitations.length
+    || !Array.isArray(a.decisionTimeQualifications)) return no("DECISION_TIME_INCONSISTENT");
+  let latest = 0;
+  for (const d of deps) {
+    if (!d || d.authority !== "KNOWN" || !finite(d.usableTimeSec) || !Array.isArray(d.availabilityAuthorities)
+      || !Array.isArray(d.materialRevisionIds)) return no("DECISION_TIME_INCONSISTENT");
+    if (d.providerId !== MIF_PROVIDER_ID || norm(d.providerSymbol) !== norm(a.providerSymbol) || d.evaluationScope !== scope) {
+      return no("SOURCE_IDENTITY_MISMATCH");
+    }
+    latest = Math.max(latest, d.usableTimeSec);
+  }
+  if (latest !== usable) return no("DECISION_TIME_INCONSISTENT");
+  if (scope === "HISTORICAL_AS_OF" && usable > cutoff) return no("DECISION_AFTER_OWN_CUTOFF");
+
+  if (expected != null) {
+    if (typeof expected !== "object") return no("REUSE_EXPECTATION_INVALID");
+    if ((expected.providerSymbol !== undefined && norm(expected.providerSymbol) !== norm(a.providerSymbol))
+      || (expected.primaryTimeframe !== undefined && norm(expected.primaryTimeframe) !== norm(a.primaryTimeframe))
+      || (expected.evaluationScope !== undefined && expected.evaluationScope !== scope)) return no("SOURCE_IDENTITY_MISMATCH");
+    if (expected.policyHash !== undefined && expected.policyHash !== a.policyHash) return no("POLICY_SEMANTICS_MISMATCH");
+    if (expected.sourceObservationDigest !== undefined && expected.sourceObservationDigest !== a.sourceObservationDigest) {
+      return no("REVISION_IDENTITY_MISMATCH");
+    }
+    if (expected.materialRevisionIds !== undefined) {
+      const own = uniq(deps.flatMap((d) => d.materialRevisionIds)).sort().join("|");
+      if (!Array.isArray(expected.materialRevisionIds) || uniq([...expected.materialRevisionIds]).sort().join("|") !== own) {
+        return no("REVISION_IDENTITY_MISMATCH");
+      }
+    }
+    if (expected.assessmentId !== undefined && expected.assessmentId !== a.assessmentId) return no("ASSESSMENT_IDENTITY_MISMATCH");
+  }
+
+  // Retrospective close-time availability is not proof of what was known at a past cutoff.
+  if (scope === "HISTORICAL_AS_OF" && (a.decisionTimeQualifications.includes("HISTORICAL_RETROSPECTIVE_CLOSE_FALLBACK_NOT_POINT_IN_TIME")
+    || deps.some((d) => d.availabilityAuthorities.includes("COMPARABLE_UTC_CLOSE_FALLBACK")))) {
+    return no("RETROSPECTIVE_AVAILABILITY_NOT_POINT_IN_TIME");
+  }
+  if (atUtcSec < usable) return no("BEFORE_DECISION_AVAILABILITY");
+  if (scope === "HISTORICAL_AS_OF" && cutoff > atUtcSec) return no("BEFORE_EVALUATION_CUTOFF");
   return { reusable: true, reason: "DECISION_AVAILABLE" };
 }

@@ -9,3 +9,5 @@ export * from "./assess-deep-technical-intelligence.js";
 export * from "./source-applicability.js";
 export * from "./support-projection.js";
 export * from "./decision-time.js";
+export * from "./pressure-independence.js";
+export * from "./stored-readback.js";

@@ -1015,16 +1015,24 @@ async function captureCase(name: string, c: A, origin: string, extra: A = {}): P
   for (const [consumer, inv] of Object.entries(fields) as Array<[string, A]>) {
     const i = inv.usableTime;
     const projected = !["opportunityDetection", "mtf"].includes(consumer);
+    // Each omission needs a demonstrated reason for this specific case.
+    const noAtom = (f: A) => !f.atoms.some((x: A) => x.family === "DTI");
+    const omissionBasis = !dti || (projected && i.status !== "ABSENT") ? ""
+      : consumer === "opportunityDetection" ? (inv.sourceIdentity.value === dti.assessmentId ? "OD_OUTPUT_REFERENCES_SOURCE_ID_NO_DTI_DETECTOR" : "")
+      : consumer === "mtf" ? "MTF_IS_UPSTREAM_INPUT_OF_DTI"
+      : consumer === "directionalFusionProductionAssembly" && noAtom(c.productionFusion) && dtiItem(c.assembled)?.direction === "NEUTRAL" ? "FUSION_TAKES_NO_DTI_ATOM_FROM_CONTEXT_REF"
+      : consumer === "directionalFusionTypedDti" && noAtom(c.fusion) && !isDir(dti.analyticalDirection) ? "FUSION_TAKES_NO_ATOM_WITHOUT_DIRECTION"
+      : consumer === "mifAiRequest" && !mif.context && mif.captured.length === 0 ? `MIF_DISPATCH_WITHHELD:${mif.run.status}`
+      : "";
     const classification = !dti ? "NO_DTI_ASSESSMENT"
-      : !projected ? "INTENTIONAL_PROJECTION_OMISSION"
-      : i.status === "ABSENT" ? (consumer.startsWith("directionalFusion") || consumer === "mifAiRequest"
-        || consumer === "opportunityDetectionInput" ? "INTENTIONAL_PROJECTION_OMISSION" : "MISSING_REQUIRED_SOFTWARE_CAPABILITY")
+      : !projected || i.status === "ABSENT" ? (omissionBasis ? "INTENTIONAL_PROJECTION_OMISSION" : "MISSING_REQUIRED_SOFTWARE_CAPABILITY")
       : expectedTimeStatus(dti);
     timeRows.push({
       case: name, consumer, classification, path: i.path, usableTimeSec: i.value ?? null,
       expectedUsableTimeSec: dti?.decisionUsableTimeSec ?? null,
       primaryStructureUsableTimeSec: dti?.primaryStructureUsableTimeSec ?? null,
       limitations: (dti?.decisionTimeLimitations ?? []).join("|"),
+      omissionBasis,
     });
     expect(classification, `${name} ${consumer}`).not.toBe("MISSING_REQUIRED_SOFTWARE_CAPABILITY");
   }

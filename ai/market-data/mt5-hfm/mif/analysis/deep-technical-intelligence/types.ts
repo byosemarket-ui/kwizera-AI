@@ -271,6 +271,10 @@ export interface HfmDeepTechnicalTimeframeBundle {
   sourceObservationDigest?: string | null;
   /** P13-F033: UTC observation authority of the consumed closed series. */
   sourceObservationAuthority?: import("./decision-time.js").DtiSourceObservationAuthority | null;
+  /** P13-F035: orchestrator attestation that A6 and A7 consumed this exact series. */
+  candleBodyBinding?: import("./pressure-independence.js").DtiCandleBodyBinding | null;
+  /** P13-F035: explicit claims that a counted vote already owns this candle-body evidence. */
+  candleBodyDependencyClaims?: readonly import("./pressure-independence.js").DtiCandleBodyDependencyClaim[] | null;
 }
 
 export interface MifDeepTechnicalIntelligenceAssessment extends MifSafetyFlags {
@@ -308,6 +312,9 @@ export interface MifDeepTechnicalIntelligenceAssessment extends MifSafetyFlags {
   decisionTimeContractVersion?: string;
   decisionTimeQualifications?: string[];
   sourceObservationDigest?: string | null;
+  /** Absent on records generated before DTI_PRESSURE_INDEPENDENCE_V1. */
+  pressureIndependenceSemantics?: string;
+  pressureIndependence?: import("./pressure-independence.js").DtiPressureIndependence | null;
   providerId: MifProviderId;
   providerSymbol: string;
   primaryTimeframe: string;

@@ -127,6 +127,10 @@ export interface MifScenarioPackage extends MifSafetyFlags {
     directionalConclusion: string | null;
     support: ReturnType<typeof import("../analysis/deep-technical-intelligence/support-projection.js").projectDeepTechnicalSupport>;
     time?: ReturnType<typeof import("../analysis/deep-technical-intelligence/support-projection.js").projectDeepTechnicalTime>;
+    evaluationScope?: string | null;
+    pressure?: ReturnType<typeof import("../analysis/deep-technical-intelligence/support-projection.js").projectDeepTechnicalPressure>;
+    independentSourceCount?: number | null;
+    decisionTimeReuse?: string;
     marketFreshness: string | null;
     currentLiveEvidenceEligible: boolean;
   } | null;
