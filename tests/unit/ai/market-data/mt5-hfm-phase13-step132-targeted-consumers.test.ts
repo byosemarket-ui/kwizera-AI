@@ -1712,6 +1712,87 @@ describe("P13 step 13.2 isolated HTTP DTI and public responses", () => {
     expect(live[2].marketFreshness.classification).toBe("STALE_REFERENCE");
   }, TIMEOUT);
 
+  it.each(DIRS)("P13-F034 %s historical HTTP DTI window is anchored at the cutoff", async (d) => {
+    enableAdmin();
+    vi.stubEnv("KWIZERA_E4_POLICY_ENFORCEMENT", "0");
+    historyFor(d, "historical");
+    const source = io.history.getMockImplementation()!;
+    const cutoff = END - 10 * 3600;
+    let laterBars = 0;
+    let leakFuture = false;
+    // Mirrors the producer: the latest `limit` bars, restricted to revisions known at asOfUtcSec.
+    io.history.mockImplementation(async (input: A) => {
+      const base = await source(input);
+      const step = STEP[String(input.timeframe)]!;
+      const tip = base.bars[base.bars.length - 1];
+      const extra = Array.from({ length: laterBars }, (_, i) => {
+        const time = tip.time + (i + 1) * step;
+        return {
+          ...tip, time, openTimeUtc: time, brokerOpenTime: time, availableAtUtcSec: time + step,
+          materialRevisionAvailableAtUtcSec: time + step, materialRevisionId: 1000 + i,
+        };
+      });
+      const known = [...base.bars, ...extra].filter((b: A) =>
+        leakFuture || input.asOfUtcSec == null || b.materialRevisionAvailableAtUtcSec <= input.asOfUtcSec);
+      const bars = known.slice(-input.limit);
+      return { ...base, bars, count: bars.length, oldestTimestamp: bars[0].time, newestTimestamp: bars[bars.length - 1].time };
+    });
+    const request = {
+      symbol: "EURUSD", providerId: "HFM_MT5", primaryTimeframe: "H1", timeframes: ["H4", "H1", "M15"],
+      candleLimit: 60, persist: false, assessmentTimestamp: new Date(cutoff * 1000).toISOString(),
+    };
+    const view = (r: A) => {
+      const a = r.body.assessment;
+      return {
+        http: r.status, assessmentId: a?.assessmentId ?? null, digest: a?.sourceObservationDigest ?? null,
+        direction: a?.analyticalDirection ?? null, usable: a?.decisionUsableTimeSec ?? null,
+        authority: a?.decisionTimeAuthority ?? null, historicalWindow: r.body.historicalWindow ?? null,
+      };
+    };
+    const first = view(await http("deep-technical-intelligence", request));
+    const calls = io.history.mock.calls.map((call) => call[0]);
+    laterBars = 3;
+    const later = view(await http("deep-technical-intelligence", { ...request, asOfUtc: request.assessmentTimestamp, assessmentTimestamp: undefined }));
+
+    // Defense in depth: even an unfiltered source cannot move the decision past the cutoff.
+    leakFuture = true;
+    const leakedFirst = view(await http("deep-technical-intelligence", { ...request, candleLimit: 200 }));
+    laterBars = 6;
+    const leakedLater = view(await http("deep-technical-intelligence", { ...request, candleLimit: 200 }));
+    leakFuture = false;
+
+    io.history.mockClear();
+    const invalid = await http("deep-technical-intelligence", { ...request, assessmentTimestamp: "not-a-time" })
+      .catch((err: Error) => ({ status: 500, body: { error: { code: "UNHANDLED", message: err.message } } }) as A);
+    const invalidCalls = io.history.mock.calls.length;
+    await http("deep-technical-intelligence", { ...request, assessmentTimestamp: undefined });
+    const liveCalls = io.history.mock.calls.map((call) => call[0]);
+    artifact(`http-historical-window-${d.toLowerCase()}`, {
+      origin: "ISOLATED_HTTP_HANDLER_WITH_MOCKED_MARKET_DATA", cutoff, calls, first, later, leakedFirst, leakedLater,
+      invalid: { http: invalid.status, error: invalid.body.error ?? null }, liveCalls,
+    });
+
+    expect(first.http).toBe(200);
+    expect(first.assessmentId).toBeTruthy();
+    expect(later).toEqual(first);
+    expect(calls).toHaveLength(3);
+    for (const call of calls) expect(call).toMatchObject({ asOfUtcSec: cutoff, refresh: false, limit: 60 });
+    expect(first.historicalWindow).toEqual({ anchor: "REVISION_CUTOFF", revisionCutoffUtcSec: cutoff });
+    expect(first.authority).toBe("KNOWN");
+    expect(first.usable).toBe(cutoff);
+    expect(leakedFirst.http).toBe(200);
+    expect(leakedLater).toEqual(leakedFirst);
+    expect(invalid.status).toBe(400);
+    expect(invalid.body.error.code).toBe("INVALID_ASSESSMENT_TIMESTAMP");
+    expect(invalidCalls).toBe(0);
+    checkPublic(invalid.body);
+    expect(liveCalls).toHaveLength(3);
+    for (const call of liveCalls) {
+      expect(call.asOfUtcSec).toBeUndefined();
+      expect(call.refresh).toBe(true);
+    }
+  }, TIMEOUT);
+
   it("enforced HTTP gate refuses missing historical evidence without publishing an assessment", async () => {
     enableAdmin();
     vi.stubEnv("KWIZERA_E4_POLICY_ENFORCEMENT", "1");

@@ -108,6 +108,7 @@ import {
   type MifHttpAnalyticalGate,
 } from "../../ai/market-data/mt5-hfm/engine4/enforce/mif-http-gate.js";
 import { historicalBarsAsEvidence } from "../../ai/market-data/mt5-hfm/engine4/enforce/mif-http-bar-evidence-adapter.js";
+import { admitNumericalObservations, parseConsumerAsOfSec } from "../../ai/market-data/mt5-hfm/mif/analysis/numerical-admission.js";
 import {
   buildFundamentalsStatusPublic,
   buildHfmFundamentalsPackageForSnapshot,
@@ -4331,6 +4332,19 @@ export async function handleMt5HfmMifApi(
         : typeof body.asOfUtc === "string" && body.asOfUtc.trim()
           ? body.asOfUtc.trim()
           : null;
+    // P13-F034: a historical window is anchored at its cutoff, as in the production pipeline,
+    // so candles recorded later cannot shift the window of an earlier decision.
+    const revisionCutoffUtcSec = explicitAssessmentTimestamp ? parseConsumerAsOfSec(explicitAssessmentTimestamp) : null;
+    if (explicitAssessmentTimestamp && (revisionCutoffUtcSec == null || revisionCutoffUtcSec <= 0)) {
+      sendJson(res, 400, {
+        ok: false,
+        error: { code: "INVALID_ASSESSMENT_TIMESTAMP", message: "assessmentTimestamp must be a valid UTC timestamp" },
+        placesOrders: false,
+        mutatesBroker: false,
+        acceptsForExecution: false,
+      });
+      return true;
+    }
     const bundles = [];
     const mtfSources = [];
     const errors: string[] = [];
@@ -4345,7 +4359,9 @@ export async function handleMt5HfmMifApi(
           symbol,
           timeframe: tf,
           limit: candleLimit,
-          refresh: technicalRefresh,
+          ...(revisionCutoffUtcSec == null
+            ? { refresh: technicalRefresh }
+            : { asOfUtcSec: revisionCutoffUtcSec, refresh: false }),
         });
         technicalLoaded.push({ tf, hist });
       } catch (err) {
@@ -4389,8 +4405,20 @@ export async function handleMt5HfmMifApi(
         const adapted = adaptHfmHistoricalBars(sourceBars as never, {
           symbol,
           timeframe: hist.timeframe || tf,
+          ...(revisionCutoffUtcSec == null ? {} : { nowUtcSec: revisionCutoffUtcSec }),
         });
-        const candles = adapted.candles;
+        let candles = adapted.candles;
+        if (revisionCutoffUtcSec != null) {
+          const admission = admitNumericalObservations({
+            candles, timeframe: tf, consumerAsOfSec: revisionCutoffUtcSec,
+            providerId: MIF_PROVIDER_ID, providerSymbol: symbol, mode: "strict", requiredClosedDepth: 2,
+          });
+          if (!admission.exactAdmitted.length) {
+            errors.push(`${tf}:HISTORICAL_ADMISSION_EMPTY:${admission.withholdingReasons.join(",") || "NONE"}`);
+            continue;
+          }
+          candles = admission.exactAdmitted;
+        }
         const integrity = assessMifDataIntegrity({
           expectedIntervalAuthority:fibSource?.session,
           candles: [...candles],
@@ -4571,6 +4599,7 @@ export async function handleMt5HfmMifApi(
       providerId: MIF_PROVIDER_ID,
       symbol,
       assessedAt: assessmentTimestamp,
+      ...(revisionCutoffUtcSec == null ? {} : { historicalWindow: { anchor: "REVISION_CUTOFF", revisionCutoffUtcSec } }),
       assessment,
       mtfRelationships: mtf,
       evidence,
