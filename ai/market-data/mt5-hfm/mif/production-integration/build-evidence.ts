@@ -1,4 +1,4 @@
-import { projectDeepTechnicalSupport } from "../analysis/deep-technical-intelligence/support-projection.js";
+import { projectDeepTechnicalSupport, projectDeepTechnicalTime } from "../analysis/deep-technical-intelligence/support-projection.js";
 import { applicableFib } from "../analysis/fibonacci/authority.js";
 import { applicableHarmonic } from "../analysis/harmonics/authority.js";
 import { projectTypedHarmonicEvidence } from "../analysis/harmonics/typed-harmonic-evidence.js";
@@ -1882,6 +1882,8 @@ export function buildProductionEvidenceRefs(
               `opposingWeight=${projectDeepTechnicalSupport(dti).opposingWeight ?? "null"}`,
               `bullishCount=${projectDeepTechnicalSupport(dti).bullishCount ?? "null"}`,
               `bearishCount=${projectDeepTechnicalSupport(dti).bearishCount ?? "null"}`,
+              `usableTimeStatus=${projectDeepTechnicalTime(dti).usableTimeStatus}`,
+              `decisionUsableTimeSec=${projectDeepTechnicalTime(dti).decisionUsableTimeSec ?? "null"}`,
               `notWinProbability=TRUE`,
               `doesNotConfirmLifecycleAlone=TRUE`,
             ].join("; ");
@@ -2126,6 +2128,8 @@ export function buildProductionEvidenceRefs(
         meas("directionalConclusion", dti.directionalConclusion ?? null, null, null),
         meas("evaluationScope", dti.evaluationScope ?? null, null, null),
         meas("evidenceQuality", dti.evidenceQuality, null, null),
+        ...Object.entries(projectDeepTechnicalTime(dti)).map(([id, value]) =>
+          meas(id, value, id.endsWith("Sec") ? "unix_sec" : null, "dti_decision_time_authority")),
         ...Object.entries(projectDeepTechnicalSupport(dti)).map(([id, value]) =>
           meas(id, value, null, "conclusion_relative_dti_support")),
       ],

@@ -269,6 +269,8 @@ export interface HfmDeepTechnicalTimeframeBundle {
   candlestickPatternIds?: readonly string[] | null;
   /** Ordered source observation digest, including revision and availability when present. */
   sourceObservationDigest?: string | null;
+  /** P13-F033: UTC observation authority of the consumed closed series. */
+  sourceObservationAuthority?: import("./decision-time.js").DtiSourceObservationAuthority | null;
 }
 
 export interface MifDeepTechnicalIntelligenceAssessment extends MifSafetyFlags {
@@ -290,7 +292,21 @@ export interface MifDeepTechnicalIntelligenceAssessment extends MifSafetyFlags {
   harmonicOutcome?: "CONFIRMED" | "NO_MATCH" | "WITHHELD" | "UNAVAILABLE";
   omittedEvidence?: string[];
   withholdingReasons?: string[];
+  /**
+   * Complete decision usable time. Existing readers treated this field as the
+   * availability of the DTI decision. It is no longer primary-structure-only.
+   */
   latestRequiredUsableTimeSec?: number | null;
+  /** Previous structural meaning of latestRequiredUsableTimeSec, in the upstream series domain. */
+  primaryStructureUsableTimeSec?: number | null;
+  /** Explicit complete-decision usable time. Equal to latestRequiredUsableTimeSec when authority is KNOWN. */
+  decisionUsableTimeSec?: number | null;
+  latestContributingDirectionalEvidenceTimeSec?: number | null;
+  decisionTimeAuthority?: import("./decision-time.js").DecisionTimeAuthority;
+  decisionTimeDependencies?: import("./decision-time.js").DecisionTimeDependency[];
+  decisionTimeLimitations?: string[];
+  decisionTimeContractVersion?: string;
+  decisionTimeQualifications?: string[];
   sourceObservationDigest?: string | null;
   providerId: MifProviderId;
   providerSymbol: string;

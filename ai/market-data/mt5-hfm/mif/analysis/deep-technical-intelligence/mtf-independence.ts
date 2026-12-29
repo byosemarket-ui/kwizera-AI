@@ -13,6 +13,8 @@ export function evaluateDeepTechnicalMtfIndependence(input: {
   lower: HfmDeepTechnicalTrendDirection;
   primaryTimeframe: string;
   historicalCutoff?: string | null;
+  /** P13-F033: UTC usability of a tip candle whose series-domain open may carry a broker offset. */
+  tipUsableUtcSec?: (timeframe: string, seriesOpenTimeSec: number) => number | null;
 }): { independentBandCount: number; reasons: string[] } {
   const mtf = input.mtf;
   const bands = [
@@ -67,7 +69,15 @@ export function evaluateDeepTechnicalMtfIndependence(input: {
           valid = false;
           reasons.push(`MTF_DUPLICATE_SOURCE_ACROSS_BANDS:${b.name}:${tf}`);
         }
-        if (cutoff != null && c.tipTimebase === "UTC" && typeof c.tipOpenTimeSec === "number") {
+        const boundUsable = cutoff != null && typeof c.tipOpenTimeSec === "number" && c.tipCandleState === "CLOSED"
+          ? input.tipUsableUtcSec?.(tf, c.tipOpenTimeSec) ?? null
+          : null;
+        if (cutoff != null && boundUsable != null) {
+          if (!Number.isFinite(cutoff) || boundUsable > cutoff) {
+            valid = false;
+            reasons.push(`MTF_AFTER_HISTORICAL_CUTOFF:${b.name}:${tf}`);
+          }
+        } else if (cutoff != null && c.tipTimebase === "UTC" && typeof c.tipOpenTimeSec === "number") {
           const duration = resolveTimeframeDurationSec(tf);
           const usableAt = c.tipCandleState === "CLOSED" && duration != null
             ? c.tipOpenTimeSec + duration

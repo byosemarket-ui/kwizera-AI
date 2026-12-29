@@ -217,6 +217,8 @@ jobs:
           tests/unit/ai/market-data/mt5-hfm-phase13-step132-targeted-od.test.ts
           tests/unit/ai/market-data/mt5-hfm-phase13-step132-targeted-historical.test.ts
           tests/unit/ai/market-data/mt5-hfm-phase13-step132-targeted-consumers.test.ts
+          tests/unit/ai/market-data/mt5-hfm-phase13-step132-decision-time.test.ts
+          tests/unit/ai/market-data/mt5-hfm-phase13-step132-pair-reconciliation.test.ts
           tests/unit/ai/market-data/mt5-hfm-phase9-od-readonly.test.ts
           tests/unit/ai/market-data/mt5-hfm-mif-phase12-step122-integration.test.ts
           tests/unit/ai/market-data/mt5-hfm-engine-evidence-delivery.test.ts

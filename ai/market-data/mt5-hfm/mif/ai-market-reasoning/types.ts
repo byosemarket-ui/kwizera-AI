@@ -165,6 +165,7 @@ export interface MifAiReasoningContext {
     harmonicOutcome: string | null;
     evidenceQuality?: string;
     support?: ReturnType<typeof import("../analysis/deep-technical-intelligence/support-projection.js").projectDeepTechnicalSupport>;
+    time?: ReturnType<typeof import("../analysis/deep-technical-intelligence/support-projection.js").projectDeepTechnicalTime>;
     marketFreshness?: string | null;
     currentLiveEvidenceEligible?: boolean;
     withholdingReasons: readonly string[];

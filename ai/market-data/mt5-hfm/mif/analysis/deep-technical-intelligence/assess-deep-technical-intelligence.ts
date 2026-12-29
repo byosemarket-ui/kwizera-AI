@@ -36,6 +36,13 @@ import { mapCanonicalCandleStatus } from "./map-candle-status.js";
 import { mapDeepTechnicalMtfAlignment } from "./map-mtf-alignment.js";
 import { deepTechnicalMtfIdentityContent, evaluateDeepTechnicalMtfIndependence } from "./mtf-independence.js";
 import { classifyDeepTechnicalMarketFreshness, type HfmDtiMarketContext } from "./market-freshness.js";
+import {
+  MIF_DTI_DECISION_TIME_CONTRACT_VERSION,
+  decisionTimeIdentityContent,
+  mtfTipUsableUtcSec,
+  deriveDeepTechnicalDecisionTime,
+  primaryStructureUsableTimeSec,
+} from "./decision-time.js";
 import { mapDeepTechnicalTrendRegime } from "./map-regime-labels.js";
 import { resolveValidatedDeepTechnicalIntelligencePolicy } from "./policies.js";
 import type {
@@ -69,14 +76,33 @@ function idHash(parts: Record<string, unknown>): string {
   return createHash("sha256").update(stableSerialize(parts)).digest("hex");
 }
 
-function latestRequiredUsableTimeSec(
-  structure: HfmDeepTechnicalTimeframeBundle["marketStructure"],
-): number | null {
-  const swings = structure?.canonicalSwingGraph?.swings ?? structure?.swings ?? [];
-  const times = swings
-    .map((swing) => swing.evidenceUsableTime)
-    .filter((value): value is number => typeof value === "number" && Number.isFinite(value));
-  return times.length ? Math.max(...times) : null;
+function historicalCutoffSec(scope: DtiEvaluationScope, assessmentTimestamp: string): number | null {
+  if (scope !== "HISTORICAL_AS_OF") return null;
+  const parsed = Date.parse(assessmentTimestamp) / 1000;
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+/**
+ * A6 represents the candle-body group only when an identified displacement
+ * assessment bound to this provider, instrument, and timeframe is present.
+ * An empty, malformed, or foreign object is not authority. The established
+ * status set for a genuine assessment (including DEGRADED and PROVISIONAL)
+ * is preserved so the approved conservative guard is not loosened.
+ */
+function displacementRepresentsCandleBodyGroup(
+  displacement: HfmDeepTechnicalTimeframeBundle["priceDisplacement"],
+  symbol: string,
+  timeframe: string,
+): boolean {
+  if (!displacement || typeof displacement !== "object") return false;
+  if (!displacement.assessmentId) return false;
+  if (displacement.providerId !== MIF_PROVIDER_ID) return false;
+  if (String(displacement.providerSymbol || "").trim().toUpperCase() !== symbol) return false;
+  if (String(displacement.timeframe || "").trim().toUpperCase() !== String(timeframe || "").trim().toUpperCase()) {
+    return false;
+  }
+  const status = String(displacement.status || "").toUpperCase();
+  return status === "VALID" || status === "WARNING" || status === "DEGRADED" || status === "PROVISIONAL";
 }
 
 function pressureDir(
@@ -360,6 +386,15 @@ export function assessMifDeepTechnicalIntelligence(
       directionalConclusion: status === "INSUFFICIENT_DATA" ? "INSUFFICIENT_DATA" : "WITHHELD",
       agreementState: "INSUFFICIENT_DATA",
       withholdingReasons: [reason],
+      decisionTimeContractVersion: MIF_DTI_DECISION_TIME_CONTRACT_VERSION,
+      decisionTimeQualifications: [],
+      latestRequiredUsableTimeSec: null,
+      primaryStructureUsableTimeSec: null,
+      decisionUsableTimeSec: null,
+      latestContributingDirectionalEvidenceTimeSec: null,
+      decisionTimeAuthority: "NO_APPLICABLE_USABLE_TIME",
+      decisionTimeDependencies: [],
+      decisionTimeLimitations: ["NO_APPLICABLE_DECISION_DEPENDENCY"],
       providerId: MIF_PROVIDER_ID,
       providerSymbol,
       primaryTimeframe,
@@ -509,6 +544,8 @@ export function assessMifDeepTechnicalIntelligence(
     lower: mtfMapped.lower,
     primaryTimeframe,
     historicalCutoff: evaluationScope === "HISTORICAL_AS_OF" ? assessmentTimestamp : null,
+    tipUsableUtcSec: (tf, open) => mtfTipUsableUtcSec(
+      bundles.find((b) => String(b.timeframe).toUpperCase() === tf), providerSymbol, open),
   });
   const knownMtfBands = mtfIndependence.independentBandCount;
   const mtfIndependent = knownMtfBands >= 2;
@@ -522,10 +559,11 @@ export function assessMifDeepTechnicalIntelligence(
           ? "BEARISH"
           : "UNKNOWN";
 
-  const displacementCounted =
-    !!primaryBundle.priceDisplacement
-    && primaryBundle.priceDisplacement.status !== "INSUFFICIENT_DATA"
-    && primaryBundle.priceDisplacement.status !== "BLOCKED";
+  const displacementCounted = displacementRepresentsCandleBodyGroup(
+    primaryBundle.priceDisplacement,
+    providerSymbol,
+    primaryTimeframe,
+  );
 
   const structureDecision = structureApplicability(primaryBundle, providerSymbol);
   const regimeDecision = regimeApplicability(primaryBundle, providerSymbol);
@@ -690,6 +728,23 @@ export function assessMifDeepTechnicalIntelligence(
   });
   const mtfContent = deepTechnicalMtfIdentityContent(input.mtfRelationships);
   const capabilities = capabilityMatrix(providerSymbol, assessmentTimestamp, primaryBundle, evaluationScope);
+  const decisionTime = deriveDeepTechnicalDecisionTime({
+    providerSymbol,
+    evaluationScope,
+    mtfConflicts: mtfMapped.conflictingTimeframes,
+    chartEligible: chartDecision.eligible,
+    pressureEligible: pressureDecision.eligible,
+    primaryTimeframe,
+    primaryBundle,
+    timeframeBundles: bundles,
+    mtfRelationships: input.mtfRelationships,
+    mtfApplicable,
+    families: confluence.families,
+    structureEligible: structureDecision.eligible,
+    regimeEligible: regimeDecision.eligible,
+    momentumEligible: momentumDecision.eligible,
+    historicalCutoffSec: historicalCutoffSec(evaluationScope, assessmentTimestamp),
+  });
   const id = idHash({
     marketFreshness: {
       classification: marketFreshness.classification,
@@ -712,7 +767,7 @@ export function assessMifDeepTechnicalIntelligence(
     // Historical cutoff is a knowledge boundary. Live request time is not.
     cutoff: evaluationScope === "HISTORICAL_AS_OF"
       ? suppliedCutoff
-      : latestRequiredUsableTimeSec(primaryBundle.marketStructure),
+      : decisionTime.decisionUsableTimeSec,
     model: MIF_DEEP_TECHNICAL_MODEL_VERSION,
     snaps: [...snapshots].sort((a, b) => a.timeframe.localeCompare(b.timeframe)).map((s) => {
       const bundle = bundles.find((b) => String(b.timeframe).toUpperCase() === s.timeframe);
@@ -770,7 +825,9 @@ export function assessMifDeepTechnicalIntelligence(
     analyticalDirection,
     capabilities: capabilities.matrix,
     harmonicOutcome: capabilities.harmonicOutcome,
-    latestRequiredUsableTimeSec: latestRequiredUsableTimeSec(primaryBundle.marketStructure),
+    latestRequiredUsableTimeSec: decisionTime.latestRequiredUsableTimeSec,
+    decisionTime: decisionTimeIdentityContent(decisionTime),
+    primaryStructureUsableTimeSec: primaryStructureUsableTimeSec(primaryBundle.marketStructure),
     // Upstream assessment IDs that hash the live request instant are correlation labels, not content identity.
     unifiedContent: primarySnapshot.unifiedEvidence?.verified ? {
       status: primarySnapshot.unifiedEvidence.status,
@@ -823,7 +880,15 @@ export function assessMifDeepTechnicalIntelligence(
     capabilityReasons: capabilities.reasons,
     harmonicOutcome: capabilities.harmonicOutcome,
     omittedEvidence: omitted,
-    latestRequiredUsableTimeSec: latestRequiredUsableTimeSec(primaryBundle.marketStructure),
+    latestRequiredUsableTimeSec: decisionTime.latestRequiredUsableTimeSec,
+    decisionTimeContractVersion: decisionTime.decisionTimeContractVersion,
+    decisionTimeQualifications: decisionTime.decisionTimeQualifications,
+    primaryStructureUsableTimeSec: decisionTime.primaryStructureUsableTimeSec,
+    decisionUsableTimeSec: decisionTime.decisionUsableTimeSec,
+    latestContributingDirectionalEvidenceTimeSec: decisionTime.latestContributingDirectionalEvidenceTimeSec,
+    decisionTimeAuthority: decisionTime.decisionTimeAuthority,
+    decisionTimeDependencies: decisionTime.decisionTimeDependencies,
+    decisionTimeLimitations: decisionTime.decisionTimeLimitations,
     sourceObservationDigest: primaryBundle.sourceObservationDigest ?? null,
     withholdingReasons: directionalConclusion === "SUPPORTED"
       ? (independent < 2 ? ["SINGLE_INDEPENDENT_SOURCE"] : [])
@@ -867,7 +932,7 @@ export function assessMifDeepTechnicalIntelligence(
     bearishEvidence,
     contextualConflicts,
     missingInputs: [...new Set(missingInputs)],
-    limitations: [...baseLimitations, ...contextualConflicts, ...mtfIndependence.reasons, ...marketFreshness.limitations],
+    limitations: [...baseLimitations, ...contextualConflicts, ...mtfIndependence.reasons, ...marketFreshness.limitations, ...decisionTime.decisionTimeLimitations],
     sourceRefs: {
       mtfAssessmentId: mtfMapped.mtfAssessmentId,
       primaryStructureId: primaryBundle.marketStructure?.assessmentId ?? null,

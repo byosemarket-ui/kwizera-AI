@@ -28,6 +28,7 @@ import { assessMifBuyerSellerPressure } from "../analysis/buyer-seller-pressure/
 import { assessMifCandlestickPatterns } from "../analysis/candlestick-patterns/assess-candlestick-patterns.js";
 import { assessMifDeepTechnicalIntelligence } from "../analysis/deep-technical-intelligence/assess-deep-technical-intelligence.js";
 import { deepTechnicalMarketContext } from "../analysis/deep-technical-intelligence/market-freshness.js";
+import { buildDtiSourceObservationAuthority } from "../analysis/deep-technical-intelligence/decision-time.js";
 import { sourceObservationDigest } from "../analysis/deep-technical-intelligence/source-applicability.js";
 import { assessMifMultiTimeframeRelationships } from "../analysis/mtf-relationships/assess-mtf-relationships.js";
 import type { MifMtfTimeframeSources } from "../analysis/mtf-relationships/types.js";
@@ -1131,6 +1132,7 @@ export function runMifHfmOpportunityPipelineFromSeries(
         return {
           timeframe: tf,
           sourceObservationDigest: sourceObservationDigest(b.candles),
+          sourceObservationAuthority: buildDtiSourceObservationAuthority(b.candles, symbol, tf),
           tipCandleState: b.tipCandleState,
           integrity: b.integrity,
           marketStructure: b.marketStructure,

@@ -11,7 +11,7 @@ import type {
 } from "../../analysis/price-displacement/types.js";
 import type { MifBuyerSellerPressureAssessment } from "../../analysis/buyer-seller-pressure/types.js";
 import type { MifDeepTechnicalIntelligenceAssessment } from "../../analysis/deep-technical-intelligence/types.js";
-import { projectDeepTechnicalSupport } from "../../analysis/deep-technical-intelligence/support-projection.js";
+import { projectDeepTechnicalSupport, projectDeepTechnicalTime } from "../../analysis/deep-technical-intelligence/support-projection.js";
 import type { MifCandlestickPatternsAssessment } from "../../analysis/candlestick-patterns/assess-candlestick-patterns.js";
 import type { MifExternalMarketIntelligenceAssessment } from "../../analysis/external-market-intelligence/types.js";
 import type { MifSupportResistanceAssessment } from "../../analysis/support-resistance/types.js";
@@ -1129,6 +1129,13 @@ export function adaptDeepTechnicalIntelligenceToEvidence(
         unit: null,
         note: "NO_MATCH_is_not_confirmed_directional_harmonic",
       },
+      ...Object.entries(projectDeepTechnicalTime(assessment)).map(([id, value]) => ({
+        id,
+        name: id,
+        value,
+        unit: id.endsWith("Sec") ? "unix_sec" : null,
+        note: "dti_decision_time_authority",
+      })),
       ...Object.entries(projectDeepTechnicalSupport(assessment)).map(([id, value]) => ({
         id,
         name: id,
