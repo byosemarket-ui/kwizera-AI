@@ -137,6 +137,7 @@ import {
   assessMifDataIntegrity,
   assessMifDeepTechnicalIntelligence,
   sourceObservationDigest,
+  buildDtiSourceObservationAuthority,
   assessMifExternalMarketIntelligence,
   assessMifFibonacci,
   assessMifHarmonicPatterns,
@@ -4498,6 +4499,7 @@ export async function handleMt5HfmMifApi(
         bundles.push({
           timeframe: tf,
           sourceObservationDigest: sourceObservationDigest(candles),
+          sourceObservationAuthority: buildDtiSourceObservationAuthority(candles, symbol, tf),
           tipCandleState: tip?.candleState ?? null,
           integrity,
           marketStructure,

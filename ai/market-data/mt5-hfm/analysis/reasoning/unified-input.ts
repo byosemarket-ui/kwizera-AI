@@ -772,6 +772,12 @@ export function buildHfmUnifiedAiAnalysisInput(
                 "bearishWeight", "supportingCount", "opposingCount", "supportingWeight", "opposingWeight",
                 "countedIndependentWeight"].map((id) => [id, dtiMeasure(id)]),
             ),
+            time: Object.fromEntries(
+              ["usableTimeStatus", "decisionTimeContractVersion", "latestRequiredUsableTimeSec", "decisionUsableTimeSec",
+                "primaryStructureUsableTimeSec", "latestContributingDirectionalEvidenceTimeSec",
+                "decisionTimeAuthority"].map((id) => [id, dtiMeasure(id)
+                  ?? (id === "usableTimeStatus" || id === "decisionTimeAuthority" ? "LEGACY_OR_UNAVAILABLE" : null)]),
+            ),
             isWinProbability: false,
           }
         : null,

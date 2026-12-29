@@ -611,6 +611,7 @@ function evidenceInventory(item: A, instrumentPath = "instrument.providerSymbol"
   return inventory(item, {
     sourceIdentity: item && "provenance" in item ? "provenance.sourceAssessmentId" : "sourceAssessmentId",
     primaryTimeframe: m("primaryTimeframe"), scope: m("evaluationScope"), instrument: instrumentPath,
+    usableTime: m("decisionUsableTimeSec"),
     direction: m("analyticalDirection"), grade: m("confluenceGrade"), coverage: m("coverage"),
     supportingCount: m("supportingCount"), supportingWeight: m("supportingWeight"),
     opposingCount: m("opposingCount"), opposingWeight: m("opposingWeight"),
@@ -621,6 +622,7 @@ function evidenceInventory(item: A, instrumentPath = "instrument.providerSymbol"
 function compactInventory(dti: A): A {
   return inventory(dti, {
     sourceIdentity: "assessmentId", primaryTimeframe: "primaryTimeframe", scope: "evaluationScope",
+    usableTime: "time.decisionUsableTimeSec",
     direction: "analyticalDirection", grade: "confluenceGrade", coverage: "coverage",
     supportingCount: "support.supportingCount", supportingWeight: "support.supportingWeight",
     opposingCount: "support.opposingCount", opposingWeight: "support.opposingWeight",
@@ -652,6 +654,7 @@ function fusionInventory(fusion: A): A {
     };
   };
   const inv = inventory(atom, {
+    usableTime: note("decisionUsableTimeSec"),
     direction: "side", supportingCount: note("supportingCount"), supportingWeight: note("supportingWeight"),
     opposingCount: note("opposingCount"), opposingWeight: note("opposingWeight"),
   });
@@ -802,6 +805,18 @@ async function sendCharts(c: A, mode: "valid" | "unknown" | "failure" | "unsafe"
   return { captured, record, context: primary };
 }
 
+const TIME_KEYS = ["decisionTimeContractVersion", "latestRequiredUsableTimeSec", "decisionUsableTimeSec",
+  "primaryStructureUsableTimeSec", "latestContributingDirectionalEvidenceTimeSec", "decisionTimeAuthority"];
+function expectedTimeStatus(dti: A): string {
+  return dti.decisionTimeAuthority === "NO_APPLICABLE_USABLE_TIME" && dti.status === "BLOCKED"
+    ? "UNSUPPORTED_REFERENCE" : dti.decisionTimeAuthority;
+}
+function checkTime(value: A, dti: A, label: string): void {
+  expect(dti.decisionTimeContractVersion, label).toBe("DTI_DECISION_TIME_V1");
+  expect(value?.usableTimeStatus, label).toBe(expectedTimeStatus(dti));
+  for (const k of TIME_KEYS) expect(value[k] ?? null, `${label} ${k}`).toBe(dti[k] ?? null);
+}
+
 function checkMifRequest(mif: A, dti: A): void {
   if (!mif.context) return;
   const ctx = mif.context;
@@ -828,6 +843,7 @@ function checkMifRequest(mif: A, dti: A): void {
   expect(ctx.deepTechnical.marketFreshness).toBe(dti.marketFreshness?.classification ?? null);
   expect(ctx.deepTechnical.currentLiveEvidenceEligible).toBe(dti.marketFreshness?.currentLiveEvidenceEligible === true);
   checkSupport(ctx.deepTechnical.support, dti, "MIF AI");
+  checkTime(ctx.deepTechnical.time, dti, "MIF AI");
 }
 
 function checkChartsRequest(payload: A, dti: A): void {
@@ -854,6 +870,7 @@ function checkChartsRequest(payload: A, dti: A): void {
   expect(received.marketFreshness).toBe(dti.marketFreshness?.classification ?? null);
   expect(received.currentLiveEvidenceEligible).toBe(dti.marketFreshness?.currentLiveEvidenceEligible === true);
   checkSupport(received.support, dti, "Charts AI");
+  checkTime(received.time, dti, "Charts AI");
   if (dti.confluence.singleSourceLimitation) {
     expect(payload.inputWarnings).toContain("DTI_SINGLE_INDEPENDENT_SOURCE_is_not_full_confluence");
   }
@@ -880,6 +897,7 @@ function checkConsumers(c: A): void {
     expect(typed).toBeTruthy();
     for (const [label, value] of [["production", ref], ["assembled UME", item], ["typed UME", typed]] as const) {
       checkSupport(measurementsSupport(value), dti, label);
+      checkTime(Object.fromEntries(["usableTimeStatus", ...TIME_KEYS].map((k) => [k, measure(value, k)])), dti, label);
       expect(measure(value, "analyticalDirection"), label).toBe(dti.analyticalDirection);
       expect(measure(value, "primaryTimeframe"), label).toBe(dti.primaryTimeframe);
       expect(value.timeframe, label).toBe(dti.primaryTimeframe);
@@ -906,6 +924,7 @@ function checkConsumers(c: A): void {
     expect(sc.primaryTimeframe).toBe(dti.primaryTimeframe);
     expect(sc.analyticalDirection).toBe(dti.analyticalDirection);
     checkSupport(sc.support, dti, "scenario");
+    checkTime(sc.time, dti, "scenario");
     for (const limitation of dti.marketFreshness?.limitations ?? []) {
       expect(c.scenarios.package.warnings).toContain(limitation);
       expect(typed.warnings).toContain(limitation);
@@ -920,6 +939,8 @@ function checkConsumers(c: A): void {
       expect(c.fusion.conviction.supportingEngineIds).toContain(dti.engineId);
       expect(c.fusion.conviction.contradictingEngineIds).not.toContain(dti.engineId);
       const fields = fusionInventory(c.fusion);
+      expect(fields.usableTime.value ?? null).toBe(dti.decisionUsableTimeSec);
+      expect(atoms[0].note).toContain(`usableTimeStatus=${expectedTimeStatus(dti)}`);
       const expected = expectedSupport(dti);
       for (const k of ["supportingCount", "supportingWeight", "opposingCount", "opposingWeight"]) {
         expect(fields[k].status, k).toBe("PRESENT");
@@ -948,6 +969,7 @@ function checkConsumers(c: A): void {
 }
 
 const fieldRows: Record<string, unknown>[] = [];
+const timeRows: Record<string, unknown>[] = [];
 
 async function captureCase(name: string, c: A, origin: string, extra: A = {}): Promise<A> {
   const mif = await sendMif(c.result);
@@ -973,6 +995,7 @@ async function captureCase(name: string, c: A, origin: string, extra: A = {}): P
     }),
     scenarioIntelligence: inventory(scenario.deepTechnical, {
       sourceIdentity: "assessmentId", primaryTimeframe: "primaryTimeframe", direction: "analyticalDirection",
+      usableTime: "time.decisionUsableTimeSec",
       supportingCount: "support.supportingCount", supportingWeight: "support.supportingWeight",
       opposingCount: "support.opposingCount", opposingWeight: "support.opposingWeight",
     }),
@@ -989,6 +1012,23 @@ async function captureCase(name: string, c: A, origin: string, extra: A = {}): P
   fields.scenarioIntelligence.closedMarketLimitations = lookup(scenario, matching("warnings", /DTI_CLOSED_MARKET/));
   fields.opportunityDetection.instrument = lookup(c.detection, "providerSymbol");
 
+  for (const [consumer, inv] of Object.entries(fields) as Array<[string, A]>) {
+    const i = inv.usableTime;
+    const projected = !["opportunityDetection", "mtf"].includes(consumer);
+    const classification = !dti ? "NO_DTI_ASSESSMENT"
+      : !projected ? "INTENTIONAL_PROJECTION_OMISSION"
+      : i.status === "ABSENT" ? (consumer.startsWith("directionalFusion") || consumer === "mifAiRequest"
+        || consumer === "opportunityDetectionInput" ? "INTENTIONAL_PROJECTION_OMISSION" : "MISSING_REQUIRED_SOFTWARE_CAPABILITY")
+      : expectedTimeStatus(dti);
+    timeRows.push({
+      case: name, consumer, classification, path: i.path, usableTimeSec: i.value ?? null,
+      expectedUsableTimeSec: dti?.decisionUsableTimeSec ?? null,
+      primaryStructureUsableTimeSec: dti?.primaryStructureUsableTimeSec ?? null,
+      limitations: (dti?.decisionTimeLimitations ?? []).join("|"),
+    });
+    expect(classification, `${name} ${consumer}`).not.toBe("MISSING_REQUIRED_SOFTWARE_CAPABILITY");
+  }
+  save("consumers-time-propagation.csv", csv(timeRows));
   for (const [consumer, inv] of Object.entries(fields)) {
     for (const [field, info] of Object.entries(inv as A)) {
       const i = info as A;

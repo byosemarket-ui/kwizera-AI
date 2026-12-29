@@ -8,3 +8,4 @@ export * from "./compute-technical-confluence.js";
 export * from "./assess-deep-technical-intelligence.js";
 export * from "./source-applicability.js";
 export * from "./support-projection.js";
+export * from "./decision-time.js";

@@ -167,7 +167,7 @@ function mapEvidenceAtom(item: MifUnifiedMarketEvidence): HfmDirectionalEvidence
     formingOnly: tip.formingOnly,
     note: `${item.evidenceType}:${item.direction}@${tf || "?"}`
       + (family === "DTI" && item.measurements.some((m) => m.id === "supportSemantics")
-        ? ";" + ["supportSemantics", "supportReference", "supportingCount", "opposingCount", "supportingWeight", "opposingWeight", "marketFreshness"]
+        ? ";" + ["supportSemantics", "supportReference", "supportingCount", "opposingCount", "supportingWeight", "opposingWeight", "marketFreshness", "usableTimeStatus", "decisionUsableTimeSec"]
           .filter((id) => item.measurements.some((m) => m.id === id))
           .map((id) => `${id}=${item.measurements.find((m) => m.id === id)?.value ?? "null"}`)
           .join(";")
