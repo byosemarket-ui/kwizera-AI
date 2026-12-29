@@ -1,6 +1,6 @@
 # HFM snapshot transport contract `hfm-snapshot-transport-v1`
 
-Producer: `services/mt5-hfm-agent/mql5/KwizeraReadonlySnapshot.mq5` 1.50.
+Producer: `services/mt5-hfm-agent/mql5/KwizeraReadonlySnapshot.mq5` 1.50 (build `kwz-f039-r2`).
 Consumer: `services/mt5-hfm-agent/mt5_control.py`.
 
 ## Scheduling
@@ -8,10 +8,10 @@ Consumer: `services/mt5-hfm-agent/mt5_control.py`.
 One MQL program has one event queue. The producer uses a single 500 ms timer:
 
 1. Publish quotes when the 3 s interval is due.
-2. Serve at most one on-demand request, or run one candle slice of at most 27 series or 200 ms.
+2. Serve at most one on-demand request, or run one candle slice of at most 54 series or 200 ms.
 3. On quote cycles, run one catalog batch bounded to about 500 ms.
 
-A candle generation starts every 15 s and visits all 108 series (9 symbols x 12 timeframes, 64 bars) in fixed order. Unsynchronized series are deferred for up to 6 s and then tried once. A series that answers promptly without the flag is not deferred again; a slow failure is skipped for 60 s. A generation is abandoned on disconnection, server change, or after 60 s. A single `CopyRates` call cannot be interrupted, so the budget is checked between calls.
+A candle generation starts every 6 s. The period is capped at 6 s whatever the inputs, because a generation is aged from its start and served until its successor is published; the cap keeps that age inside the unchanged 15 s LIVE limit in normal operation. Each generation visits all 108 series (9 symbols x 12 timeframes, 64 bars) in fixed order. Unsynchronized series are deferred for up to 6 s and then tried once. A series that answers promptly without the flag is not deferred again; a slow failure is skipped for 60 s. A generation is abandoned on disconnection, server change, or after 60 s. A single `CopyRates` call cannot be interrupted, so the budget is checked between calls.
 
 ## Publications
 

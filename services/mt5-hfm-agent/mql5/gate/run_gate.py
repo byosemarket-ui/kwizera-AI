@@ -210,12 +210,27 @@ def main():
 
         def steady():
             mark = len(events())
-            gens = [next_generation(40)["transport"] for _ in range(3)]
+            gens, ages, seen = [], [], env(candles)["generationId"]
+            end = time.time() + 60
+            while len(gens) < 3:
+                check(time.time() < end, "timeout waiting for three generations")
+                sync = mc._sync_periodic_candle_dump_cache()
+                check(sync.get("candleFreshness") == "LIVE", sync)
+                ages.append(sync["candleAgeSec"])
+                if sync["generationId"] != seen:
+                    seen = sync["generationId"]
+                    gens.append(env(candles))
+                time.sleep(0.25)
             c = cadence(parsed(mark))
-            check(c["maxCopiesPerEvent"] <= 27, c)
+            check(c["maxCopiesPerEvent"] <= 54, c)
+            check(max(ages) <= 12, f"candle age {max(ages)}")
             check(all(g["completeness"] == "COMPLETE" and g["recordCount"] == 6912 for g in gens), "incomplete")
-            return {**c, "generations": [{k: g[k] for k in ("generationMs", "slices", "maxSliceMs", "serializeMs")} for g in gens]}
-        case("G02", "three full generations at the default cadence", steady)
+            ctl("every=5")
+            check("period ms=6000" in events(), "legacy period not capped")
+            ctl("every=2")
+            return {**c, "candleSamples": len(ages), "maxCandleAgeSec": round(max(ages), 2),
+                    "generations": [{k: g[k] for k in ("generationMs", "slices", "maxSliceMs", "serializeMs")} for g in gens]}
+        case("G02", "three full generations at the default cadence keep candles LIVE", steady)
 
         def contend():
             ctl("contend=1")

@@ -505,6 +505,19 @@ class SourceContract(unittest.TestCase):
         self.assertIn("FILE_COMMON|FILE_REWRITE", SOURCE)
         self.assertNotRegex(SOURCE, r'FileOpen\("kwizera_readonly_(snapshot|candles)\.json"')
 
+    def test_candle_cadence_fits_live_limit(self):
+        num = lambda pattern: int(re.search(pattern, SOURCE).group(1))
+        tick = num(r"#define KWIZERA_TICK_MS\s+(\d+)") / 1000
+        per_slice = num(r"#define KWIZERA_SLICE_SERIES\s+(\d+)")
+        cap = num(r"#define KWIZERA_CANDLE_PERIOD_MAX_MS\s+(\d+)") / 1000
+        period = num(r"input int CandleEveryN = (\d+);") * num(r"input int SnapshotIntervalSec = (\d+);")
+        self.assertLessEqual(period, cap)
+        self.assertIn("if(period > KWIZERA_CANDLE_PERIOD_MAX_MS)", SOURCE)
+        # Oldest served age: one period, the next generation's slices and publication,
+        # one second of clock truncation and three seconds of headroom.
+        oldest = cap + -(-108 // per_slice) * tick + 1 + 3
+        self.assertEqual(mc._freshness_from_age(oldest), "LIVE")
+
 
 if __name__ == "__main__":
     result = unittest.main(exit=False, verbosity=2).result
