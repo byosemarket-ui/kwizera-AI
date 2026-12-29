@@ -9,6 +9,7 @@ import {
   type HfmCandleTimeProvenance,
 } from "./candle-timestamp.js";
 import { ensureHfmOffsetArchiveLoadedSync } from "./offset-archive.js";
+import { timeframeSeconds } from "./live-candle-engine.js";
 
 export const HFM_HISTORY_PROVIDER = "HFM_MT5" as const;
 
@@ -373,12 +374,19 @@ export async function fetchHfmHistoricalCandles(opts: {
       : typeof result.seq === "number" && Number.isFinite(result.seq)
         ? Math.trunc(result.seq)
         : null;
-  const { bars, rejected, diagnostics } = validateAndNormalizeBars(rawBars, {
+  const { bars: normalized, rejected, diagnostics } = validateAndNormalizeBars(rawBars, {
     provenance: "native",
     timestampObservedAt: retrievedAt,
     brokerTime,
     gmtTime,
   });
+  // P13-F036: a revision first seen before its candle closed is a forming snapshot.
+  // The store keeps no later confirmation of identical material, so as-of reads withhold it.
+  const duration = cutoff == null ? null : timeframeSeconds(timeframe);
+  const bars = duration == null ? normalized : normalized.filter((bar) =>
+    bar.openTimeUtc == null || bar.materialRevisionAvailableAtUtcSec == null
+    || bar.materialRevisionAvailableAtUtcSec >= bar.openTimeUtc + duration);
+  const preClose = normalized.length - bars.length;
   const available = Boolean(agentRes.ok && result.available === true && bars.length > 0);
   const errors: string[] = [];
   if (!agentRes.ok && agentRes.code) errors.push(String(agentRes.code));
@@ -386,6 +394,7 @@ export async function fetchHfmHistoricalCandles(opts: {
     errors.push(result.unavailableReason);
   }
   if (rejected > 0) errors.push(`REJECTED_BARS:${rejected}`);
+  if (preClose > 0) errors.push(`PRE_CLOSE_REVISIONS_WITHHELD:${preClose}`);
   if (diagnostics.conflictingDuplicateCount > 0) {
     errors.push(`CONFLICTING_DUPLICATES:${diagnostics.conflictingDuplicateCount}`);
   }
