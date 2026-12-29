@@ -4,6 +4,7 @@
  */
 import { applicableFibAs } from "../fibonacci/authority.js";
 import { verifiedHarmonicProof } from "../harmonics/authority.js";
+import { evaluateHarmonicConsumerApplicability, type MifHarmonicConsumerApplicability } from "../harmonics/consumer-applicability.js";
 import { parseConsumerAsOfSec } from "../numerical-admission.js";
 import { verifiedPatternAuthority } from "../patterns/authority.js";
 import { verifyUnifiedAssessment } from "../unified/typed-unified-evidence.js";
@@ -320,6 +321,44 @@ export function unifiedApplicability(
 
 export interface HarmonicApplicability extends DtiSourceDecision {
   outcome: "CONFIRMED" | "NO_MATCH" | "WITHHELD" | "UNAVAILABLE";
+  consumer?: MifHarmonicConsumerApplicability;
+}
+
+/** Anchor dependencies in the proof must come from the revisions this bundle observed. */
+function harmonicSnapshotMismatch(bundle: HfmDeepTechnicalTimeframeBundle): boolean {
+  const authority = bundle.sourceObservationAuthority;
+  if (!authority) return false;
+  if (authority.sourceObservationDigest !== bundle.sourceObservationDigest || !Array.isArray(authority.observations)) return true;
+  const byOpen = new Map(authority.observations.map((o) => [o.openUtcSec, o]));
+  type Dep = { openUtc?: number | null; available?: number | null; revision?: string | number | null };
+  const anchors: ReadonlyArray<{ dependencies?: readonly Dep[] }> = bundle.harmonic?.evidence?.anchors ?? [];
+  return anchors.some((anchor) => (anchor.dependencies ?? []).some((dep) => {
+    const o = byOpen.get(dep.openUtc ?? null);
+    return !o || o.availableUtcSec !== dep.available || o.revisionId !== (dep.revision == null ? null : String(dep.revision));
+  }));
+}
+
+/** P13-F037: consumer decision shared by DTI and the production orchestrators. */
+export function harmonicConsumerApplicability(
+  bundle: HfmDeepTechnicalTimeframeBundle,
+  symbol: string,
+  at: string,
+  scope: DtiEvaluationScope,
+): MifHarmonicConsumerApplicability | null {
+  const harmonic = bundle.harmonic;
+  if (!harmonic) return null;
+  return evaluateHarmonicConsumerApplicability(harmonic, {
+    consumer: "DTI",
+    evaluationScope: scope,
+    symbol,
+    timeframe: bundle.timeframe,
+    assessmentTimestamp: at,
+    graphIdentity: bundle.marketStructure?.canonicalSwingGraph?.graphIdentity ?? null,
+    qualityInputIdentity: bundle.integrity?.inputIdentity ?? null,
+    qualityStatus: bundle.integrity?.status ?? null,
+    stale: bundle.tipCandleState === "STALE",
+    extraReasons: harmonic.evidence?.eligible === true && harmonicSnapshotMismatch(bundle) ? ["SOURCE_SNAPSHOT_MISMATCH"] : [],
+  });
 }
 
 export function harmonicApplicability(
@@ -333,7 +372,8 @@ export function harmonicApplicability(
     return { ...decide(["MISSING"], false), outcome: "UNAVAILABLE" };
   }
   const reasons = bound(harmonic, symbol, bundle.timeframe);
-  const proofOk = verifiedHarmonicProof(harmonic.evidence)
+  const consumer = harmonicConsumerApplicability(bundle, symbol, at, scope)!;
+  const proofOk = consumer.applicable && verifiedHarmonicProof(harmonic.evidence)
     && harmonic.contractId === "kwizera.mif.harmonic-patterns.v2"
     && harmonic.contractVersion === "2.0.0"
     && harmonic.engineId === "mif-harmonic-patterns"
@@ -354,6 +394,7 @@ export function harmonicApplicability(
     && proofOk;
   if (verifiedNoCandidates) {
     return {
+      consumer,
       capability: "REUSED_AND_VERIFIED",
       applicable: true,
       eligible: false,
@@ -365,6 +406,9 @@ export function harmonicApplicability(
     const decision = decide(reasons, false);
     return {
       ...decision,
+      consumer: consumer.applicable
+        ? { ...consumer, applicable: false, effectiveEligible: false, directionalUse: "NONE", referenceOnly: true, withholdingReasons: reasons }
+        : consumer,
       capability: reasons.includes("BLOCKED") ? "BLOCKED" : "INSUFFICIENT_DATA",
       outcome: reasons.includes("MISSING") ? "UNAVAILABLE" : "WITHHELD",
     };
@@ -372,14 +416,15 @@ export function harmonicApplicability(
   const confirmed = (harmonic.detections ?? []).some((d) =>
     d.eligible === true && d.lifecycle === "CONFIRMED" && d.prz?.convergenceOk === true,
   );
-  if (confirmed && harmonic.evidence?.eligible === true) {
-    return { capability: "REUSED_AND_VERIFIED", applicable: true, eligible: true, reasons: [], outcome: "CONFIRMED" };
+  if (confirmed && consumer.effectiveEligible) {
+    return { consumer, capability: "REUSED_AND_VERIFIED", applicable: true, eligible: true, reasons: [], outcome: "CONFIRMED" };
   }
   const formingOrFailed = (harmonic.detections ?? []).some((d) =>
     ["FORMING", "FAILED", "INVALIDATED"].includes(String(d.lifecycle || "").toUpperCase()),
   );
   if (!confirmed && (harmonic.detections ?? []).length === 0) {
     return {
+      consumer,
       capability: "REUSED_AND_VERIFIED",
       applicable: true,
       eligible: false,
@@ -388,6 +433,7 @@ export function harmonicApplicability(
     };
   }
   return {
+    consumer,
     capability: "REUSED_AND_VERIFIED",
     applicable: true,
     eligible: false,

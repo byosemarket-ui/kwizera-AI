@@ -166,6 +166,9 @@ export interface MifAiReasoningContext {
     evidenceQuality?: string;
     support?: ReturnType<typeof import("../analysis/deep-technical-intelligence/support-projection.js").projectDeepTechnicalSupport>;
     time?: ReturnType<typeof import("../analysis/deep-technical-intelligence/support-projection.js").projectDeepTechnicalTime>;
+    pressure?: ReturnType<typeof import("../analysis/deep-technical-intelligence/support-projection.js").projectDeepTechnicalPressure>;
+    independentSourceCount?: number | null;
+    decisionTimeReuse?: string;
     marketFreshness?: string | null;
     currentLiveEvidenceEligible?: boolean;
     withholdingReasons: readonly string[];

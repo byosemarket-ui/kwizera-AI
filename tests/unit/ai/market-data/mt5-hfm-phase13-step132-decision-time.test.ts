@@ -7,6 +7,7 @@ import { adaptDeepTechnicalIntelligenceToEvidence } from "../../../../ai/market-
 import { afterAll, describe, expect, it, vi } from "vitest";
 import {
   assessMifDeepTechnicalIntelligence,
+  assessMifMomentum,
   assessMifPriceDisplacement,
   deepTechnicalReuseDecision,
 } from "../../../../ai/market-data/mt5-hfm/mif/index";
@@ -287,10 +288,17 @@ describe("P13-F033 decision-wide usable time", () => {
     expect(detached.decisionUsableTimeSec).toBe(expected);
     const priceDisplacement = assessMifPriceDisplacement({ ...f.args, quality: f.quality, requireAsOfApplicability: true, admissionMode: "strict" });
     const g = assess([{ ...f.bundle, priceDisplacement }], null, opts);
-    check("8b", "pressure-excluded-by-guard", expected, g);
+    // P13-F035: displacement presence no longer excludes pressure.
+    check("8b", "pressure-counted-beside-displacement", expected, g);
     expect(dep(g, "BUYER_SELLER_PRESSURE")).toMatchObject({
-      role: "MATERIAL_EXCLUSION", exclusionReason: "shared_candle_body_inputs_with_displacement",
-      sourceAssessmentId: priceDisplacement.assessmentId,
+      reason: "COUNTED_PRESSURE_VOTE", sourceAssessmentId: f.bundle.buyerSellerPressure!.assessmentId,
+    });
+    const momentum = { ...assessMifMomentum({ ...f.args, quality: f.quality, requireAsOfApplicability: true, admissionMode: "strict" }), assessmentId: priceDisplacement.assessmentId };
+    const dup = assess([{ ...f.bundle, priceDisplacement, momentum }], null, opts);
+    check("8c", "pressure-deduplicated", expected, dup);
+    expect(dep(dup, "BUYER_SELLER_PRESSURE")).toMatchObject({
+      role: "MATERIAL_EXCLUSION", exclusionReason: "counted_candle_body_duplicate",
+      sourceAssessmentId: f.bundle.buyerSellerPressure!.assessmentId,
     });
   });
 

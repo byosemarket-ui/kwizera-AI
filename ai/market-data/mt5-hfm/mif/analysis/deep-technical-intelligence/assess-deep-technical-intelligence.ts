@@ -1,4 +1,9 @@
-import { projectTypedHarmonicEvidence } from "../harmonics/typed-harmonic-evidence.js";
+import { projectHarmonicEvidenceForConsumer } from "../harmonics/consumer-applicability.js";
+import {
+  MIF_DTI_PRESSURE_INDEPENDENCE_SEMANTICS,
+  planDtiPressureIndependence,
+  pressureIndependenceIdentityContent,
+} from "./pressure-independence.js";
 import { projectTypedUnifiedEvidence, verifyUnifiedAssessment } from "../unified/typed-unified-evidence.js";
 import {
   chartPatternApplicability,
@@ -80,29 +85,6 @@ function historicalCutoffSec(scope: DtiEvaluationScope, assessmentTimestamp: str
   if (scope !== "HISTORICAL_AS_OF") return null;
   const parsed = Date.parse(assessmentTimestamp) / 1000;
   return Number.isFinite(parsed) ? parsed : null;
-}
-
-/**
- * A6 represents the candle-body group only when an identified displacement
- * assessment bound to this provider, instrument, and timeframe is present.
- * An empty, malformed, or foreign object is not authority. The established
- * status set for a genuine assessment (including DEGRADED and PROVISIONAL)
- * is preserved so the approved conservative guard is not loosened.
- */
-function displacementRepresentsCandleBodyGroup(
-  displacement: HfmDeepTechnicalTimeframeBundle["priceDisplacement"],
-  symbol: string,
-  timeframe: string,
-): boolean {
-  if (!displacement || typeof displacement !== "object") return false;
-  if (!displacement.assessmentId) return false;
-  if (displacement.providerId !== MIF_PROVIDER_ID) return false;
-  if (String(displacement.providerSymbol || "").trim().toUpperCase() !== symbol) return false;
-  if (String(displacement.timeframe || "").trim().toUpperCase() !== String(timeframe || "").trim().toUpperCase()) {
-    return false;
-  }
-  const status = String(displacement.status || "").toUpperCase();
-  return status === "VALID" || status === "WARNING" || status === "DEGRADED" || status === "PROVISIONAL";
 }
 
 function pressureDir(
@@ -221,7 +203,10 @@ function snapshotFromBundle(
     fibonacciAssessmentId: bundle.fibonacci?.assessmentId ?? null,
     chartPatternAssessmentId: bundle.chartPatterns?.assessmentId ?? null,
     harmonicAssessmentId: bundle.harmonic?.assessmentId ?? null,
-    harmonicEvidence: projectTypedHarmonicEvidence(bundle.harmonic),
+    // P13-F037: effective eligibility for this DTI context; source eligibility stays in applicability.
+    harmonicEvidence: bundle.harmonic
+      ? projectHarmonicEvidenceForConsumer(bundle.harmonic, harmonicApplicability(bundle, providerSymbol, at, scope).consumer!)
+      : null,
     unifiedEvidence: projectTypedUnifiedEvidence(bundle.unified, { symbol: providerSymbol, timeframe: bundle.timeframe }),
     unifiedAssessmentId: unifiedState?.verified ? bundle.unified?.assessmentId ?? null : null,
     pressureAssessmentId: bundle.buyerSellerPressure?.assessmentId ?? null,
@@ -365,7 +350,7 @@ export function assessMifDeepTechnicalIntelligence(
     reason: string,
     missing: string[] = [],
   ): MifDeepTechnicalIntelligenceAssessment => {
-    const id = idHash({ providerSymbol, primaryTimeframe, status, reason });
+    const id = idHash({ providerSymbol, primaryTimeframe, status, reason, pressureIndependenceSemantics: MIF_DTI_PRESSURE_INDEPENDENCE_SEMANTICS });
     return {
       contractId: MIF_DEEP_TECHNICAL_CONTRACT_ID,
       contractVersion: MIF_DEEP_TECHNICAL_CONTRACT_VERSION,
@@ -395,6 +380,8 @@ export function assessMifDeepTechnicalIntelligence(
       decisionTimeAuthority: "NO_APPLICABLE_USABLE_TIME",
       decisionTimeDependencies: [],
       decisionTimeLimitations: ["NO_APPLICABLE_DECISION_DEPENDENCY"],
+      pressureIndependenceSemantics: MIF_DTI_PRESSURE_INDEPENDENCE_SEMANTICS,
+      pressureIndependence: null,
       providerId: MIF_PROVIDER_ID,
       providerSymbol,
       primaryTimeframe,
@@ -489,6 +476,13 @@ export function assessMifDeepTechnicalIntelligence(
       structure: b.marketStructure?.assessmentId ?? null,
       regime: b.regime?.assessmentId ?? null,
       momentum: b.momentum?.assessmentId ?? null,
+      // Repeated identical evidence counts once; conflicting repeats cannot depend on order.
+      pressure: b.buyerSellerPressure?.assessmentId ?? null,
+      displacement: b.priceDisplacement?.assessmentId ?? null,
+      harmonic: b.harmonic?.assessmentId ?? null,
+      claims: Array.isArray(b.candleBodyDependencyClaims)
+        ? b.candleBodyDependencyClaims.map((c) => stableSerialize(c ?? null)).sort()
+        : b.candleBodyDependencyClaims ?? null,
     })));
     if (identities.size > 1) {
       return empty("BLOCKED", "conflicting_primary_timeframe_bundles", ["primaryTimeframe"]);
@@ -559,12 +553,6 @@ export function assessMifDeepTechnicalIntelligence(
           ? "BEARISH"
           : "UNKNOWN";
 
-  const displacementCounted = displacementRepresentsCandleBodyGroup(
-    primaryBundle.priceDisplacement,
-    providerSymbol,
-    primaryTimeframe,
-  );
-
   const structureDecision = structureApplicability(primaryBundle, providerSymbol);
   const regimeDecision = regimeApplicability(primaryBundle, providerSymbol);
   const momentumDecision = momentumApplicability(primaryBundle, providerSymbol);
@@ -603,7 +591,8 @@ export function assessMifDeepTechnicalIntelligence(
     && (mtfStatus === "VALID" || mtfStatus === "WARNING");
   const pressure = primaryBundle.buyerSellerPressure;
   const eligiblePressure = pressureDecision.eligible ? pressure : null;
-  const confluence = computeDeepTechnicalConfluence({
+  const harmonicDecision = harmonicApplicability(primaryBundle, providerSymbol, assessmentTimestamp, evaluationScope);
+  const confluenceInput: Parameters<typeof computeDeepTechnicalConfluence>[0] = {
     policy,
     structureDirection,
     structureIds: structureDecision.eligible && primaryBundle.marketStructure
@@ -621,7 +610,7 @@ export function assessMifDeepTechnicalIntelligence(
     patternsDirection: chartDecision.eligible ? patternDirFromChart(primaryBundle.chartPatterns) : "UNKNOWN",
     patternsIds: [
       chartDecision.eligible ? primaryBundle.chartPatterns?.assessmentId : null,
-      primaryBundle.harmonic?.assessmentId,
+      harmonicDecision.applicable ? primaryBundle.harmonic?.assessmentId : null,
       primarySnapshot.unifiedAssessmentId,
       primaryBundle.fibonacci?.assessmentId,
     ].filter((x): x is string => !!x),
@@ -630,13 +619,25 @@ export function assessMifDeepTechnicalIntelligence(
     pressureDirection: eligiblePressure ? pressureDir(eligiblePressure.dominantSide) : "UNKNOWN",
     pressureIds: eligiblePressure ? [eligiblePressure.assessmentId] : [],
     pressureSharesCandleBodyGroup: true,
-    displacementCountedInCandleBody: displacementCounted,
     regimeSharesStructureDirection:
       structureDecision.eligible
       && regimeDecision.eligible
       && (structureDirection === "BULLISH" || structureDirection === "BEARISH")
       && regimeDirection === structureDirection,
+  };
+  // P13-F035: only evidence owned by an already counted vote can deduplicate pressure.
+  const pressurePlan = planDtiPressureIndependence({
+    bundle: primaryBundle,
+    symbol: providerSymbol,
+    timeframe: primaryTimeframe,
+    scope: evaluationScope,
+    atSec: Math.floor(Date.parse(assessmentTimestamp) / 1000),
+    decision: pressureDecision,
+    directional: confluenceInput.pressureDirection === "BULLISH" || confluenceInput.pressureDirection === "BEARISH",
+    priorVotes: computeDeepTechnicalConfluence(confluenceInput).families,
   });
+  const confluence = computeDeepTechnicalConfluence({ ...confluenceInput, pressureExclusion: pressurePlan.skip });
+  const pressureIndependence = pressurePlan.finish(confluence.families.find((f) => f.family === "BUYER_SELLER_PRESSURE"));
 
   const provisional = primarySnapshot.candleStatus === "FORMING_CANDLE"
     || primaryBundle.buyerSellerPressure?.provisional === true;
@@ -825,6 +826,11 @@ export function assessMifDeepTechnicalIntelligence(
     analyticalDirection,
     capabilities: capabilities.matrix,
     harmonicOutcome: capabilities.harmonicOutcome,
+    pressureIndependence: pressureIndependenceIdentityContent(pressureIndependence),
+    harmonicApplicability: [...snapshots].sort((a, b) => a.timeframe.localeCompare(b.timeframe)).map((s) => {
+      const app = s.harmonicEvidence?.applicability;
+      return app ? [s.timeframe, app.contract, app.applicable, app.effectiveEligible, app.directionalUse, app.withholdingReasons] : null;
+    }),
     latestRequiredUsableTimeSec: decisionTime.latestRequiredUsableTimeSec,
     decisionTime: decisionTimeIdentityContent(decisionTime),
     primaryStructureUsableTimeSec: primaryStructureUsableTimeSec(primaryBundle.marketStructure),
@@ -890,6 +896,8 @@ export function assessMifDeepTechnicalIntelligence(
     decisionTimeDependencies: decisionTime.decisionTimeDependencies,
     decisionTimeLimitations: decisionTime.decisionTimeLimitations,
     sourceObservationDigest: primaryBundle.sourceObservationDigest ?? null,
+    pressureIndependenceSemantics: MIF_DTI_PRESSURE_INDEPENDENCE_SEMANTICS,
+    pressureIndependence,
     withholdingReasons: directionalConclusion === "SUPPORTED"
       ? (independent < 2 ? ["SINGLE_INDEPENDENT_SOURCE"] : [])
       : ["DIRECTIONAL_CONCLUSION_WITHHELD", ...(confluence.coverage?.limitationReasons ?? [])],

@@ -46,9 +46,9 @@ function defaultPolicy(): MifDeepTechnicalIntelligencePolicy {
       confluenceModerateMin:
         "|directionalScore|≥0.28 → MODERATE; below is WEAK/NONE.",
       pressureWeight:
-        "Pressure weight 0.10 — candle-body proxy shares inputs with displacement/candlesticks; lower weight + dependency group guard.",
+        "DTI_PRESSURE_INDEPENDENCE_V1: pressure weight 0.10 — mathematical candle-geometry proxy, never aggressor-side volume; lower weight limits correlated influence.",
       doubleCountGuard:
-        "One directional vote per inputDependencyGroup per assessment; pressure skipped when same tip already counted in candle-body group via displacement.",
+        "One directional vote per inputDependencyGroup per assessment; pressure is deduplicated only when a counted vote already owns the same candle-body evidence. Displacement presence alone never suppresses pressure.",
     },
   };
 }

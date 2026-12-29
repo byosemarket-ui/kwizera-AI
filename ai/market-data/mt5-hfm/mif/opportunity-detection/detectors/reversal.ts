@@ -1,3 +1,4 @@
+import { opportunityHarmonicEligible } from "../../analysis/harmonics/consumer-applicability.js";
 /**
  * Phase 5D Step 4 — Reversal Detector.
  * Distinguishes structural reversals from ordinary pullbacks; fib/FORMING alone never suffice.
@@ -113,7 +114,7 @@ function resolvePatternSupport(context: MifOpportunityDetectionContext): Pattern
         continue;
       }
       if (d.lifecycle === "CONFIRMED" && d.eligible === true && d.prz.convergenceOk === true
-          && context.harmonic?.evidence?.eligible === true) {
+          && opportunityHarmonicEligible(context)) {
         if (d.orientation === "BULLISH") result.confirmedBullish = true;
         if (d.orientation === "BEARISH") result.confirmedBearish = true;
       }
@@ -136,7 +137,7 @@ function resolvePatternSupport(context: MifOpportunityDetectionContext): Pattern
       continue;
     }
     if (lifecycle === "CONFIRMED") {
-      const notesOnlyHarmonic = e === harEv && context.harmonic?.evidence?.eligible !== true;
+      const notesOnlyHarmonic = e === harEv && !opportunityHarmonicEligible(context);
       if (notesOnlyHarmonic) {
         result.formingOnly = true;
         continue;

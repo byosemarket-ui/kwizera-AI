@@ -14,7 +14,8 @@ import { MIF_PROVIDER_ID } from "../canonical/types.js";
 import type { MifCanonicalCandle } from "../canonical/candle.js";
 import { assessMifFibonacci } from "../analysis/fibonacci/assess-fibonacci.js";
 import { assessMifHarmonicPatterns } from "../analysis/harmonics/assess-harmonic-patterns.js";
-import { projectTypedHarmonicEvidence } from "../analysis/harmonics/typed-harmonic-evidence.js";
+import { narrowHarmonicApplicability, projectHarmonicEvidenceForConsumer } from "../analysis/harmonics/consumer-applicability.js";
+import { buildDtiCandleBodyBinding } from "../analysis/deep-technical-intelligence/pressure-independence.js";
 import { projectTypedUnifiedEvidence } from "../analysis/unified/typed-unified-evidence.js";
 import { assessMifLiquidityReference } from "../analysis/liquidity-reference/assess-liquidity-reference.js";
 import { assessMifMarketStructure } from "../analysis/market-structure/assess-market-structure.js";
@@ -29,7 +30,7 @@ import { assessMifCandlestickPatterns } from "../analysis/candlestick-patterns/a
 import { assessMifDeepTechnicalIntelligence } from "../analysis/deep-technical-intelligence/assess-deep-technical-intelligence.js";
 import { deepTechnicalMarketContext } from "../analysis/deep-technical-intelligence/market-freshness.js";
 import { buildDtiSourceObservationAuthority } from "../analysis/deep-technical-intelligence/decision-time.js";
-import { sourceObservationDigest } from "../analysis/deep-technical-intelligence/source-applicability.js";
+import { harmonicApplicability, sourceObservationDigest } from "../analysis/deep-technical-intelligence/source-applicability.js";
 import { assessMifMultiTimeframeRelationships } from "../analysis/mtf-relationships/assess-mtf-relationships.js";
 import type { MifMtfTimeframeSources } from "../analysis/mtf-relationships/types.js";
 import { assessMifChartPatterns } from "../analysis/patterns/detect-chart-patterns.js";
@@ -909,7 +910,10 @@ export function runMifHfmOpportunityPipelineFromSeries(
         ],
         fibonacciStatus: bundle.fibonacci.status,
         fibonacciEvidence:bundle.fibonacci.evidence,
-        harmonicEvidence: projectTypedHarmonicEvidence(bundle.harmonic) ?? undefined,
+        harmonicEvidence: projectHarmonicEvidenceForConsumer(bundle.harmonic, narrowHarmonicApplicability(
+          harmonicApplicability({ timeframe: tf, tipCandleState: tip.candleState, integrity: bundle.integrity,
+            marketStructure: bundle.marketStructure, harmonic: bundle.harmonic }, symbol, assessmentTimestamp,
+          historicalRun || [...seriesByTf.values()].some((s) => s.revisionCutoffUtcSec != null) ? "HISTORICAL_AS_OF" : "LIVE").consumer!, "PRODUCTION_PIPELINE")) ?? undefined,
         chartPatternsStatus: bundle.chartPatterns.status,
         harmonicStatus: bundle.harmonic.status,
         unifiedStatus: bundle.unified.status,
@@ -930,6 +934,7 @@ export function runMifHfmOpportunityPipelineFromSeries(
         providerSymbol: symbol,
         regime: bundle.regime,
         harmonic: bundle.harmonic,
+        harmonicApplicability: narrowHarmonicApplicability(snapshots[snapshots.length - 1]!.harmonicEvidence!.applicability!, "MTF"),
         fibonacci: bundle.fibonacci,
         chartPatterns: bundle.chartPatterns,
         unified: bundle.unified,
@@ -1113,16 +1118,17 @@ export function runMifHfmOpportunityPipelineFromSeries(
   const evidencePrimaryTf = primaryTimeframe;
 
   // Phase 06 — compose deep technical intelligence from per-TF bundles + MTF.
+  const deepScope = input.fibCatalog?.historical === true
+    || [...seriesByTf.values()].some((series) => series.revisionCutoffUtcSec != null)
+    || bundlesByTf.get(primaryTimeframe)?.fibonacci?.evidence?.evaluation === "HISTORICAL_AS_OF"
+    ? "HISTORICAL_AS_OF" as const
+    : "LIVE" as const;
   const deepTechnicalIntelligence = assessMifDeepTechnicalIntelligence({
     providerSymbol: symbol,
     primaryTimeframe: evidencePrimaryTf,
     instrument: input.instrument ?? null,
     assessmentTimestamp,
-    evaluationScope: input.fibCatalog?.historical === true
-      || [...seriesByTf.values()].some((series) => series.revisionCutoffUtcSec != null)
-      || bundlesByTf.get(primaryTimeframe)?.fibonacci?.evidence?.evaluation === "HISTORICAL_AS_OF"
-      ? "HISTORICAL_AS_OF"
-      : "LIVE",
+    evaluationScope: deepScope,
     mtfRelationships: mtf,
     marketContext: input.marketContext ?? null,
     timeframeBundles: resolvedTimeframes
@@ -1133,6 +1139,11 @@ export function runMifHfmOpportunityPipelineFromSeries(
           timeframe: tf,
           sourceObservationDigest: sourceObservationDigest(b.candles),
           sourceObservationAuthority: buildDtiSourceObservationAuthority(b.candles, symbol, tf),
+          candleBodyBinding: buildDtiCandleBodyBinding({
+            providerSymbol: symbol, timeframe: tf, server: input.fibCatalog?.server ?? null,
+            evaluationScope: deepScope, assessmentTimestamp, sourceObservationDigest: sourceObservationDigest(b.candles),
+            displacement: b.priceDisplacement, pressure: b.buyerSellerPressure,
+          }),
           tipCandleState: b.tipCandleState,
           integrity: b.integrity,
           marketStructure: b.marketStructure,
@@ -1162,7 +1173,13 @@ export function runMifHfmOpportunityPipelineFromSeries(
   const umeChartPatternsEvidence = projectUmeChartPatternsEvidence(
     primaryBundle.chartPatterns,
   );
+  // P13-F037: opportunity consumers act only on harmonic evidence effective in this LIVE context.
+  const harmonicForOd = narrowHarmonicApplicability(harmonicApplicability({
+    timeframe: evidencePrimaryTf, tipCandleState: bundlesByTf.get(primaryTimeframe)?.tipCandleState ?? null,
+    integrity: primaryBundle.integrity, marketStructure: primaryBundle.marketStructure, harmonic: primaryBundle.harmonic,
+  }, symbol, assessmentTimestamp, deepScope).consumer!, "OPPORTUNITY_DETECTION", { liveOnly: true });
   const evidence = buildProductionEvidenceRefs({
+    harmonicApplicability: harmonicForOd,
     primaryTimeframe: evidencePrimaryTf,
     assessmentTimestamp,
     dataQualityStatus,
@@ -1201,6 +1218,7 @@ export function runMifHfmOpportunityPipelineFromSeries(
     evidence,
     regime: primaryBundle.regime,
     harmonic: primaryBundle.harmonic,
+    harmonicApplicability: harmonicForOd,
     fibonacci: primaryBundle.fibonacci,
     chartPatterns: primaryBundle.chartPatterns,
     unified: primaryBundle.unified,

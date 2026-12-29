@@ -49,6 +49,11 @@ export interface MifTypedHarmonicEvidence {
   anchors: MifHarmonicDetection["pivots"];
   limitations: string[];
   reasons: string[];
+  /**
+   * Present when a consumer evaluated this evidence in its own context. `eligible`
+   * is then the effective eligibility; applicability.sourceEligible keeps the original.
+   */
+  applicability?: import("./consumer-applicability.js").MifHarmonicConsumerApplicability;
 }
 
 export function projectTypedHarmonicEvidence(

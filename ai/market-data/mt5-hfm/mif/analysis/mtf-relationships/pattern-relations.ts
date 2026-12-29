@@ -28,6 +28,7 @@ export function analyzePatternRelationships(input: {
       if (d.lifecycle === "FORMING") forming++;
       else if (d.lifecycle === "CONFIRMED") confirmed++;
     }
+    if (s.harmonicApplicability && !s.harmonicApplicability.applicable) continue;
     for (const d of s.harmonic?.detections ?? []) {
       if (d.lifecycle === "FORMING") forming++;
       else if (d.lifecycle === "CONFIRMED") confirmed++;

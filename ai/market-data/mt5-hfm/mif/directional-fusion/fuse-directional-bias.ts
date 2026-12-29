@@ -3,6 +3,7 @@
  * Always emits BUY | SELL primary direction with analytical conviction (not win probability).
  * Does not authorize broker execution.
  */
+import { readDeepTechnicalDecision } from "../analysis/deep-technical-intelligence/support-projection.js";
 import type { MifMarketEvidencePackage, MifUnifiedMarketEvidence } from "../market-evidence/types.js";
 import type { MifScenarioPackage } from "../scenario-intelligence/types.js";
 import type { MifProductionIntegrationResult } from "../production-integration/types.js";
@@ -128,6 +129,9 @@ function mapEvidenceAtom(item: MifUnifiedMarketEvidence): HfmDirectionalEvidence
     if (original != null && original !== "BULLISH" && original !== "BEARISH") return null;
     if (conclusion != null && conclusion !== "SUPPORTED") return null;
   }
+  // P13-F037: rejected harmonic evidence is never a directional atom.
+  if (item.harmonicEvidence && (item.harmonicEvidence.eligible !== true
+    || item.harmonicEvidence.applicability?.effectiveEligible !== true)) return null;
   const side = directionFromEvidence(item.direction);
   if (side === "NONE") return null;
 
@@ -167,10 +171,11 @@ function mapEvidenceAtom(item: MifUnifiedMarketEvidence): HfmDirectionalEvidence
     formingOnly: tip.formingOnly,
     note: `${item.evidenceType}:${item.direction}@${tf || "?"}`
       + (family === "DTI" && item.measurements.some((m) => m.id === "supportSemantics")
-        ? ";" + ["supportSemantics", "supportReference", "supportingCount", "opposingCount", "supportingWeight", "opposingWeight", "marketFreshness", "usableTimeStatus", "decisionUsableTimeSec"]
+        ? ";" + ["supportSemantics", "supportReference", "supportingCount", "opposingCount", "supportingWeight", "opposingWeight", "marketFreshness", "usableTimeStatus", "decisionUsableTimeSec", "evaluationScope"]
           .filter((id) => item.measurements.some((m) => m.id === id))
           .map((id) => `${id}=${item.measurements.find((m) => m.id === id)?.value ?? "null"}`)
           .join(";")
+          + `;sourceAssessmentId=${item.provenance?.sourceAssessmentId ?? "null"};pressureDecision=${readDeepTechnicalDecision(item).pressure.reasonCode}`
         : ""),
   };
 }

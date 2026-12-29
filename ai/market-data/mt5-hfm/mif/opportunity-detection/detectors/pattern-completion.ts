@@ -1,3 +1,4 @@
+import { opportunityHarmonicEligible } from "../../analysis/harmonics/consumer-applicability.js";
 /**
  * Phase 5D Step 11 — Pattern Completion Opportunity Detector.
  * Reuses Phase 5C geometric + harmonic assessments / evidence notes.
@@ -338,7 +339,7 @@ function collectPatterns(context: MifOpportunityDetectionContext): ResolvedPatte
       out.push(fromHarmonicDetection(
         d,
         harEv?.evidenceId ?? "pc.harmonic",
-        context.harmonic.evidence?.eligible === true,
+        opportunityHarmonicEligible(context),
       ));
     }
   }
@@ -346,7 +347,7 @@ function collectPatterns(context: MifOpportunityDetectionContext): ResolvedPatte
   if (isPresentUsable(geoEv) && (!context.chartPatterns?.detections?.length)) {
     out.push(parseNotesPattern(geoEv!.notes, "GEOMETRIC", geoEv!.evidenceId, geoEv!.candleState));
   }
-  if (isPresentUsable(harEv) && (!context.harmonic?.detections?.length)) {
+  if (isPresentUsable(harEv) && (!context.harmonic?.detections?.length) && context.harmonicApplicability === undefined) {
     out.push(parseNotesPattern(harEv!.notes, "HARMONIC", harEv!.evidenceId, harEv!.candleState));
   }
 
@@ -547,8 +548,8 @@ function evaluatePatternCompletion(context: MifOpportunityDetectionContext): {
 
   // Harmonic-specific gates. Notes-only v1 CONFIRMED is untrusted.
   if (actionable.family === "HARMONIC") {
-    const harmonicEligible = context.harmonic?.evidence?.eligible === true
-      && (context.harmonic.detections ?? []).some((d) =>
+    const harmonicEligible = opportunityHarmonicEligible(context)
+      && (context.harmonic!.detections ?? []).some((d) =>
         d.eligible === true && d.lifecycle === "CONFIRMED" && d.prz.convergenceOk === true);
     if (actionable.completionState === "CONFIRMED" && !harmonicEligible) {
       return {

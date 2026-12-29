@@ -6,6 +6,7 @@ import type { MifOpportunityRankingRun } from "../opportunity-ranking/types.js";
 import type { MifProbabilityBundle } from "../probability-intelligence/types.js";
 import type { MifProductionIntegrationResult } from "../production-integration/types.js";
 import type { MifStrategyEligibilityResult } from "../strategy-intelligence/types.js";
+import { narrowHarmonicApplicability, rescopeHarmonicEvidence, type MifTypedHarmonicEvidence } from "../analysis/harmonics/index.js";
 import { MIF_MARKET_EVIDENCE_MAX_ITEMS } from "./contracts.js";
 import { assembleMarketEvidencePackage } from "./package.js";
 import type { MifMarketEvidencePackage, MifUnifiedMarketEvidence } from "./types.js";
@@ -70,7 +71,12 @@ export function assembleEvidenceFromProduction(
       }),
     );
     if (proof) items[items.length-1]!.fibonacciEvidence = proof;
-    if (harProof) items[items.length-1]!.harmonicEvidence = harProof;
+    // P13-F037: the ref's narrower decision wins over the snapshot projection.
+    const har = harProof ? ref.harmonicEvidence ?? harProof : ref.harmonicEvidence;
+    if (har) {
+      items[items.length-1]!.harmonicEvidence = rescopeHarmonicEvidence(har, "UME",
+        !har.eligible ? null : !harProof ? "NOT_EFFECTIVE_IN_PRODUCTION_CONTEXT" : ref.presence !== "PRESENT" ? "EVIDENCE_NOT_PRESENT" : null);
+    }
     // P12-F010: one typed Unified reference per assessment — a repeated ref never re-counts it.
     if (ref.unifiedEvidence && !projectedUnified.has(ref.unifiedEvidence.assessmentId)) {
       projectedUnified.add(ref.unifiedEvidence.assessmentId);
@@ -106,7 +112,16 @@ export function assembleEvidenceFromProduction(
   }
 
   if (input.extraItems?.length) {
-    items.push(...input.extraItems);
+    items.push(...input.extraItems.map((extra) => {
+      const h: MifTypedHarmonicEvidence | undefined = extra.harmonicEvidence;
+      if (!h) return extra;
+      // Caller-supplied harmonic items must match the decision made for this run.
+      const own = input.result.timeframeSnapshots?.find((s) => s.timeframe === h.timeframe)?.harmonicEvidence?.applicability;
+      const bound = own && h.eligible === true && own.sourceAssessmentId === h.assessmentId && own.effectiveEligible
+        ? narrowHarmonicApplicability(own, "UME") : null;
+      if (bound) return { ...extra, harmonicEvidence: rescopeHarmonicEvidence({ ...h, applicability: bound }, "UME") };
+      return { ...extra, direction: "NEUTRAL" as const, harmonicEvidence: rescopeHarmonicEvidence(h, "UME", "NOT_EFFECTIVE_IN_PRODUCTION_CONTEXT") };
+    }));
   }
 
   const refCount = input.result.evidenceRefs?.length ?? 0;

@@ -98,9 +98,14 @@ export function computeDeepTechnicalConfluence(input: {
   momentumIds: string[];
   pressureDirection: HfmDeepTechnicalTrendDirection;
   pressureIds: string[];
-  /** When true, pressure shares candle-body tip with displacement already counted. */
+  /**
+   * Low-level guard. The caller asserts that the same candle-body evidence is already
+   * counted. DTI never sets this from mere displacement presence (P13-F035).
+   */
   pressureSharesCandleBodyGroup?: boolean;
   displacementCountedInCandleBody?: boolean;
+  /** P13-F035: exclusion established by the pressure independence evaluation. */
+  pressureExclusion?: string | null;
   /** Regime direction that only restates the counted structure direction is context, not a second vote. */
   regimeSharesStructureDirection?: boolean;
 }): HfmTechnicalConfluenceAssessment {
@@ -154,7 +159,7 @@ export function computeDeepTechnicalConfluence(input: {
     sourceAssessmentIds: input.momentumIds,
   });
 
-  const pressureSkip =
+  const pressureSkip = input.pressureExclusion ? input.pressureExclusion :
     input.pressureSharesCandleBodyGroup && input.displacementCountedInCandleBody
       ? "shared_candle_body_inputs_with_displacement"
       : null;
@@ -192,7 +197,7 @@ export function computeDeepTechnicalConfluence(input: {
     const bullishWeight = bullish.reduce((a, v) => a + v.weight, 0);
     const bearishWeight = bearish.reduce((a, v) => a + v.weight, 0);
     const countedWeight = countedVotes.reduce((a, v) => a + v.weight, 0);
-    const duplicateExclusionCount = votes.filter((v) => v.skipReason === "double_count_guard_group_already_used").length;
+    const duplicateExclusionCount = votes.filter((v) => v.skipReason === "double_count_guard_group_already_used" || v.skipReason === "counted_candle_body_duplicate").length;
     const limitations: string[] = [];
     if (groups.size === 1) limitations.push("SINGLE_INDEPENDENT_SOURCE");
     if (groups.size === 0) limitations.push("NO_INDEPENDENT_DIRECTIONAL_SOURCE");

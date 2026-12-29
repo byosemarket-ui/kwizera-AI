@@ -80,6 +80,8 @@ export interface MifMtfTimeframeSources {
   providerSymbol: string;
   regime?: MifMarketRegimeAssessment | null;
   harmonic?: MifHarmonicAssessment | null;
+  /** P13-F037: context decision attached by the orchestrator. */
+  harmonicApplicability?: import("../harmonics/consumer-applicability.js").MifHarmonicConsumerApplicability | null;
   fibonacci?: MifFibonacciAssessment | null;
   chartPatterns?: MifChartPatternAssessment | null;
   unified?: MifUnifiedChartAnalysisAssessment | null;

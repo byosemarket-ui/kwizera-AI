@@ -12,7 +12,8 @@ import type { MifProbabilityBundle } from "../probability-intelligence/types.js"
 import { MIF_AI_MARKET_REASONING_CONTEXT_VERSION } from "./contracts.js";
 import { evaluateHfmMt5ProviderIdentity } from "./provider-identity.js";
 import type { MifAiReasoningContext } from "./types.js";
-import { projectDeepTechnicalSupport, projectDeepTechnicalTime } from "../analysis/deep-technical-intelligence/support-projection.js";
+import { rescopeHarmonicEvidence } from "../analysis/harmonics/consumer-applicability.js";
+import { deepTechnicalReuseClass, projectDeepTechnicalPressure, projectDeepTechnicalSupport, projectDeepTechnicalTime } from "../analysis/deep-technical-intelligence/support-projection.js";
 
 const MAX_EVIDENCE = 80;
 const MAX_CANDIDATES = 20;
@@ -262,7 +263,8 @@ export function buildMifAiReasoningContext(
       ...(e.fibonacciEvidence && !projectedFib.has(e.fibonacciEvidence.assessmentId)
         && projectedFib.add(e.fibonacciEvidence.assessmentId) ? {fibonacciEvidence:e.fibonacciEvidence} : {}),
       ...(e.harmonicEvidence && !projectedHar.has(e.harmonicEvidence.assessmentId)
-        && projectedHar.add(e.harmonicEvidence.assessmentId) ? {harmonicEvidence:e.harmonicEvidence} : {}),
+        && projectedHar.add(e.harmonicEvidence.assessmentId) ? {harmonicEvidence:rescopeHarmonicEvidence(e.harmonicEvidence, "AI_CONTEXT",
+          e.presence !== "PRESENT" && e.harmonicEvidence.eligible ? "EVIDENCE_NOT_PRESENT" : null)} : {}),
       ...(e.unifiedEvidence && !projectedUni.has(e.unifiedEvidence.assessmentId)
         && projectedUni.add(e.unifiedEvidence.assessmentId) ? {unifiedEvidence:e.unifiedEvidence} : {}),
       ...(producerHints ? { producerHints } : {}),
@@ -311,6 +313,7 @@ export function buildMifAiReasoningContext(
   knownLimitationsRaw.push("AI_must_not_invent_prices_or_evidence_ids");
   if (!r.deepTechnicalIntelligence) {
     knownLimitationsRaw.push("deepTechnicalIntelligence=MISSING");
+    knownLimitationsRaw.push(...(r.warnings ?? []).filter((w) => String(w).startsWith("DTI_STORED_READBACK_REFUSED=")));
   } else {
     knownLimitationsRaw.push("DTI_confluence_is_not_win_probability");
     knownLimitationsRaw.push(...(r.deepTechnicalIntelligence.marketFreshness?.limitations ?? []));
@@ -454,6 +457,9 @@ export function buildMifAiReasoningContext(
           evidenceQuality: r.deepTechnicalIntelligence.evidenceQuality,
           support: projectDeepTechnicalSupport(r.deepTechnicalIntelligence),
           time: projectDeepTechnicalTime(r.deepTechnicalIntelligence),
+          pressure: projectDeepTechnicalPressure(r.deepTechnicalIntelligence),
+          independentSourceCount: r.deepTechnicalIntelligence.confluence?.coverage?.independentDependencyGroupCount ?? null,
+          decisionTimeReuse: deepTechnicalReuseClass(r.deepTechnicalIntelligence),
           marketFreshness: r.deepTechnicalIntelligence.marketFreshness?.classification ?? null,
           currentLiveEvidenceEligible: r.deepTechnicalIntelligence.marketFreshness?.currentLiveEvidenceEligible === true,
           withholdingReasons: r.deepTechnicalIntelligence.withholdingReasons ?? [],

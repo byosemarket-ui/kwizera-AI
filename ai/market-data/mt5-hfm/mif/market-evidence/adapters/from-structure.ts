@@ -11,7 +11,7 @@ import type {
 } from "../../analysis/price-displacement/types.js";
 import type { MifBuyerSellerPressureAssessment } from "../../analysis/buyer-seller-pressure/types.js";
 import type { MifDeepTechnicalIntelligenceAssessment } from "../../analysis/deep-technical-intelligence/types.js";
-import { projectDeepTechnicalSupport, projectDeepTechnicalTime } from "../../analysis/deep-technical-intelligence/support-projection.js";
+import { deepTechnicalPressureMeasurements, projectDeepTechnicalSupport, projectDeepTechnicalTime } from "../../analysis/deep-technical-intelligence/support-projection.js";
 import type { MifCandlestickPatternsAssessment } from "../../analysis/candlestick-patterns/assess-candlestick-patterns.js";
 import type { MifExternalMarketIntelligenceAssessment } from "../../analysis/external-market-intelligence/types.js";
 import type { MifSupportResistanceAssessment } from "../../analysis/support-resistance/types.js";
@@ -1171,6 +1171,7 @@ export function adaptDeepTechnicalIntelligenceToEvidence(
         unit: null,
         note: null,
       },
+      ...deepTechnicalPressureMeasurements(assessment).map((m) => ({ ...m, name: m.id, unit: null })),
     ],
     score: {
       confidenceType: "ENGINE_SPECIFIC",

@@ -2,7 +2,7 @@
  * Phase 4 — deterministic bullish + bearish scenario synthesis.
  * Reuses existing OD candidates and evidence. Non-LLM. No second market fetch.
  */
-import { projectDeepTechnicalSupport, projectDeepTechnicalTime } from "../analysis/deep-technical-intelligence/support-projection.js";
+import { deepTechnicalReuseClass, projectDeepTechnicalPressure, projectDeepTechnicalSupport, projectDeepTechnicalTime } from "../analysis/deep-technical-intelligence/support-projection.js";
 import type { MifOpportunityCandidate } from "../opportunity-detection/types.js";
 import type { MifOpportunityRankingRun } from "../opportunity-ranking/types.js";
 import type { MifProductionIntegrationResult } from "../production-integration/types.js";
@@ -514,6 +514,10 @@ export function buildScenarioIntelligence(
       directionalConclusion: pipeline.deepTechnicalIntelligence.directionalConclusion ?? null,
       support: projectDeepTechnicalSupport(pipeline.deepTechnicalIntelligence),
       time: projectDeepTechnicalTime(pipeline.deepTechnicalIntelligence),
+      evaluationScope: pipeline.deepTechnicalIntelligence.evaluationScope ?? null,
+      pressure: projectDeepTechnicalPressure(pipeline.deepTechnicalIntelligence),
+      independentSourceCount: pipeline.deepTechnicalIntelligence.confluence?.coverage?.independentDependencyGroupCount ?? null,
+      decisionTimeReuse: deepTechnicalReuseClass(pipeline.deepTechnicalIntelligence),
       marketFreshness: pipeline.deepTechnicalIntelligence.marketFreshness?.classification ?? null,
       currentLiveEvidenceEligible: pipeline.deepTechnicalIntelligence.marketFreshness?.currentLiveEvidenceEligible === true,
     } : null,

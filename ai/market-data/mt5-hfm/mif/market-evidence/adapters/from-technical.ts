@@ -1,6 +1,6 @@
 import type { MifFibonacciAssessment } from "../../analysis/fibonacci/types.js";
 import type { MifHarmonicAssessment } from "../../analysis/harmonics/types.js";
-import { projectTypedHarmonicEvidence } from "../../analysis/harmonics/typed-harmonic-evidence.js";
+import { projectHarmonicEvidenceForConsumer, type HarmonicConsumerContext, type MifHarmonicConsumerApplicability } from "../../analysis/harmonics/consumer-applicability.js";
 import type { MifMtfRelationshipsAssessment, MifMtfDirection } from "../../analysis/mtf-relationships/types.js";
 import type {
   MifChartPatternAssessment,
@@ -269,12 +269,15 @@ export function adaptChartPatternsToEvidence(
 
 export function adaptHarmonicsToEvidence(
   assessment: MifHarmonicAssessment,
-  opts?: { analysisId?: string | null; runId?: string | null; snapshotId?: string | null },
+  opts?: { analysisId?: string | null; runId?: string | null; snapshotId?: string | null;
+    applicability?: Omit<HarmonicConsumerContext, "consumer"> | MifHarmonicConsumerApplicability },
 ): MifUnifiedMarketEvidence[] {
-  const typed = projectTypedHarmonicEvidence(assessment);
+  // P13-F037: direction requires a verified proof effective in the given (or the source's own) scope.
+  const typed = projectHarmonicEvidenceForConsumer(assessment,
+    opts?.applicability && "contract" in opts.applicability ? opts.applicability : { ...opts?.applicability, consumer: "UME" });
   return assessment.detections.slice(0, MAX_PATTERN_DETECTIONS).map((det) => {
     const eligibleVote = det.eligible === true && det.lifecycle === "CONFIRMED" && det.prz.convergenceOk === true
-      && assessment.evidence?.eligible === true;
+      && typed?.eligible === true;
     const direction = eligibleVote ? mapBuySellToDirection(det.orientation) : "NEUTRAL";
     const levels: MifEvidenceLevel[] = [];
     if (det.prz.low != null) {

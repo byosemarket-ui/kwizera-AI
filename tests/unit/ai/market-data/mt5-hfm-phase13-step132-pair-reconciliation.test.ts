@@ -128,7 +128,7 @@ describe("P13 required engine pairs", () => {
 });
 
 describe("P13 A6-A7 duplicate suppression", () => {
-  it("only a genuine bound A6 assessment activates the established guard", () => {
+  it("A6 presence alone never suppresses eligible A7 (DTI_PRESSURE_INDEPENDENCE_V1)", () => {
     const g = gold();
     expect(["VALID", "WARNING"]).toContain(g.a6.status);
     const open: Array<[string, A]> = [
@@ -142,7 +142,7 @@ describe("P13 A6-A7 duplicate suppression", () => {
     for (const [name, priceDisplacement] of open) {
       expect(rec("A6-A7", name, g.run({ priceDisplacement }), "BUYER_SELLER_PRESSURE"), name).toMatchObject({ counted: true, direction: "BULLISH" });
     }
-    // A6 never owns a counted vote, so the approved guard is keyed on the genuine assessment itself.
+    // P13-F035 owner policy: A6 owns no counted vote, so nothing is duplicated and A7 counts once.
     for (const [name, priceDisplacement] of [
       ["genuine-a6", g.a6],
       ["genuine-a6-no-displacement", { ...g.a6, displacementKind: "NO_DISPLACEMENT", confirmed: false }],
@@ -151,8 +151,9 @@ describe("P13 A6-A7 duplicate suppression", () => {
     ] as Array<[string, A]>) {
       const a = g.run({ priceDisplacement });
       expect(rec("A6-A7", name, a, "BUYER_SELLER_PRESSURE", { a6Kind: priceDisplacement.displacementKind }), name)
-        .toMatchObject({ counted: false, skipReason: GUARD });
-      expect(a.confluence.families.filter((f: A) => f.counted)).toHaveLength(0);
+        .toMatchObject({ counted: true, skipReason: null, weight: 0.1 });
+      expect(a.confluence.families.filter((f: A) => f.counted)).toHaveLength(1);
+      expect(a.pressureIndependence.reasonCode).toBe("PRESSURE_COUNTED_INDEPENDENT");
     }
   });
 
@@ -355,16 +356,26 @@ function harmonicCase(bars: Bar[], evaluation: "LIVE" | "HISTORICAL_AS_OF" = "LI
 
 /** Every harmonic case: DTI votes and timing are unchanged and consumers see the same outcome. */
 function observe(name: string, c: ReturnType<typeof harmonicCase>, h: A = c.h, a: A = c.run(h), base: A = c.base) {
-  const ume = adaptHarmonicsToEvidence(h).map((e) => e.direction);
-  const ctx = normalizeTimeframeContext({ timeframe: "H1", providerSymbol: "XAUUSD", harmonic: h }, MIF_POLICY_HFM_MTF_RELATIONSHIPS);
+  // Consumers evaluate inside the same analytical context as DTI (P13-F037).
+  const applicability = a.primarySnapshot.harmonicEvidence.applicability;
+  const standaloneUme = adaptHarmonicsToEvidence(h).map((e) => e.direction);
+  const ume = adaptHarmonicsToEvidence(h, { applicability }).map((e) => e.direction);
+  const ctx = normalizeTimeframeContext({ timeframe: "H1", providerSymbol: "XAUUSD", harmonic: h, harmonicApplicability: applicability }, MIF_POLICY_HFM_MTF_RELATIONSHIPS);
   const f = rec("A1-A11", name, a, "PATTERNS_FIB_HARMONIC", {
     engineStatus: h.status, detections: h.detections.map((d: A) => `${d.patternType}:${d.lifecycle}:conv=${d.prz.convergenceOk}:eligible=${d.eligible}`),
     outcome: a.harmonicOutcome, capability: a.capabilityMatrix.harmonicPatterns, reasons: a.capabilityReasons.harmonicPatterns,
     umeDtiOutcome: measure(a, "harmonicOutcome"), umeHarmonicDirections: ume,
     mtfWithoutRegime: { direction: ctx.direction, evidenceKind: ctx.evidenceKind },
     typedEligible: a.primarySnapshot.harmonicEvidence?.eligible ?? null,
+    sourceEligible: applicability.sourceEligible, withholdingReasons: applicability.withholdingReasons,
+    standaloneUmeInOwnScope: standaloneUme,
   });
   const why = JSON.stringify(records[records.length - 1]);
+  expect(a.primarySnapshot.harmonicEvidence.eligible, why).toBe(a.harmonicOutcome === "CONFIRMED");
+  if (a.harmonicOutcome !== "CONFIRMED") {
+    expect(ume.every((x) => x === "NEUTRAL"), why).toBe(true);
+    expect(ctx.direction, why).toBe("UNKNOWN");
+  }
   expect(f, why).toMatchObject({ counted: false, direction: "UNKNOWN" });
   expect(votes(a), why).toEqual(votes(base));
   expect(a.decisionUsableTimeSec, why).toBe(base.decisionUsableTimeSec);

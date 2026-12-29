@@ -15,4 +15,5 @@ export * from "./diagnostics.js";
 export * from "./evaluate-candidate.js";
 export * from "./authority.js";
 export * from "./typed-harmonic-evidence.js";
+export * from "./consumer-applicability.js";
 export * from "./assess-harmonic-patterns.js";
