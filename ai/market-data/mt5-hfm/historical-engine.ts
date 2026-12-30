@@ -3,7 +3,7 @@
  * Engine 3 — attaches candle time provenance without altering OHLC.
  */
 import { callMt5HfmAgent } from "./agent-client.js";
-import { isValidOhlcCandle } from "./freshness.js";
+import { DEFAULT_MT5_HFM_FRESHNESS_POLICY, isValidOhlcCandle } from "./freshness.js";
 import {
   enrichBarsWithCandleTimeProvenance,
   type HfmCandleTimeProvenance,
@@ -331,8 +331,24 @@ export async function fetchHfmHistoricalCandles(opts: {
   const key = cacheKey(symbol, timeframe, startPos, limit) + (cutoff == null ? "" : "|asof=" + cutoff);
   if (!opts.refresh) {
     const hit = memCache.get(key);
-    if (hit && Date.now() - hit.at < MEM_CACHE_TTL_MS) {
-      return materializeHistoricalResultForRequest(hit.result, limit);
+    const now = Date.now();
+    if (hit && now >= hit.at && now - hit.at < MEM_CACHE_TTL_MS) {
+      if (cutoff != null || hit.result.freshness !== "LIVE") {
+        return materializeHistoricalResultForRequest(hit.result, limit);
+      }
+      // Cache insertion never resets the producer observation clock.
+      const { gmtTime, ageSec } = hit.result;
+      const elapsed = (now - hit.at) / 1000;
+      const sourceAge = gmtTime == null ? null : now / 1000 - gmtTime;
+      // Some agents report only a measured age. Expire at full precision,
+      // preserving the supplied reading until another whole second elapses.
+      const measured = ageSec != null && ageSec >= 0;
+      const age = Math.max(sourceAge ?? 0, (measured ? ageSec : 0) + elapsed);
+      if ((sourceAge == null ? measured : sourceAge >= 0) &&
+          age <= DEFAULT_MT5_HFM_FRESHNESS_POLICY.liveMaxAgeSec) {
+        const reported = sourceAge == null && elapsed < 1 ? ageSec : age;
+        return { ...materializeHistoricalResultForRequest(hit.result, limit), ageSec: reported };
+      }
     }
   }
 
