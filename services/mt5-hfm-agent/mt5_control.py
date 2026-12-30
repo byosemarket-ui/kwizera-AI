@@ -185,7 +185,7 @@ HISTORY_CACHE_MAX_KEYS = 48
 HISTORY_CACHE_MAX_BARS = 500
 EXPERT_MQ5_NAME = "KwizeraReadonlySnapshot.mq5"
 EXPERT_EX5_NAME = "KwizeraReadonlySnapshot.ex5"
-EXPERT_SOURCE_VERSION = "1.50"
+EXPERT_SOURCE_VERSION = "1.51"
 
 
 def _write_login_ini(login: str, server: str, password: str, *, start_snapshot_expert: bool = True) -> Path:
@@ -2331,6 +2331,13 @@ def _ondemand_copyrates(
     }
 
 
+def tick_endpoint(value: object) -> int:
+    """Accept decimal milliseconds only, without coercing malformed input to latest."""
+    if type(value) not in (int, str) or not re.fullmatch(r"[0-9]{1,14}", str(value)):
+        raise ValueError("INVALID_TICK_RANGE")
+    return int(value)
+
+
 def ticks(
     symbol: str,
     *,
@@ -2343,6 +2350,9 @@ def ticks(
         raise ValueError("INVALID_SYMBOL")
     if limit < 1 or limit > 500:
         raise ValueError("INVALID_LIMIT")
+    from_ms, to_ms = tick_endpoint(from_ms), tick_endpoint(to_ms)
+    if bool(from_ms) != bool(to_ms) or not 0 <= to_ms - from_ms <= 60_000:
+        raise ValueError("INVALID_TICK_RANGE")
     rid = f"ticks-{int(time.time() * 1000)}-{os.getpid()}"
     line = f"{rid}|{symbol.upper()}|{int(limit)}|{int(from_ms)}|{int(to_ms)}\n"
     for base in _common_file_dirs():

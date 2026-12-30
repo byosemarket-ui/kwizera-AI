@@ -81,3 +81,25 @@ bool GateFileMove(string a, int fa, string b, int fb)
    if(gate_fail_move) return false;
    return FileMove(a, fa, b, fb);
   }
+
+int GateCopyTicks(string symbol, MqlTick &ticks[], uint flags, ulong from, uint count)
+  {
+   if(ArraySize(ticks)!=501 || count>500) return -1;
+   for(int i=0;i<(int)count;i++) GateSymbolInfoTick(symbol,ticks[i]);
+   return (int)count;
+  }
+
+int GateCopyTicksRange(string symbol, MqlTick &ticks[], uint flags, ulong lo, ulong hi)
+  {
+   if(ArraySize(ticks)!=501) return -1;
+   if(lo==3) return 501;
+   if(lo==4) return -1;
+   if(lo==5) return 0;
+   if(lo==6) Sleep(350);
+   for(int i=0;i<2;i++)
+     {
+      GateSymbolInfoTick(symbol,ticks[i]);
+      ticks[i].time_msc=(long)hi-1+i;
+     }
+   return 2;
+  }

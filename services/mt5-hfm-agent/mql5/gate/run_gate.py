@@ -17,7 +17,7 @@ HERE = Path(__file__).resolve().parent
 AGENT = HERE.parents[1]
 SOURCE = HERE.parent / "KwizeraReadonlySnapshot.mq5"
 SUBSTITUTE = ("SymbolSelect", "SymbolInfoTick", "TimeCurrent", "TerminalInfoInteger", "AccountInfoString",
-              "AccountInfoInteger", "SeriesInfoInteger", "CopyRates", "FileMove")
+              "AccountInfoInteger", "SeriesInfoInteger", "CopyRates", "FileMove", "CopyTicks", "CopyTicksRange")
 
 
 def build_source(text):
@@ -363,7 +363,7 @@ def main():
 
         def ondemand():
             r = mc._ondemand_copyrates("EURUSD", "H1", 300)
-            check(r["available"] and r["count"] == 300 and r["expertVersion"] == "1.50", r.get("unavailableReason"))
+            check(r["available"] and r["count"] == 300 and r["expertVersion"] == "1.51", r.get("unavailableReason"))
             return {"count": r["count"]}
         case("G14", "on-demand history through the substituted producer", ondemand)
 
@@ -387,6 +387,98 @@ def main():
             check(reads["torn"] == 0 and reads["ok"] > 100, reads)
             return {"reads": reads["ok"], "torn": reads["torn"]}
         case("G16", "concurrent readers never observe partial JSON", concurrent)
+
+        def tick_pages():
+            data = []
+            for left, right, count, error in [
+                ("0", "0", 500, None), ("100", "110", 1, None),
+                ("100", "30100", 2, None), ("100", "60100", 2, None),
+                ("100", "60101", 1, "INVALID_TICK_RANGE"),
+                ("101", "100", 1, "INVALID_TICK_RANGE"),
+                ("100", "100", 1, None),
+                ("", "100", 1, "INVALID_TICK_RANGE"), ("100", "", 1, "INVALID_TICK_RANGE"),
+                ("-1", "100", 1, "INVALID_TICK_RANGE"), ("1x", "100", 1, "INVALID_TICK_RANGE"),
+                ("1", "9223372036854775808", 1, "INVALID_TICK_RANGE"),
+                ("1", "9000000000000", 1, "INVALID_TICK_RANGE"),
+                ("1", "9000000000000", 500, "INVALID_TICK_RANGE"),
+                ("3", "30", 1, "TICK_RANGE_TOO_DENSE"),
+                ("4", "30", 1, "COPYTICKS_FAILED"), ("5", "30", 1, "COPYTICKS_EMPTY"),
+                ("6", "30", 500, None),
+            ]:
+                rid = "page" + str(len(data))
+                put(common / "kwizera_ticks.request", f"{rid}|EURUSD|{count}|{left}|{right}\n")
+                r = wait(lambda: (lambda d: d if d["requestId"] == rid else None)(
+                    doc(common / "kwizera_ticks.response.json")), 8, rid)
+                check(r["error"] == error and r["available"] == (error is None), (rid, r["error"]))
+                check(r["count"] == len(r["ticks"]) <= count, rid)
+                if error is None and left != "0":
+                    check(r["ticks"][-1]["timeMsc"] == int(right), "newest suffix")
+                data.append([left, right, count, r["count"], r["error"]])
+            return data
+        case("G17", "bounded tick pages and malformed endpoint refusal", tick_pages)
+
+        def saturation():
+            mark = len(events())
+            pending, completed = {}, {"history": [], "ticks": []}
+            start = time.monotonic()
+            while time.monotonic() - start < 32:
+                for kind, line in [("history", "EURUSD|H1|64|0"), ("ticks", "EURUSD|1|6|30")]:
+                    now = time.monotonic()
+                    if kind in pending:
+                        rid, sent = pending[kind]
+                        response = common / f"kwizera_{kind}.response.json"
+                        if not response.exists() or doc(response)["requestId"] != rid:
+                            continue
+                        completed[kind].append(round(now - sent, 3))
+                    rid = "load" + str(time.monotonic_ns())
+                    put(common / f"kwizera_{kind}.request", f"{rid}|{line}\n")
+                    pending[kind] = rid, now
+                time.sleep(.05)
+            rows = parsed(mark)
+            detail = cadence(rows)
+            detail["latencySec"] = completed
+            detail["generations"] = sum(r["gen"] != "-" for r in rows)
+            check(detail["generations"] >= 3 and all(len(v) >= 6 for v in completed.values()), detail)
+            check(all(max(v) < 8 for v in completed.values()), detail)
+            check(next_generation()["transport"]["requestedBars"] == 64, "recovery depth")
+            return detail
+        case("G18", "both acquisition slots busy while periodic generations advance", saturation)
+
+
+        def demand_modes():
+            result = {}
+            for label, kinds in [
+                ("history", ["history"]), ("ticks", ["ticks"]),
+                ("alternating", ["history", "ticks"]), ("watch", ["history"]),
+                ("failed", ["ticks"]), ("burst", ["history", "ticks"]),
+            ]:
+                start = time.monotonic()
+                mark = len(events())
+                samples = []
+                while time.monotonic() - start < 14:
+                    kind = kinds[len(samples) % len(kinds)]
+                    if label == "watch":
+                        put(common / "kwizera_quote_watch.request", "EURUSD\n")
+                    rid = str(time.monotonic_ns())
+                    line = ("EURUSD|M5|64|0" if kind == "history" else
+                            "EURUSD|1|4|100" if label == "failed" else "EURUSD|10|0|0")
+                    t = time.monotonic()
+                    if label == "burst":
+                        for i in range(5):
+                            put(common / f"kwizera_{kind}.request", f"old{i}|{line}\n")
+                    put(common / f"kwizera_{kind}.request", f"{rid}|{line}\n")
+                    r = wait(lambda: (lambda d: d if d["requestId"] == rid else None)(
+                        doc(common / f"kwizera_{kind}.response.json")), 8, rid)
+                    check(bool(r["available"]) == (label != "failed"), label)
+                    samples.append(round(time.monotonic() - t, 3))
+                rows = parsed(mark)
+                result[label] = cadence(rows)
+                result[label]["responses"] = samples
+                result[label]["generations"] = sum(r["gen"] != "-" for r in rows)
+                check(result[label]["generations"] > 0, label)
+            return result
+        case("G19", "single-slot, alternating, watch, failure and burst progress", demand_modes)
+
     except AssertionError as exc:
         results.append({"id": "G00", "title": "gate execution", "passed": False, "detail": str(exc)})
         print("FAIL G00", exc)

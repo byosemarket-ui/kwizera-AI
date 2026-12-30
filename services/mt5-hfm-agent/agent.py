@@ -195,11 +195,13 @@ def handle_request(token: str, nonces: NonceCache, req: dict[str, Any]) -> dict[
                 as_of_utc_sec=body.get("asOfUtcSec"),
             )
         elif method == "demo.ticks":
+            if any(body.get(k, "HFM_MT5") != "HFM_MT5" for k in ("provider", "providerId")):
+                raise ValueError("INVALID_PROVIDER")
             result = mt5_control.ticks(
                 str(body.get("symbol") or ""),
                 limit=int(body.get("limit") or body.get("count") or 100),
-                from_ms=int(body.get("fromMs") or body.get("from_ms") or 0),
-                to_ms=int(body.get("toMs") or body.get("to_ms") or 0),
+                from_ms=mt5_control.tick_endpoint(body.get("fromMs", body.get("from_ms", 0))),
+                to_ms=mt5_control.tick_endpoint(body.get("toMs", body.get("to_ms", 0))),
             )
         elif method == "demo.chart_tick":
             result = mt5_control.chart_tick()
