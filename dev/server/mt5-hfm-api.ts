@@ -1158,11 +1158,30 @@ export async function handleMt5HfmApi(
         return true;
       }
       try {
+        if ("from_ms" in body || "to_ms" in body) {
+          sendJson(res, 400, { ok: false, code: "INVALID_TICK_RANGE" });
+          return true;
+        }
+        if ([body.provider, body.providerId].some(v => v !== undefined && v !== "HFM_MT5")) {
+          sendJson(res, 400, { ok: false, code: "INVALID_PROVIDER" });
+          return true;
+        }
+        // Only an omitted pair or an explicit zero pair selects latest ticks.
+        const endpoint = (v: unknown) =>
+          v === undefined ? 0 : (typeof v === "string" || typeof v === "number") &&
+            /^[0-9]{1,14}$/.test(String(v)) ? Number(v) : NaN;
+        const fromMs = endpoint(body.fromMs);
+        const toMs = endpoint(body.toMs);
+        if (!Number.isSafeInteger(fromMs) || !Number.isSafeInteger(toMs) ||
+            (fromMs === 0) !== (toMs === 0) || toMs < fromMs || toMs - fromMs > 60_000) {
+          sendJson(res, 400, { ok: false, code: "INVALID_TICK_RANGE" });
+          return true;
+        }
         const ticks = await fetchHfmTicks({
           symbol: String(body.symbol ?? ""),
           limit: Number(body.limit ?? body.count ?? 100),
-          fromMs: Number(body.fromMs ?? 0),
-          toMs: Number(body.toMs ?? 0),
+          fromMs,
+          toMs,
         });
         const engine = getHfmLiveCandleEngine();
         const timeframe = String(body.timeframe ?? "M1");

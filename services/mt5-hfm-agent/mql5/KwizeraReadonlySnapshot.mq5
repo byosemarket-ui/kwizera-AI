@@ -5,14 +5,14 @@
 //| Catalog discovery does NOT mass-SymbolSelect the universe.       |
 //+------------------------------------------------------------------+
 #property copyright "KWIZERA AI STUDIO"
-#property version   "1.50"
+#property version   "1.51"
 #property description "Read-only snapshot + on-demand CopyRates/CopyTicks. No trading."
 
 #include <Trade/AccountInfo.mqh>
 
 // P13-F039 transport contract. Additive envelope over the existing schemas.
-#define KWIZERA_EXPERT_VERSION "1.50"
-#define KWIZERA_BUILD_ID       "kwz-f039-r2"
+#define KWIZERA_EXPERT_VERSION "1.51"
+#define KWIZERA_BUILD_ID       "kwz-f040-r1"
 #define KWIZERA_CONTRACT       "hfm-snapshot-transport-v1"
 #define KWIZERA_PRODUCER       "KwizeraReadonlySnapshot"
 #define KWIZERA_TICK_MS        500
@@ -410,6 +410,20 @@ bool ProcessHistoryRequest()
    return true;
   }
 
+// Milliseconds are decimal on the file wire. Reject garbage before conversion.
+bool ParseTickMs(const string raw, long &value)
+  {
+   int n = StringLen(raw);
+   if(n == 0 || n > 14) return false;
+   for(int i=0; i<n; ++i)
+     {
+      ushort c = StringGetCharacter(raw,i);
+      if(c < '0' || c > '9') return false;
+     }
+   value = StringToInteger(raw);
+   return true;
+  }
+
 bool ProcessTicksRequest()
   {
    // Line: requestId|symbol|count|fromMs|toMs
@@ -427,13 +441,12 @@ bool ProcessTicksRequest()
    string requestId = FieldAt(line, 0);
    string symbol = FieldAt(line, 1);
    int count = (int)StringToInteger(FieldAt(line, 2));
-   long fromMs = StringToInteger(FieldAt(line, 3));
-   long toMs = StringToInteger(FieldAt(line, 4));
-   if(StringLen(requestId) < 1)
-      requestId = "unknown";
-   if(count < 1) count = 1;
-   if(count > MaxOnDemandTicks) count = MaxOnDemandTicks;
-
+   long fromMs=0, toMs=0;
+   string fields[];
+   bool valid = StringSplit(line,'|',fields)==5 && ParseTickMs(FieldAt(line,3),fromMs) && ParseTickMs(FieldAt(line,4),toMs);
+   if(StringLen(requestId)<1) requestId="unknown";
+   if(count<1) count=1;
+   count = MathMin(count,MathMax(1,MathMin(MaxOnDemandTicks,500)));
    string err = "";
    int copied = 0;
    string ticksJson;
@@ -441,27 +454,39 @@ bool ProcessTicksRequest()
    StringAdd(ticksJson, "[");
    bool available = false;
 
-   if(StringLen(symbol) < 2 || StringLen(symbol) > 32)
+   // Both zero explicitly requests latest. A historical page covers at most one M1 bar.
+   MqlTick ticks[501];
+   if(!valid || (fromMs==0)!=(toMs==0) || toMs<fromMs || toMs-fromMs>60000)
+      err = "INVALID_TICK_RANGE";
+   else if(StringLen(symbol) < 2 || StringLen(symbol) > 32)
       err = "INVALID_SYMBOL";
    else if(!SymbolSelect(symbol, true))
       err = "SYMBOL_SELECT_FAILED";
    else
      {
-      MqlTick ticks[];
-      ArraySetAsSeries(ticks, true);
-      if(fromMs > 0 && toMs > fromMs)
-         copied = CopyTicksRange(symbol, ticks, COPY_TICKS_ALL, fromMs, toMs);
+      ResetLastError();
+      if(fromMs>0)
+         copied = CopyTicksRange(symbol,ticks,COPY_TICKS_ALL,fromMs,toMs);
       else
-         copied = CopyTicks(symbol, ticks, COPY_TICKS_ALL, 0, count);
-      if(copied <= 0)
-         err = "COPYTICKS_EMPTY";
+         copied = CopyTicks(symbol,ticks,COPY_TICKS_ALL,0,count);
+      int tickError=GetLastError();
+      if(copied>500 || tickError==ERR_HISTORY_SMALL_BUFFER)
+        {
+         copied=0;
+         err="TICK_RANGE_TOO_DENSE";
+        }
+      else if(tickError!=0 || copied<=0)
+        {
+         err=tickError==0 && copied==0 ? "COPYTICKS_EMPTY" : "COPYTICKS_FAILED";
+         copied=0;
+        }
       else
         {
-         available = true;
-         if(copied > count)
-            copied = count;
+         available=true;
+         int offset=MathMax(0,copied-count);
+         copied-=offset;
          bool first = true;
-         for(int i = copied - 1; i >= 0; i--)
+         for(int i=offset; i<offset+copied; ++i)
            {
             if(!first)
                StringAdd(ticksJson, ",");
@@ -534,10 +559,11 @@ void WriteChartTick()
 // At most one acquisition per event; the other waits for the next event.
 bool ProcessAcquisitionRequests()
   {
-   ProcessQuoteWatchRequest();
-   if(ProcessHistoryRequest())
-      return true;
-   return ProcessTicksRequest();
+   static bool ticksFirst=false;
+   if(ticksFirst && ProcessTicksRequest()) { ticksFirst=false; return true; }
+   if(ProcessHistoryRequest()) { ticksFirst=true; return true; }
+   if(!ticksFirst && ProcessTicksRequest()) { ticksFirst=false; return true; }
+   return false;
   }
 
 void WriteCatalogMeta(const string status)
@@ -1626,10 +1652,19 @@ void OnTimer()
    // work in the same event is bounded.
    ulong t0 = GetTickCount64();
    bool quoteCycle = PublishQuotesIfDue();
-   if(ProcessAcquisitionRequests())
+   // No two blocking acquisitions in a row. Idle slots remain available to candles.
+   static bool reserveSlice=false;
+   ProcessQuoteWatchRequest();
+   if(!reserveSlice && ProcessAcquisitionRequests())
+     {
+      reserveSlice=true;
       PublishQuotesIfDue();
+     }
    else
+     {
+      reserveSlice=false;
       ProcessCandleSlice();
+     }
    if(quoteCycle)
      {
       PublishQuotesIfDue();
