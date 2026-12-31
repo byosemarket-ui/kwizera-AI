@@ -1,3 +1,4 @@
+import {getEconomicDecision} from "../analysis/external-market-intelligence/economic-decision.js";
 /**
  * Phase 2 — assemble a bounded Market Evidence Package from production pipeline outputs.
  * Does not re-run engines. Does not call OpenAI. Analytical packaging only.
@@ -124,6 +125,8 @@ export function assembleEvidenceFromProduction(
     }));
   }
 
+  const economic=getEconomicDecision(input.result);
+  if(economic && !items.some(item=>item.evidenceId===economic.evidence.evidenceId))items.push(economic.evidence);
   const refCount = input.result.evidenceRefs?.length ?? 0;
   return assembleMarketEvidencePackage({
     items: items.slice(0, MIF_MARKET_EVIDENCE_MAX_ITEMS * 2),

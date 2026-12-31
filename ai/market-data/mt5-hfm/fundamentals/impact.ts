@@ -1,3 +1,4 @@
+import { computeNumericSurprise } from "../mif/analysis/external-market-intelligence/surprise.js";
 /**
  * Deterministic currency/instrument relevance — informational only.
  * Never produces BUY/SELL ranking inputs.
@@ -37,16 +38,23 @@ export function normalizeHfmSymbol(symbol: string): string {
   return String(symbol ?? "").trim().toUpperCase();
 }
 
+import type { MifCanonicalInstrument } from "../mif/canonical/instrument.js";
+
+export function catalogLegs(symbol:string, row?:MifCanonicalInstrument|null):string[] {
+  if (!row || row.providerId!=="HFM_MT5" || !row.catalogVersion ||
+      normalizeHfmSymbol(symbol)!==row.providerSymbol || !row.metadataComplete) return [];
+  const base=normalizeHfmSymbol(row.baseCurrency??"");
+  const quote=normalizeHfmSymbol(row.quoteCurrency??"");
+  if (!/^[A-Z]{3}$/.test(base) || !/^[A-Z]{3}$/.test(quote) || base===quote ||
+      !row.providerSymbol.startsWith(base+quote)) return [];
+  return [base,quote];
+}
+
 /** Currencies present in a symbol like EURUSD or XAUUSD. */
 export function currenciesInSymbol(symbol: string): string[] {
   const s = normalizeHfmSymbol(symbol);
-  if (s === "XAUUSD" || s.startsWith("XAU")) return ["USD", "XAU"];
-  if (s.length >= 6) {
-    const a = s.slice(0, 3);
-    const b = s.slice(3, 6);
-    return [a, b].filter(Boolean);
-  }
-  return [];
+  if (!MAJOR_PAIRS.some(p=>p===s)) return [];
+  return [s.slice(0,3),s.slice(3)];
 }
 
 export function instrumentsForCurrency(currency: string): string[] {
@@ -62,11 +70,7 @@ export function instrumentsForCurrency(currency: string): string[] {
 export function eventRelevantToSymbol(event: HfmEconomicEvent, symbol: string): boolean {
   const ccy = event.currency.toUpperCase();
   const parts = currenciesInSymbol(symbol);
-  if (parts.includes(ccy)) return true;
-  if (ccy === "USD" && (parts.includes("USD") || normalizeHfmSymbol(symbol).includes("XAU"))) {
-    return true;
-  }
-  return false;
+  return parts.includes(ccy);
 }
 
 export function importanceFromImpact(impact: string): HfmEventImpactSummary["importance"] {
@@ -86,11 +90,8 @@ export function computeSurpriseNote(forecast: string, actual: string): {
   surprise: string | null;
   comparable: boolean;
 } {
-  const f = forecast.trim();
-  const a = actual.trim();
-  if (!f || !a) return { surprise: null, comparable: false };
-  if (f === a) return { surprise: "ACTUAL_EQUALS_FORECAST", comparable: true };
-  return { surprise: `ACTUAL="${a}" vs FORECAST="${f}" (string compare; not a calibrated score)`, comparable: true };
+  const value=computeNumericSurprise(forecast,actual);
+  return {surprise:value.comparable?value.note:null, comparable:value.comparable};
 }
 
 export function buildEventImpactSummary(event: HfmEconomicEvent): HfmEventImpactSummary {

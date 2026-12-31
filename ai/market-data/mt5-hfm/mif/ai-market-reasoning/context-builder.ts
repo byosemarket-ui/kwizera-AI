@@ -1,3 +1,4 @@
+import {getEconomicDecision} from "../analysis/external-market-intelligence/economic-decision.js";
 /**
  * Phase 5E Step 3 — canonical bounded reasoning context from MIF production outputs.
  * Deterministic. Does not invent evidence, prices, or probabilities.
@@ -360,7 +361,9 @@ export function buildMifAiReasoningContext(
   const mandatoryContextIncomplete =
     limitationPack.overflow || criticalEvidenceOverflow;
 
+  const economic=getEconomicDecision(r);
   const contextBase = {
+    ...(economic?{economicContext:economic.projection}:{}),
     providerId: providerIdentity.providerId,
     providerSymbol: r.providerSymbol,
     analysisTimestamp: r.processingTimestamp,

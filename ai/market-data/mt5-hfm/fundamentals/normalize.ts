@@ -19,14 +19,16 @@ function str(v: unknown): string {
 
 function inferCategory(title: string, id: string): string {
   const t = `${title} ${id}`.toLowerCase();
-  if (/rate.?decision|interest rate|deposit|fomc|ecb|boe|boj|snb|boc|rba|rbnz/.test(t)) {
+  if (/speech|speaks?\b/.test(t)) return "SPEECH";
+  if (/statement|minutes|press conference|projections/.test(t)) return "CB_COMMUNICATION";
+  if (/rate.?decision|interest rate|deposit rate/.test(t)) {
     return "RATE_DECISION";
   }
   if (/statement|minutes|press conference|monetary policy|projections/.test(t)) {
     return "CB_COMMUNICATION";
   }
   if (/cpi|hicp|pce|ppi|inflation/.test(t)) return "INFLATION";
-  if (/payroll|employment|unemployment|earnings|wage|jolts/.test(t)) return "EMPLOYMENT";
+  if (/payroll|jobless claims|\bnfp\b|employment|unemployment|earnings|wage|jolts/.test(t)) return "EMPLOYMENT";
   if (/\bgdp\b|gross domestic/.test(t)) return "GDP";
   if (/\bpmi\b/.test(t)) return "PMI";
   if (/retail|sales|confidence|trade balance/.test(t)) return "ACTIVITY";
@@ -81,10 +83,12 @@ export function normalizeSmtEvent(
     return null;
   }
 
+  const scheduled = time.endsWith("Z") ? time : time+"Z";
   const forecast = str(e.forecast);
   const previous = str(e.previous);
   const actual = str(e.actual);
   const warnings: string[] = [];
+  if (Math.floor(Date.parse(scheduled)/1000)!==ts) warnings.push("INVALID_CLOCK");
   if (!forecast) warnings.push("MISSING_FORECAST");
   if (!previous) warnings.push("MISSING_PREVIOUS");
   if (!actual) warnings.push("MISSING_ACTUAL");

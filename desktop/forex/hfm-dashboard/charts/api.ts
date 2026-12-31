@@ -752,10 +752,9 @@ export async function fetchHfmExternalMarketIntelligence(input: {
       body: {
         symbol: input.symbol,
         providerId: "HFM_MT5",
-        asOfUtc: input.asOfUtc,
-        snapshotId: input.snapshotId,
-        fixtureEvents: input.fixtureEvents,
-        technicalBias: input.technicalBias,
+        contextSource: "SERVER_HFM_H1",
+        primaryTimeframe: "H1",
+        persist: false,
       },
       signal: input.signal,
     },

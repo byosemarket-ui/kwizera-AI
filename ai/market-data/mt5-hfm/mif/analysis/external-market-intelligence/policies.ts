@@ -30,12 +30,8 @@ export function resolveExternalMarketIntelligencePolicy(
     },
   };
   if (!overrides) return base;
-  return {
-    ...base,
-    ...overrides,
-    thresholdRationale: {
-      ...base.thresholdRationale,
-      ...(overrides.thresholdRationale ?? {}),
-    },
-  };
+  for (const [key,value] of Object.entries(overrides)) {
+    if (!Object.hasOwn(base,key) || value !== base[key as keyof typeof base]) throw Error("UNAPPROVED_ECONOMIC_POLICY");
+  }
+  return base;
 }

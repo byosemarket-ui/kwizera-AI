@@ -2,7 +2,7 @@
  * Phase 07 — compact HFM external market & fundamental intelligence panel.
  * Event risk / alignment are analytical — not win probability.
  */
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, useRef } from "react";
 import {
   fetchHfmExternalMarketIntelligence,
   fetchHfmExternalMarketIntelligenceCapability,
@@ -14,28 +14,7 @@ function fmt(v: unknown): string {
   return String(v);
 }
 
-/** Deterministic fixture for UI when live calendar gates are off. */
-function defaultFixtureEvents() {
-  const ts = Math.floor(Date.now() / 1000) + 3600;
-  return [
-    {
-      ts,
-      time: new Date(ts * 1000).toISOString(),
-      currency: "USD",
-      impact: "high",
-      title: "Fixture CPI MoM (not live)",
-      forecast: "0.3%",
-      previous: "0.2%",
-      actual: "",
-      id: `fixture-usd-cpi.${ts}`,
-      status: "scheduled",
-      moved_from: "",
-      period: "fixture",
-      confidence: "single_source",
-    },
-  ];
-}
-
+/** Only display an assessment returned for the current instrument. */
 export function HfmExternalMarketIntelligencePanel(props: {
   symbol: string;
 }): JSX.Element {
@@ -45,17 +24,18 @@ export function HfmExternalMarketIntelligencePanel(props: {
   const [assessment, setAssessment] = useState<Record<string, unknown> | null>(null);
   const [capability, setCapability] = useState<Record<string, unknown> | null>(null);
 
+  const sequence=useRef(0);
   const load = useCallback(async () => {
+    const current=++sequence.current;
     setLoading(true);
+    setAssessment(null);
     setError(null);
     try {
       const cap = await fetchHfmExternalMarketIntelligenceCapability();
+      if(current!==sequence.current)return;
       setCapability(cap);
-      const live = cap.liveCalendarAllowed === true;
-      const body = await fetchHfmExternalMarketIntelligence({
-        symbol,
-        ...(live ? {} : { fixtureEvents: defaultFixtureEvents() }),
-      });
+      const body = await fetchHfmExternalMarketIntelligence({symbol});
+      if(current!==sequence.current)return;
       if (body.ok === false && body.httpStatus && Number(body.httpStatus) >= 400) {
         setError(
           String((body.error as { message?: string } | undefined)?.message || "external_market_unavailable"),
@@ -63,9 +43,10 @@ export function HfmExternalMarketIntelligencePanel(props: {
       }
       setAssessment((body.assessment as Record<string, unknown>) ?? null);
     } catch (err) {
+      if(current!==sequence.current)return;
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setLoading(false);
+      if(current===sequence.current)setLoading(false);
     }
   }, [symbol]);
 
@@ -93,6 +74,7 @@ export function HfmExternalMarketIntelligencePanel(props: {
         </button>
       </header>
 
+      <p role="status">{loading?"Loading":error?"Withheld":String(assessment?.calendarAvailability??"Unavailable")+" / "+String(assessment?.status??"Unavailable")}</p>
       {error ? <p className="hap-emi-error" data-error="true">{error}</p> : null}
 
       <dl className="hap-emi-grid">

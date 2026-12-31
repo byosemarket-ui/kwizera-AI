@@ -2,7 +2,9 @@ import {
   HFM_FUNDAMENTALS_MAX_EVENTS_PER_QUERY,
   HFM_SMT_DOCS_URL,
 } from "./contracts.js";
-import { economicCalendarEnableInstructions, economicCalendarGateAvailability } from "./gate.js";
+import { HFM_FUNDAMENTALS_STALE_AFTER_MS } from "./contracts.js";
+import { utc } from "./authority.js";
+import { isEconomicCalendarProviderEnabled, economicCalendarEnableInstructions, economicCalendarGateAvailability } from "./gate.js";
 import { getBackgroundRefreshEnabled } from "./refresh.js";
 import { getHfmCalendarSchedulerStatus } from "./scheduler.js";
 import { buildHfmFundamentalsPackageForSnapshot } from "./snapshot-join.js";
@@ -12,11 +14,27 @@ import type { HfmEconomicEvent } from "./types.js";
 export function buildFundamentalsStatusPublic(): Record<string, unknown> {
   const availability = economicCalendarGateAvailability();
   const scheduler = getHfmCalendarSchedulerStatus();
+  let latest;
+  let cacheError=false;
+  try {
+    if (availability==="OK") latest=getHfmFundamentalsStorage().readGeneration(new Date().toISOString());
+  } catch { cacheError=true; }
+  const age=Date.now()-utc(latest?.state?.lastSuccessAtUtc);
   return {
     ok: true,
     availability,
     licensingCleared: availability !== "LICENSING_BLOCKED",
-    providerEnabled: availability !== "NOT_CONFIGURED" && availability !== "LICENSING_BLOCKED",
+    providerEnabled: isEconomicCalendarProviderEnabled(),
+    cacheAvailable: !!latest?.events.length,
+    cacheStatus: cacheError?"READ_FAILED":!latest?"UNAVAILABLE":
+      age>=0 && age<=HFM_FUNDAMENTALS_STALE_AFTER_MS?"FRESH":"STALE_OR_INVALID",
+    lastSuccessfulRetrieval:latest?.state?.lastSuccessAtUtc??null,
+    providerReachability:"NOT_PROBED",
+    historicalAuthority:latest?"RECORDED_OBSERVATIONS_ONLY":"UNAVAILABLE",
+    nativeCalendarAvailable:false,
+    analyticalWorkerActive:false,
+    interpretation:"NO_APPROVED_DIRECTIONAL_POLICY",
+    alignmentEligibility:"REQUIRES_BOUND_DECISION",
     liveAllowed: availability === "OK",
     backgroundRefreshEnabled: getBackgroundRefreshEnabled(),
     scheduler: {
@@ -68,8 +86,10 @@ export async function buildPublicCalendarQuery(input: {
   }
 
   const storage = getHfmFundamentalsStorage();
-  const state = await storage.loadProviderState();
-  let events = await storage.loadLatestEvents();
+  const current=storage.readGeneration(new Date().toISOString());
+  const state=current?.state;
+  const age=Date.now()-utc(state?.lastSuccessAtUtc);
+  let events=current?.events??[];
   const currencies = (input.currencies ?? []).map((c) => c.toUpperCase()).filter(Boolean);
   const impacts = (input.impacts ?? []).map((i) => i.toLowerCase()).filter(Boolean);
   if (currencies.length) {
@@ -90,7 +110,7 @@ export async function buildPublicCalendarQuery(input: {
   return {
     ok: true,
     found: events.length > 0,
-    availability: events.length ? "OK" : state?.lastSuccessAtUtc ? "EMPTY" : "UNAVAILABLE",
+    availability: events.length ? (age>=0 && age<=HFM_FUNDAMENTALS_STALE_AFTER_MS?"OK":"STALE") : state?.lastSuccessAtUtc ? "EMPTY" : "UNAVAILABLE",
     count: events.length,
     events: events.map(publicEvent),
     attribution: state?.attribution ?? null,
@@ -115,7 +135,7 @@ export async function buildPublicCalendarEvent(eventId: string): Promise<Record<
       mutatesBroker: false,
     };
   }
-  const event = await getHfmFundamentalsStorage().loadEvent(eventId);
+  const event = getHfmFundamentalsStorage().readGeneration(new Date().toISOString())?.events.find(e=>e.eventId===eventId);
   if (!event) {
     return {
       ok: false,

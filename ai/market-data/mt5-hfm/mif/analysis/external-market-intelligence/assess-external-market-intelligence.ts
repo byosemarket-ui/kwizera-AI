@@ -1,3 +1,6 @@
+import { verifiedEconomicPackage } from "../../../fundamentals/snapshot-join.js";
+import {bindingFor} from "./economic-decision.js";
+import {selectEconomicEvents} from "../../../fundamentals/authority.js";
 /**
  * Phase 07 — assessMifExternalMarketIntelligence (HFM_MT5).
  * Uses cached/fixture calendar events only. No live HTTP. No background worker.
@@ -6,7 +9,7 @@
 import { createHash } from "node:crypto";
 import {
   currenciesInSymbol,
-  eventRelevantToSymbol,
+  catalogLegs,
   filterEventsForSymbol,
   normalizeHfmSymbol,
 } from "../../../fundamentals/impact.js";
@@ -69,8 +72,9 @@ function capabilityMatrix(
 function buildRelevance(
   symbol: string,
   events: readonly HfmEconomicEvent[],
+  legs:string[],
 ): HfmInstrumentRelevanceRecord[] {
-  const parts = currenciesInSymbol(symbol);
+  const parts = legs;
   const out: HfmInstrumentRelevanceRecord[] = [];
   const seen = new Set<string>();
   for (const e of events) {
@@ -78,7 +82,7 @@ function buildRelevance(
     const key = `${symbol}:${ccy}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    const relevant = eventRelevantToSymbol(e, symbol);
+    const relevant = parts.includes(ccy);
     let relationshipType: HfmInstrumentRelevanceRecord["relationshipType"] = "UNRESOLVED";
     if (!relevant) {
       relationshipType = "UNRESOLVED";
@@ -127,17 +131,18 @@ export function assessMifExternalMarketIntelligence(
     "scores are NOT win probability or event probability",
   ];
 
+  const trusted = input.fundamentalsPackage ? bindingFor(input.fundamentalsPackage) : null;
   const empty = (
     status: MifExternalMarketStatus,
     reason: string,
     missing: string[] = [],
   ): MifExternalMarketIntelligenceAssessment => {
-    const id = idHash({ providerSymbol, status, reason });
+    const id = idHash({ providerSymbol, status, reason, asOfUtc, trusted, policy, packageId:input.fundamentalsPackage?.packageId });
     return {
       contractId: MIF_EXTERNAL_MARKET_CONTRACT_ID,
       contractVersion: MIF_EXTERNAL_MARKET_CONTRACT_VERSION,
       scope: "phase07-external-market-intelligence",
-      assessmentId: input.assessmentId ?? `emi:${id.slice(0, 16)}`,
+      assessmentId: `emi:${id.slice(0, 16)}`,
       inputIdentity: id,
       providerId: MIF_PROVIDER_ID,
       providerSymbol,
@@ -170,7 +175,7 @@ export function assessMifExternalMarketIntelligence(
         doesNotImplyDirection: true,
       },
       technicalFundamentalAlignment: "INSUFFICIENT_FUNDAMENTAL_DATA",
-      technicalBias: input.technicalBias?.overallTrendDirection ?? null,
+      technicalBias: trusted?.overallTrendDirection ?? null,
       fundamentalBias: null,
       supportingEvidence: [],
       contradictingEvidence: [],
@@ -180,7 +185,7 @@ export function assessMifExternalMarketIntelligence(
       fundamentalsPackageId: null,
       sourceRefs: {
         fundamentalsPackageId: null,
-        deepTechnicalAssessmentId: input.technicalBias?.assessmentId ?? null,
+        deepTechnicalAssessmentId: trusted?.assessmentId ?? null,
         eventIds: [],
       },
       diagnosticsSummary: reason,
@@ -203,6 +208,7 @@ export function assessMifExternalMarketIntelligence(
     return empty("BLOCKED", "providerSymbol required", ["providerSymbol"]);
   }
 
+  const legs=input.instrument ? catalogLegs(providerSymbol,input.instrument) : currenciesInSymbol(providerSymbol);
   const pkg = input.fundamentalsPackage ?? null;
   let events: HfmEconomicEvent[] = [];
   let dataSourceMode: "LIVE_CACHE" | "FIXTURE" | "UNAVAILABLE" =
@@ -212,7 +218,9 @@ export function assessMifExternalMarketIntelligence(
   let packageId: string | null = null;
 
   if (pkg && Array.isArray(pkg.events) && pkg.events.length) {
-    events = filterEventsForSymbol(pkg.events, providerSymbol, 40);
+    if (!verifiedEconomicPackage(pkg) || !liveAllowed || pkg.symbol!==providerSymbol || pkg.asOfUtc!==asOfUtc || pkg.providerId!=="SHOWMYTRADES" ||
+        !["OK","PARTIAL","STALE"].includes(pkg.availability)) return empty("BLOCKED","package_scope",["fundamentalsPackage"]);
+    events = selectEconomicEvents(pkg.events,asOfUtc).filter(e=>legs.includes(e.currency.toUpperCase()));
     packageId = pkg.packageId;
     calendarAvailability = pkg.availability;
     calendarFreshness = pkg.freshness;
@@ -220,9 +228,9 @@ export function assessMifExternalMarketIntelligence(
       ?? (pkg.availability === "OK" || pkg.availability === "PARTIAL" || pkg.availability === "STALE"
         ? "LIVE_CACHE"
         : "FIXTURE");
-  } else if (input.events?.length) {
-    events = filterEventsForSymbol([...input.events], providerSymbol, 40);
-    dataSourceMode = input.dataSourceMode ?? "FIXTURE";
+  } else if (input.events?.length && input.events.length <=4096 && process.env.NODE_ENV==="test") {
+    events = filterEventsForSymbol(selectEconomicEvents(input.events,asOfUtc),providerSymbol,input.events.length);
+    dataSourceMode = "FIXTURE";
     calendarAvailability = input.calendarAvailability ?? "OK";
     calendarFreshness = input.calendarFreshness ?? "FRESH";
   } else if (!liveAllowed && gate === "LICENSING_BLOCKED") {
@@ -233,7 +241,7 @@ export function assessMifExternalMarketIntelligence(
     return empty("INSUFFICIENT_DATA", "no_calendar_events_in_cache_or_fixture", ["events"]);
   }
 
-  const relevance = buildRelevance(providerSymbol, events);
+  const relevance = buildRelevance(providerSymbol, events,legs);
   const surprises = events.map((e) => ({
     eventId: e.eventId,
     surprise: computeNumericSurprise(e.forecast, e.actual),
@@ -243,7 +251,11 @@ export function assessMifExternalMarketIntelligence(
   ).length;
 
   const eventRisk = assessEventRisk({ events, asOfUtc, policy });
-  const technicalBias = input.technicalBias?.overallTrendDirection ?? null;
+  if(calendarFreshness!=="FRESH"){
+    eventRisk.riskClass="UNKNOWN_EVENT_RISK";
+    eventRisk.explanation="Reference only. Cache freshness is unconfirmed.";
+  }
+  const technicalBias = trusted?.overallTrendDirection ?? null;
   const fundamentalBias = deriveFundamentalBias({
     releasedWithSurprise,
     hasRelevantEvents: events.length > 0,
@@ -272,12 +284,14 @@ export function assessMifExternalMarketIntelligence(
   }
 
   let status: MifExternalMarketStatus = "VALID";
-  if (calendarFreshness === "STALE") status = "WARNING";
+  if(pkg?.qualityWarnings.length)status="WARNING";
+  if (calendarAvailability!=="OK" || calendarFreshness!=="FRESH") status = "WARNING";
   if (calendarAvailability === "STALE") status = "WARNING";
   if (dataSourceMode === "FIXTURE") status = "WARNING";
   if (!events.length) status = "INSUFFICIENT_DATA";
 
   const id = idHash({
+    asOfUtc,events,policy,calendarAvailability,calendarFreshness,dataSourceMode,instrument,technical:trusted,
     contractId: MIF_EXTERNAL_MARKET_CONTRACT_ID,
     providerSymbol,
     packageId,
@@ -291,7 +305,7 @@ export function assessMifExternalMarketIntelligence(
     contractId: MIF_EXTERNAL_MARKET_CONTRACT_ID,
     contractVersion: MIF_EXTERNAL_MARKET_CONTRACT_VERSION,
     scope: "phase07-external-market-intelligence",
-    assessmentId: input.assessmentId ?? `emi:${id.slice(0, 16)}`,
+    assessmentId: `emi:${id.slice(0, 16)}`,
     inputIdentity: id,
     providerId: MIF_PROVIDER_ID,
     providerSymbol,
@@ -307,9 +321,9 @@ export function assessMifExternalMarketIntelligence(
     calendarFreshness,
     calendarProviderId: "SHOWMYTRADES",
     dataSourceMode,
-    relevantEvents: events,
+    relevantEvents: events.slice(0,40),
     relevance,
-    surprises,
+    surprises:surprises.slice(0,40),
     eventRisk,
     technicalFundamentalAlignment: alignment,
     technicalBias,
@@ -321,12 +335,12 @@ export function assessMifExternalMarketIntelligence(
       "financial_news_feed",
       "central_bank_live_feed",
     ],
-    limitations: baseLimitations,
-    capabilityMatrix: capabilityMatrix(true, dataSourceMode === "FIXTURE"),
+    limitations: [...baseLimitations,...(pkg?.qualityWarnings??[]),"NO_APPROVED_DIRECTIONAL_POLICY"],
+    capabilityMatrix: capabilityMatrix(calendarAvailability==="OK" && calendarFreshness==="FRESH", dataSourceMode === "FIXTURE"),
     fundamentalsPackageId: packageId,
     sourceRefs: {
       fundamentalsPackageId: packageId,
-      deepTechnicalAssessmentId: input.technicalBias?.assessmentId ?? null,
+      deepTechnicalAssessmentId: trusted?.assessmentId ?? null,
       eventIds: events.map((e) => e.eventId),
     },
     diagnosticsSummary:

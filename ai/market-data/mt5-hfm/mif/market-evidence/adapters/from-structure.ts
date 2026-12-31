@@ -1402,6 +1402,7 @@ export function adaptExternalMarketIntelligenceToEvidence(
   assessment: MifExternalMarketIntelligenceAssessment,
   opts?: { analysisId?: string | null; runId?: string | null; snapshotId?: string | null },
 ): MifUnifiedMarketEvidence {
+  const governing = assessment.relevantEvents.find(e=>e.eventId===assessment.eventRisk.governingEventId);
   return buildUnifiedEvidence({
     sourceEngine: assessment.engineId,
     engineVersion: assessment.engineVersion,
@@ -1410,8 +1411,8 @@ export function adaptExternalMarketIntelligenceToEvidence(
     timeframe: null,
     instrument: assessment.instrument,
     direction: "NEUTRAL",
-    eventTime: assessment.assessmentTimestamp,
-    observedAt: assessment.assessmentTimestamp,
+    eventTime: governing?.scheduledAtUtc??assessment.assessmentTimestamp,
+    observedAt: governing?.retrievedAtUtc??assessment.assessmentTimestamp,
     candleStatus: null,
     warnings: assessment.dataSourceMode === "FIXTURE" ? ["fixture_or_cache_only"] : [],
     limitations: assessment.limitations,

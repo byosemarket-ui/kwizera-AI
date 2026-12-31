@@ -69,13 +69,58 @@ export function classifyTechnicalFundamentalAlignment(input: {
  * return NEUTRAL/UNKNOWN rather than inventing macro interpretation.
  */
 export function deriveFundamentalBias(input: {
+  votes?: readonly EconomicVote[];
   releasedWithSurprise: number;
   hasRelevantEvents: boolean;
 }): "BULLISH" | "BEARISH" | "NEUTRAL" | "MIXED" | "UNKNOWN" {
-  if (!input.hasRelevantEvents) return "UNKNOWN";
-  if (input.releasedWithSurprise > 0) {
-    // Comparable surprises present but direction for currency is unspecified.
-    return "NEUTRAL";
+  return input.hasRelevantEvents ? interpretEconomicEvidence(input.votes??[]) : 'UNKNOWN';
+}
+export interface InterpretationRule {
+  version:string;
+  series:string;
+  unit:string;
+  basis:string;
+  regime:string;
+  currency:string;
+  polarity:"SUPPORTIVE"|"ADVERSE";
+}
+export interface EconomicVote {
+  releaseId:string;
+  dependency:string;
+  series:string;
+  unit:string;
+  period:string;
+  basis:string;
+  regime:string;
+  currency:string;
+  leg:"BASE"|"QUOTE";
+  direction:"ABOVE_FORECAST"|"BELOW_FORECAST"|"IN_LINE";
+  eligible:boolean;
+}
+
+// No production polarity has been approved. The explicit rule argument is for isolated policy evaluation.
+export const approvedRules: readonly InterpretationRule[] = Object.freeze([]);
+export function interpretEconomicEvidence(votes:readonly EconomicVote[],rules:readonly InterpretationRule[]=approvedRules) {
+  const groups=new Map<string,number>();
+  const used=new Map<string,number>();
+  for(const v of votes) {
+    if(!v.eligible || !v.period || !v.dependency || !v.releaseId || !["BASE","QUOTE"].includes(v.leg))continue;
+    const matches=rules.filter(r=>r.version && r.series && r.series===v.series && r.unit && r.unit===v.unit &&
+      r.basis && r.basis===v.basis && r.regime && r.regime===v.regime && r.currency===v.currency &&
+      ["SUPPORTIVE","ADVERSE"].includes(r.polarity));
+    if(matches.length!==1 || !["IN_LINE","ABOVE_FORECAST","BELOW_FORECAST"].includes(v.direction))continue;
+    const sign=(v.direction==="IN_LINE"?0:v.direction==="ABOVE_FORECAST"?1:-1)*
+      (matches[0]!.polarity==="SUPPORTIVE"?1:-1)*(v.leg==="BASE"?1:-1);
+    if(used.has(v.releaseId)){
+      if(used.get(v.releaseId)!==sign)return "MIXED";
+      continue;
+    }
+    used.set(v.releaseId,sign);
+    if(groups.has(v.dependency)&&groups.get(v.dependency)!==sign)return "MIXED";
+    groups.set(v.dependency,sign);
   }
-  return "NEUTRAL";
+  const signs=new Set(groups.values());
+  if(!signs.size)return "UNKNOWN";
+  if(signs.has(1)&&signs.has(-1))return "MIXED";
+  return signs.has(1)?"BULLISH":signs.has(-1)?"BEARISH":"NEUTRAL";
 }

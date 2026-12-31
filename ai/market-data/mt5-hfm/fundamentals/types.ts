@@ -43,6 +43,10 @@ export interface HfmEconomicEvent {
   freshness: HfmEconomicFreshness;
   completeness: "COMPLETE" | "PARTIAL" | "MISSING_VALUES";
   qualityWarnings: string[];
+  sourceSequence?: number;
+  revisedPrevious?: string | null;
+  revisionId?: string;
+  firstSeenAtUtc?: string;
   revisionOfEventId: string | null;
   /** Informational only — never a trade signal. */
   analyticalOnly: true;
