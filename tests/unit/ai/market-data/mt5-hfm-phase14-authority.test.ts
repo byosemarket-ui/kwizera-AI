@@ -180,3 +180,32 @@ it('benchmarks isolated generation reads and joins',()=>isolated(async()=>{
     console.log('P14PERF',JSON.stringify({n,cold,median:(timings[14]!+timings[15]!)/2,p95:timings[28],max:timings[29],rss:process.memoryUsage().rss,cpu:process.cpuUsage(cpu),output,input:Buffer.byteLength(JSON.stringify(events)),reads:31}))
   }
 }),120000)
+
+it('does not infer coverage from later observations in either order', () => {
+  const observations = [event(0), event(2,'3%')]
+  for (const events of [observations, [...observations].reverse()]) {
+    for (const t of [-10,-1,0,1,2,3]) {
+      const input = {providerSymbol:'EURUSD',assessmentTimestamp:at(t),asOfUtc:at(t)}
+      const prefix = events.filter(e => e.retrievedAtUtc <= at(t))
+      expect(assess({...input,events})).toEqual(assess({...input,events:prefix}))
+      if (t < 0) expect(assess({...input,events}).calendarFreshness).not.toBe('FRESH')
+    }
+  }
+})
+
+it('requires matching catalog metadata for prefixed, suffixed and cross symbols', () => {
+  for (const symbol of ['MEURUSD','EURUSD.A','USDEUR','XAUJPY']) {
+    const [baseCurrency, quoteCurrency] = symbol === 'XAUJPY' ? ['XAU','JPY'] :
+      symbol === 'USDEUR' ? ['USD','EUR'] : ['EUR','USD']
+    const row = {providerId:'HFM_MT5',providerSymbol:symbol,baseCurrency,quoteCurrency,
+      metadataComplete:true,catalogVersion:'controlled'}
+    expect(catalogLegs(symbol,row as never)).toEqual([baseCurrency,quoteCurrency])
+    expect(catalogLegs(symbol,{...row,baseCurrency:quoteCurrency} as never)).toEqual([])
+    expect(catalogLegs(symbol,null)).toEqual([])
+  }
+})
+
+it('rejects an unsolicited 304 without a committed validator',()=>isolated(async()=>{
+  const result=await refreshHfmEconomicCalendar({force:true,fetchImpl:async()=>new Response(null,{status:304})})
+  expect(result.ok).toBe(false)
+}))

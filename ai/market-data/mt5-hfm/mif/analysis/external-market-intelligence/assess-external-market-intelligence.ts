@@ -10,7 +10,7 @@ import { createHash } from "node:crypto";
 import {
   currenciesInSymbol,
   catalogLegs,
-  filterEventsForSymbol,
+
   normalizeHfmSymbol,
 } from "../../../fundamentals/impact.js";
 import {
@@ -154,8 +154,8 @@ export function assessMifExternalMarketIntelligence(
       modelVersion: MIF_EXTERNAL_MARKET_MODEL_VERSION,
       assessmentTimestamp,
       status,
-      calendarAvailability: input.calendarAvailability ?? gate,
-      calendarFreshness: input.calendarFreshness ?? "DISABLED",
+      calendarAvailability: gate === "OK" ? "UNAVAILABLE" : gate,
+      calendarFreshness: gate === "OK" ? "UNKNOWN" : "DISABLED",
       calendarProviderId: null,
       dataSourceMode: "UNAVAILABLE",
       relevantEvents: [],
@@ -217,10 +217,13 @@ export function assessMifExternalMarketIntelligence(
   let calendarFreshness = input.calendarFreshness ?? "UNKNOWN";
   let packageId: string | null = null;
 
+  // The presence of later observations cannot establish earlier coverage.
+  const knownFixture = !pkg && process.env.NODE_ENV === "test" && input.events && input.events.length <= 4096
+    ? selectEconomicEvents(input.events, asOfUtc) : [];
   if (pkg && Array.isArray(pkg.events) && pkg.events.length) {
     if (!verifiedEconomicPackage(pkg) || !liveAllowed || pkg.symbol!==providerSymbol || pkg.asOfUtc!==asOfUtc || pkg.providerId!=="SHOWMYTRADES" ||
         !["OK","PARTIAL","STALE"].includes(pkg.availability)) return empty("BLOCKED","package_scope",["fundamentalsPackage"]);
-    events = selectEconomicEvents(pkg.events,asOfUtc).filter(e=>legs.includes(e.currency.toUpperCase()));
+    events = pkg.events.filter(e=>legs.includes(e.currency.toUpperCase()));
     packageId = pkg.packageId;
     calendarAvailability = pkg.availability;
     calendarFreshness = pkg.freshness;
@@ -228,8 +231,8 @@ export function assessMifExternalMarketIntelligence(
       ?? (pkg.availability === "OK" || pkg.availability === "PARTIAL" || pkg.availability === "STALE"
         ? "LIVE_CACHE"
         : "FIXTURE");
-  } else if (input.events?.length && input.events.length <=4096 && process.env.NODE_ENV==="test") {
-    events = filterEventsForSymbol(selectEconomicEvents(input.events,asOfUtc),providerSymbol,input.events.length);
+  } else if (knownFixture.length) {
+    events = knownFixture.filter(e => legs.includes(e.currency.toUpperCase()));
     dataSourceMode = "FIXTURE";
     calendarAvailability = input.calendarAvailability ?? "OK";
     calendarFreshness = input.calendarFreshness ?? "FRESH";

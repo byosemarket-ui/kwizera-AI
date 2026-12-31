@@ -50,8 +50,8 @@ export function selectEconomicEvents(rows: readonly Event[], asOfUtc: string) {
     const versions = group.slice().sort((a,b) => utc(b.retrievedAtUtc)-utc(a.retrievedAtUtc) || material(a).localeCompare(material(b)));
     const latest = versions[0]!;
     const results = versions.filter(e=>e.status === "released" && e.actual);
-    const conflict = new Set(results.map(e=>digest([e.actual,e.previous,e.revisedPrevious,e.period,e.unit]))).size > 1;
-    const tied = versions.some(e=>utc(e.retrievedAtUtc)===utc(latest.retrievedAtUtc) && material(e)!==material(latest));
+    const conflict = results.length > 1 && new Set(results.map(e=>digest([e.actual,e.previous,e.revisedPrevious,e.period,e.unit]))).size > 1;
+    const tied = versions.some(e=>e !== latest && utc(e.retrievedAtUtc)===utc(latest.retrievedAtUtc) && material(e)!==material(latest));
     const ordered = results.every(e=>Number.isSafeInteger(e.sourceSequence) && e.sourceSequence! >= 0);
     const winner = conflict && ordered ? results.slice().sort((a,b)=>b.sourceSequence!-a.sourceSequence!)[0] : undefined;
     const ambiguous = tied || (conflict && (!winner || results.some(e=>e.sourceSequence===winner.sourceSequence && material(e)!==material(winner))));

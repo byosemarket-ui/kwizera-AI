@@ -10,13 +10,16 @@ export class EconomicLedger {
     const db = new (process.getBuiltinModule("node:sqlite") as typeof import("node:sqlite")).DatabaseSync(this.file);
     try {
       db.exec("PRAGMA busy_timeout=1000; PRAGMA foreign_keys=ON; PRAGMA max_page_count=65536;");
-      if (write) db.exec(`BEGIN IMMEDIATE;
+      db.exec(write ? "BEGIN IMMEDIATE" : "BEGIN");
+      const version = db.prepare("PRAGMA user_version").get()?.user_version;
+      if (version !== 0 && version !== 1) throw Error("UNSUPPORTED_ECONOMIC_SCHEMA");
+      if (write) db.exec(`
         CREATE TABLE IF NOT EXISTS lease (id INTEGER PRIMARY KEY, owner TEXT, expiry INTEGER);
         CREATE TABLE IF NOT EXISTS observations (event TEXT, revision TEXT, seen INTEGER, body TEXT, PRIMARY KEY(event,revision));
         CREATE INDEX IF NOT EXISTS by_time ON observations(event,seen);
         CREATE TABLE IF NOT EXISTS generations (id INTEGER PRIMARY KEY, seen INTEGER, membership TEXT, state TEXT);
         CREATE INDEX IF NOT EXISTS generations_time ON generations(seen);`);
-      else db.exec("BEGIN");
+      if (write && version === 0) db.exec("PRAGMA user_version=1");
       const result=fn(db);
       db.exec("COMMIT");
       return result;
@@ -68,7 +71,7 @@ export class EconomicLedger {
       const events=rows.map(row=>{
         const e:Event=JSON.parse(String(row.body));
         if(material(e)!==row.revision) throw Error("ECONOMIC_HISTORY_CORRUPT");
-        return e;
+        return {...e, revisionId:String(row.revision)};
       });
       const state:State|null=JSON.parse(String(g.state));
       return {events:selectEconomicEvents(events,asOfUtc),state,generation:digest([g.seen,g.membership,g.state])};

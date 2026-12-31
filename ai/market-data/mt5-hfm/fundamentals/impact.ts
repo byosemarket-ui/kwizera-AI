@@ -45,8 +45,11 @@ export function catalogLegs(symbol:string, row?:MifCanonicalInstrument|null):str
       normalizeHfmSymbol(symbol)!==row.providerSymbol || !row.metadataComplete) return [];
   const base=normalizeHfmSymbol(row.baseCurrency??"");
   const quote=normalizeHfmSymbol(row.quoteCurrency??"");
+  // HFM reports the settlement currency on both sides of spot gold.
+  // This admits settlement relevance only, never an inferred directional leg.
+  if (row.providerSymbol === "XAUUSD" && base === "USD" && quote === "USD") return [quote];
   if (!/^[A-Z]{3}$/.test(base) || !/^[A-Z]{3}$/.test(quote) || base===quote ||
-      !row.providerSymbol.startsWith(base+quote)) return [];
+      !row.providerSymbol.includes(base+quote)) return [];
   return [base,quote];
 }
 
@@ -101,9 +104,9 @@ export function buildEventImpactSummary(event: HfmEconomicEvent): HfmEventImpact
     importance: importanceFromImpact(event.impact),
     relevantCurrencies: [event.currency.toUpperCase()],
     relevantInstruments: instrumentsForCurrency(event.currency),
-    forecastAvailable: Boolean(event.forecast.trim()),
-    previousAvailable: Boolean(event.previous.trim()),
-    actualAvailable: Boolean(event.actual.trim()),
+    forecastAvailable: Boolean(event.forecast?.trim()),
+    previousAvailable: Boolean(event.previous?.trim()),
+    actualAvailable: Boolean(event.actual?.trim()),
     surprise,
     surpriseComparable: comparable,
     directionalImplication: "UNSPECIFIED",

@@ -123,16 +123,21 @@ async function doRefresh(input?: {
   const prev = (await storage.loadProviderState()) ?? null;
   const attemptAt = new Date().toISOString();
   try {
-    const result = await fetchShowMyTradesCalendar({
+    const validator = storage.readGeneration(attemptAt)?.state?.etag ?? null;
+  const result = await fetchShowMyTradesCalendar({
       currency: HFM_FUNDAMENTALS_CURRENCIES.join(","),
       impact: "high,medium,low",
       days: HFM_FUNDAMENTALS_DEFAULT_DAYS,
-      etag: storage.readGeneration(attemptAt) ? prev?.etag ?? null : null,
+      etag: validator,
       signal: input?.signal,
       fetchImpl: input?.fetchImpl,
     });
 
-    if (result.notModified) {
+    if (result.notModified && !validator) {
+    return {ok:false,code:"INVALID_GENERATION",message:"No matching cached representation",
+      availability:"UNAVAILABLE",placesOrders:false,mutatesBroker:false,backgroundRefreshEnabled:bgFlag()};
+  }
+  if (result.notModified) {
       lastRefreshAtMs = Date.now();
       const state: HfmFundamentalsProviderState = {
         providerId: HFM_FUNDAMENTALS_PROVIDER_ID,
