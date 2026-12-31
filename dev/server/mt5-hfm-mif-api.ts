@@ -1,3 +1,4 @@
+import {economicDecision} from "../../ai/market-data/mt5-hfm/mif/analysis/external-market-intelligence/economic-decision.js";
 import { awaitObservedSecond, loadFibCatalog } from "../../ai/market-data/mt5-hfm/mif/analysis/fibonacci/catalog.js";
 import { deepTechnicalMarketContext } from "../../ai/market-data/mt5-hfm/mif/analysis/deep-technical-intelligence/market-freshness.js";
 import { randomUUID } from "node:crypto";
@@ -4292,7 +4293,8 @@ export async function handleMt5HfmMifApi(
     return true;
   }
 
-  if (url.pathname === `${PATH_PREFIX}/deep-technical-intelligence` && req.method === "POST") {
+  const economicRequest = url.pathname === `${PATH_PREFIX}/external-market-intelligence`;
+  if ((economicRequest || url.pathname === `${PATH_PREFIX}/deep-technical-intelligence`) && req.method === "POST") {
     let body: Record<string, unknown> = {};
     try {
       body = await readJsonBody(req);
@@ -4356,6 +4358,11 @@ export async function handleMt5HfmMifApi(
     const bundles = [];
     const mtfSources = [];
     const errors: string[] = [];
+    if(economicRequest && (body.providerId!=="HFM_MT5" || body.persist!==false || body.contextSource!=="SERVER_HFM_H1" || primaryTimeframe!=="H1" ||
+       Object.keys(body).some(k=>!["symbol","providerId","primaryTimeframe","contextSource","persist"].includes(k)))) {
+      sendJson(res,422,{ok:false,error:{code:"E4_POLICY_DENIED",message:"Server-held H1 context required"},placesOrders:false,acceptsForExecution:false});
+      return true;
+    }
     const technicalTfs = timeframes.slice(0, 6);
     const technicalLoaded: Array<{ tf: string; hist: Awaited<ReturnType<typeof fetchHfmHistoricalCandles>> }> = [];
     // Analytical path defaults to on-demand refresh so dump/cache age cannot
@@ -4391,6 +4398,10 @@ export async function handleMt5HfmMifApi(
       primaryTimeframe,
       nowMs: explicitAssessmentTimestamp ? Date.parse(explicitAssessmentTimestamp) : undefined,
     });
+    if (economicRequest && !technicalGate.outcome.enforcementActive) {
+      sendJson(res,422,{ok:false,error:{code:"E4_POLICY_DENIED",message:"Engine 4 enforcement required."},placesOrders:false,acceptsForExecution:false});
+      return true;
+    }
     if (!technicalGate.outcome.allowed) {
       sendMifPolicyRefusal(res, sendJson, technicalGate);
       return true;
@@ -4607,6 +4618,18 @@ export async function handleMt5HfmMifApi(
           assessmentId: typeof body.assessmentId === "string" ? body.assessmentId : undefined,
         })
       : null;
+    if(economicRequest) {
+      const primary=bundles.find(b=>b.timeframe===primaryTimeframe);
+      const decision=await economicDecision({symbol,timeframe:primaryTimeframe,cutoff:assessmentTimestamp,
+        historical:false,dti:assessment,quality:technicalGate.qualityWire,server:fibSource?.catalog?.server??null,
+        observationDigest:primary?.sourceObservationDigest??null});
+      const response={ok:!!decision.technical,providerId:MIF_PROVIDER_ID,symbol,
+        ...(decision.technical?decision:{error:{code:"E4_POLICY_DENIED",message:"Technical authority withheld. Calendar remains informational."}}),
+        persisted:false,placesOrders:false,mutatesBroker:false,callsOpenAi:false,acceptsForExecution:false};
+      assertNoSecretsInMt5HfmPayload(response);
+      sendJson(res,decision.technical?200:422,response);
+      return true;
+    }
     const evidence = assessment
       ? adaptDeepTechnicalIntelligenceToEvidence(assessment, { snapshotId: null })
       : null;
@@ -4667,127 +4690,6 @@ export async function handleMt5HfmMifApi(
       acceptsForExecution: false,
       fundamentalsStatus: buildFundamentalsStatusPublic(),
     });
-    return true;
-  }
-
-  if (url.pathname === `${PATH_PREFIX}/external-market-intelligence` && req.method === "POST") {
-    let body: Record<string, unknown> = {};
-    try {
-      body = await readJsonBody(req);
-    } catch {
-      body = {};
-    }
-    const symbol = String(body.symbol ?? body.providerSymbol ?? "").trim().toUpperCase();
-    if (!symbol) {
-      sendJson(res, 400, {
-        ok: false,
-        error: { code: "INVALID_INSTRUMENT", message: "symbol required" },
-        placesOrders: false,
-        mutatesBroker: false,
-        acceptsForExecution: false,
-      });
-      return true;
-    }
-    const providerRaw = String(body.providerId ?? body.provider ?? MIF_PROVIDER_ID).trim().toUpperCase();
-    if (providerRaw !== MIF_PROVIDER_ID) {
-      sendJson(res, 400, {
-        ok: false,
-        error: {
-          code: "WRONG_PROVIDER",
-          message: `provider ${providerRaw} rejected; only HFM_MT5 permitted`,
-        },
-        placesOrders: false,
-        mutatesBroker: false,
-        acceptsForExecution: false,
-      });
-      return true;
-    }
-    if (
-      refuseClaim(
-        res,
-        sendJson,
-        evaluateStoredMifClaimGate({
-          symbol,
-          dataQualityStatus: typeof body.dataQualityStatus === "string" ? body.dataQualityStatus : null,
-          candleFormation:
-            body.candleFormation === "forming" || body.candleFormation === "closed"
-              ? body.candleFormation
-              : "unknown",
-        }),
-      )
-    ) {
-      return true;
-    }
-    const assessmentTimestamp = new Date().toISOString();
-    const asOfUtc = String(body.asOfUtc || assessmentTimestamp);
-    const technicalBias = body.technicalBias && typeof body.technicalBias === "object"
-      ? (body.technicalBias as {
-          assessmentId?: string;
-          overallTrendDirection?: "BULLISH" | "BEARISH" | "NEUTRAL" | "MIXED" | "UNKNOWN";
-        })
-      : null;
-
-    // Prefer fixture events when provided (deterministic / gates-off path).
-    let assessment = null;
-    if (Array.isArray(body.fixtureEvents) && body.fixtureEvents.length) {
-      const retrievedAt = assessmentTimestamp;
-      const events = body.fixtureEvents
-        .map((raw) => normalizeSmtEvent(raw, retrievedAt))
-        .filter((e): e is NonNullable<typeof e> => e != null);
-      assessment = assessMifExternalMarketIntelligence({
-        providerSymbol: symbol,
-        asOfUtc,
-        events,
-        technicalBias,
-        assessmentTimestamp,
-        dataSourceMode: "FIXTURE",
-        calendarAvailability: "OK",
-        calendarFreshness: "FRESH",
-      });
-    } else {
-      const pkg = await buildHfmFundamentalsPackageForSnapshot({
-        snapshotId: String(body.snapshotId || `emi:${symbol}:${asOfUtc}`),
-        symbol,
-        asOfUtc,
-        persist: false,
-      });
-      assessment = assessMifExternalMarketIntelligence({
-        providerSymbol: symbol,
-        asOfUtc,
-        fundamentalsPackage: pkg,
-        technicalBias,
-        assessmentTimestamp,
-        dataSourceMode: pkg.events.length
-          ? (isEconomicCalendarLiveAllowed() ? "LIVE_CACHE" : "FIXTURE")
-          : "UNAVAILABLE",
-        calendarAvailability: pkg.availability,
-        calendarFreshness: pkg.freshness,
-      });
-    }
-
-    const evidence = assessment
-      ? adaptExternalMarketIntelligenceToEvidence(assessment, {
-          snapshotId: body.snapshotId ? String(body.snapshotId) : null,
-        })
-      : null;
-    const payload = {
-      ok: !!assessment && assessment.status !== "BLOCKED",
-      providerId: MIF_PROVIDER_ID,
-      symbol,
-      assessedAt: assessmentTimestamp,
-      assessment,
-      evidence,
-      isWinProbability: false,
-      isEventProbability: false,
-      doesNotConfirmOrInvalidateLifecycleAlone: true,
-      placesOrders: false,
-      mutatesBroker: false,
-      acceptsForExecution: false,
-      callsOpenAi: false,
-      backgroundRefreshEnabled: false,
-    };
-    assertNoSecretsInMt5HfmPayload(payload);
-    sendJson(res, assessment ? 200 : 422, payload);
     return true;
   }
 

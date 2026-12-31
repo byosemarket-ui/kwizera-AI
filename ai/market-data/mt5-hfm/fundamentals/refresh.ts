@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+import { validClock } from "./authority.js";
 /**
  * Calendar refresh — manual admin POST and optional backend auto-scheduler.
  * Browser reads never trigger provider HTTP; only this module does.
@@ -104,7 +106,7 @@ async function doRefresh(input?: {
   }
 
   const storage = getHfmFundamentalsStorage();
-  const holder = `refresh-${now}`;
+  const holder = randomUUID();
   const locked = await storage.tryAcquireRefreshLock(holder);
   if (!locked) {
     return {
@@ -121,16 +123,21 @@ async function doRefresh(input?: {
   const prev = (await storage.loadProviderState()) ?? null;
   const attemptAt = new Date().toISOString();
   try {
-    const result = await fetchShowMyTradesCalendar({
+    const validator = storage.readGeneration(attemptAt)?.state?.etag ?? null;
+  const result = await fetchShowMyTradesCalendar({
       currency: HFM_FUNDAMENTALS_CURRENCIES.join(","),
       impact: "high,medium,low",
       days: HFM_FUNDAMENTALS_DEFAULT_DAYS,
-      etag: prev?.etag ?? null,
+      etag: validator,
       signal: input?.signal,
       fetchImpl: input?.fetchImpl,
     });
 
-    if (result.notModified) {
+    if (result.notModified && !validator) {
+    return {ok:false,code:"INVALID_GENERATION",message:"No matching cached representation",
+      availability:"UNAVAILABLE",placesOrders:false,mutatesBroker:false,backgroundRefreshEnabled:bgFlag()};
+  }
+  if (result.notModified) {
       lastRefreshAtMs = Date.now();
       const state: HfmFundamentalsProviderState = {
         providerId: HFM_FUNDAMENTALS_PROVIDER_ID,
@@ -183,12 +190,25 @@ async function doRefresh(input?: {
       };
     }
 
-    const normalized = normalizeSmtCalendarPayload(result.json, attemptAt);
-    await storage.saveEvents(normalized.events);
+    const observed = new Date().toISOString();
+    const normalized = normalizeSmtCalendarPayload(result.json, observed);
+    const unique = new Set(normalized.events.map(e=>e.eventId));
+    const envelope = result.json as Record<string,unknown>;
+    if (envelope.has_more || envelope.next || envelope.truncated || envelope.error ||
+        (envelope.count != null && envelope.count!==normalized.events.length) ||
+        normalized.events.some(e=>!HFM_FUNDAMENTALS_CURRENCIES.some(c=>c===e.currency) ||
+          !["high","medium","low"].includes(e.impact) || e.status==="unknown") ||
+        !normalized.events.length || normalized.dropped || normalized.count!==normalized.events.length ||
+        unique.size!==normalized.events.length || normalized.events.length>4096 ||
+        normalized.events.some(e=>!validClock(e))) {
+      if(prev) await storage.saveProviderState({...prev,lastError:"INVALID_GENERATION",lastAttemptAtUtc:attemptAt});
+      return {ok:false,code:"INVALID_GENERATION",message:"Incomplete or ambiguous calendar response",
+        availability:"UNAVAILABLE", placesOrders:false, mutatesBroker:false,backgroundRefreshEnabled:bgFlag()};
+    }
     lastRefreshAtMs = Date.now();
     const state: HfmFundamentalsProviderState = {
       providerId: HFM_FUNDAMENTALS_PROVIDER_ID,
-      lastSuccessAtUtc: attemptAt,
+      lastSuccessAtUtc: observed,
       lastAttemptAtUtc: attemptAt,
       lastError: null,
       etag: result.etag,
@@ -197,6 +217,7 @@ async function doRefresh(input?: {
       attribution: normalized.attribution,
       backgroundRefreshEnabled: bgFlag(),
     };
+    storage.ledger.publish(normalized.events,state,holder);
     await storage.saveProviderState(state);
 
     return {

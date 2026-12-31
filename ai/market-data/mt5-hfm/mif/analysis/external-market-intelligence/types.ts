@@ -81,6 +81,7 @@ export interface HfmEventRiskAssessment {
   riskClass: HfmEventRiskClass;
   asOfUtc: string;
   relevantEventIds: string[];
+  governingEventId?:string;
   nearestEventId: string | null;
   nearestEventTitle: string | null;
   nearestScheduledAtUtc: string | null;

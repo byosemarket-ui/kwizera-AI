@@ -1,3 +1,6 @@
+import { EconomicLedger } from "./economic-ledger.js";
+import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { createHash } from "node:crypto";
@@ -20,13 +23,13 @@ async function ensureDir(dir: string): Promise<void> {
 
 async function atomicWrite(filePath: string, data: string): Promise<void> {
   await ensureDir(path.dirname(filePath));
-  const tmp = `${filePath}.tmp.${process.pid}.${Date.now()}`;
+  const tmp = `${filePath}.tmp.${randomUUID()}`;
   await fs.writeFile(tmp, data, "utf8");
   await fs.rename(tmp, filePath);
 }
 
 function safeId(id: string): string {
-  return id.replace(/[^a-zA-Z0-9._:-]+/g, "_").slice(0, 180);
+  return createHash("sha256").update(id).digest("hex");
 }
 
 export class HfmFundamentalsStorage {
@@ -42,6 +45,12 @@ export class HfmFundamentalsStorage {
     this.revisionsDir = path.join(this.root, "calendar", "revisions");
     this.indexesDir = path.join(this.root, "calendar", "indexes");
     this.snapshotsDir = path.join(this.root, "snapshots");
+  }
+
+  get ledger() { return new EconomicLedger(path.join(this.root, "events-v2.sqlite3")); }
+
+  readGeneration(asOfUtc:string) {
+    return existsSync(path.join(this.root,"events-v2.sqlite3")) ? this.ledger.at(asOfUtc) : null;
   }
 
   async ensureReady(): Promise<void> {
@@ -87,23 +96,19 @@ export class HfmFundamentalsStorage {
   }
 
   async saveEvents(events: HfmEconomicEvent[]): Promise<void> {
-    for (const e of events) {
-      await this.saveEvent(e);
-    }
-    const index = {
-      updatedAtUtc: new Date().toISOString(),
-      count: events.length,
-      eventIds: events.map((e) => e.eventId),
-    };
-    await atomicWrite(
-      path.join(this.indexesDir, "latest.json"),
-      `${JSON.stringify(index, null, 2)}\n`,
-    );
+    await this.ensureReady();
+    this.ledger.publish(events,null);
   }
 
   async loadEvent(eventId: string): Promise<HfmEconomicEvent | null> {
+    const current=this.readGeneration(new Date().toISOString());
+    if(current) return current.events.find(e=>e.eventId===eventId)??null;
+    return this.legacyEvent(eventId);
+  }
+  private async legacyEvent(eventId:string) {
     try {
-      const raw = await fs.readFile(this.eventPath(eventId), "utf8");
+      const legacy = path.join(this.eventsDir, eventId.replace(/[^a-zA-Z0-9._:-]+/g, "_").slice(0,180)+".json");
+      const raw = await fs.readFile(existsSync(this.eventPath(eventId))?this.eventPath(eventId):legacy, "utf8");
       return JSON.parse(raw) as HfmEconomicEvent;
     } catch {
       return null;
@@ -111,12 +116,15 @@ export class HfmFundamentalsStorage {
   }
 
   async loadLatestEvents(): Promise<HfmEconomicEvent[]> {
+    const current = this.readGeneration(new Date().toISOString());
+    if(current) return current.events;
     try {
       const raw = await fs.readFile(path.join(this.indexesDir, "latest.json"), "utf8");
       const idx = JSON.parse(raw) as { eventIds?: string[] };
       const out: HfmEconomicEvent[] = [];
-      for (const id of idx.eventIds ?? []) {
-        const e = await this.loadEvent(id);
+      if(!Array.isArray(idx.eventIds)||idx.eventIds.length>4096)return [];
+      for (const id of idx.eventIds) {
+        const e = await this.legacyEvent(id);
         if (e) out.push(e);
       }
       return out;
@@ -127,12 +135,14 @@ export class HfmFundamentalsStorage {
 
   async saveSnapshotPackage(pkg: HfmFundamentalsPackage): Promise<void> {
     await this.ensureReady();
+    await atomicWrite(this.snapshotPath(pkg.packageId), JSON.stringify(pkg));
     await atomicWrite(this.snapshotPath(pkg.snapshotId), `${JSON.stringify(pkg, null, 2)}\n`);
   }
 
   async loadSnapshotPackage(snapshotId: string): Promise<HfmFundamentalsPackage | null> {
     try {
-      const raw = await fs.readFile(this.snapshotPath(snapshotId), "utf8");
+      const legacy = path.join(this.snapshotsDir,snapshotId.replace(/[^a-zA-Z0-9._:-]+/g,"_").slice(0,180)+".json");
+      const raw = await fs.readFile(existsSync(this.snapshotPath(snapshotId))?this.snapshotPath(snapshotId):legacy, "utf8");
       return JSON.parse(raw) as HfmFundamentalsPackage;
     } catch {
       return null;
@@ -141,32 +151,11 @@ export class HfmFundamentalsStorage {
 
   async tryAcquireRefreshLock(holder: string, ttlMs = 120_000): Promise<boolean> {
     await this.ensureReady();
-    const p = this.refreshLockPath();
-    try {
-      const raw = await fs.readFile(p, "utf8");
-      const lock = JSON.parse(raw) as { holder?: string; untilMs?: number };
-      if (lock.untilMs && lock.untilMs > Date.now() && lock.holder !== holder) {
-        return false;
-      }
-    } catch {
-      /* no lock */
-    }
-    await atomicWrite(
-      p,
-      `${JSON.stringify({ holder, untilMs: Date.now() + ttlMs, at: new Date().toISOString() }, null, 2)}\n`,
-    );
-    return true;
+    return this.ledger.acquire(holder,ttlMs);
   }
 
   async releaseRefreshLock(holder: string): Promise<void> {
-    try {
-      const raw = await fs.readFile(this.refreshLockPath(), "utf8");
-      const lock = JSON.parse(raw) as { holder?: string };
-      if (lock.holder && lock.holder !== holder) return;
-      await fs.unlink(this.refreshLockPath());
-    } catch {
-      /* ignore */
-    }
+    this.ledger.release(holder);
   }
 
   async pruneOlderThan(days = HFM_FUNDAMENTALS_RETENTION_DAYS): Promise<number> {

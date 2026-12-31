@@ -66,6 +66,10 @@ jobs:
           tests/unit/ai/forex-ai/phase418e-market-evidence.test.ts
           tests/unit/scripts/load-operator-env.test.ts
 
+      - name: Run Phase 14 economic authority and calendar regressions
+        run: |
+          npx vitest run --no-cache --maxWorkers=1 --minWorkers=1 tests/unit/ai/market-data/mt5-hfm-{calendar-scheduler,fundamentals-phase7-calendar,phase07-external-market-intelligence,phase14-authority}.test.ts
+
       - name: Run Phase 1 HFM market-data quality regressions
         run: >
           npx vitest run

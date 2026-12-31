@@ -1,3 +1,4 @@
+import {economicDecision,attachEconomicDecision} from "../analysis/external-market-intelligence/economic-decision.js";
 import { awaitObservedSecond, loadFibCatalog, resolvePointInTimeFibCatalog } from "../analysis/fibonacci/catalog.js";
 import { pressureCurrentContext } from "../analysis/buyer-seller-pressure/assess-buyer-seller-pressure.js";
 import { getHfmQuoteService } from "../../quote-service.js";
@@ -1918,5 +1919,16 @@ export async function runMifHfmOpportunityPipelineLive(
     };
   }
 
+  if(policyGate.outcome.enforcementActive && result.deepTechnicalIntelligence) {
+    try {
+      const dti=result.deepTechnicalIntelligence;
+      attachEconomicDecision(result,await economicDecision({symbol,timeframe:result.primaryTimeframe,
+        cutoff:assessmentTimestamp,historical:input.revisionCutoffUtcSec!=null,dti,
+        quality:policyGate.qualityWire,server:fibSource?.catalog?.server??null,
+        observationDigest:dti.sourceObservationDigest??null}));
+    } catch {
+      result = {...result, warnings:[...result.warnings, "ECONOMIC_CONTEXT_UNAVAILABLE"]};
+    }
+  }
   return result;
 }
