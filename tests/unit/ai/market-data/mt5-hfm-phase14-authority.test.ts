@@ -115,7 +115,7 @@ it('only applies reviewed economic semantics in a compatible controlled scope',(
 })
 
 import { catalogLegs } from '../../../../ai/market-data/mt5-hfm/fundamentals/impact.js'
-import { applicableTechnicalDecision } from '../../../../ai/market-data/mt5-hfm/mif/analysis/external-market-intelligence/economic-decision.js'
+import { applicableTechnicalDecision, technicalBindingWithheldReasons } from '../../../../ai/market-data/mt5-hfm/mif/analysis/external-market-intelligence/economic-decision.js'
 
 it('binds current evidence to HFM catalog, time, observation and decision authority',()=>{
   for(const symbol of ['EURUSD','USDJPY','GBPUSD','XAUUSD','EURUSD.m'.toUpperCase()]){
@@ -131,6 +131,45 @@ it('binds current evidence to HFM catalog, time, observation and decision author
       expect(check(change)).toBeNull()
     expect(catalogLegs(symbol,{...instrument,baseCurrency:'XXX'} as never)).toEqual([])
   }
+})
+
+it('keeps a restored material revision selectable without rewriting first sight',()=>{
+  const file=join(mkdtempSync(join(tmpdir(),'ledger-restore-')),'test.db')
+  const ledger=new EconomicLedger(file)
+  const forecast=(n:number,value:string)=>normalizeSmtEvent({ts,time:at(0),title:'CPI',currency:'USD',id:'one',forecast:value,previous:'1%',actual:'',status:'scheduled',impact:'high'},at(n))!
+  const first=forecast(1,'2%'), revised=forecast(3,'3%'), restored=forecast(5,'2%')
+  for (const row of [first, revised, restored]) ledger.publish([row], null)
+  expect(ledger.at(at(1))?.events[0]?.forecast).toBe('2%')
+  expect(ledger.at(at(3))?.events[0]?.forecast).toBe('3%')
+  const current=new EconomicLedger(file).at(at(5))?.events[0]
+  expect(current?.forecast).toBe('2%')
+  expect(current?.firstSeenAtUtc).toBe(at(1))
+  expect(current?.retrievedAtUtc).toBe(at(5))
+  expect(ledger.at(at(3))?.events[0]?.forecast).toBe('3%')
+  const cancelled=normalizeSmtEvent({ts,time:at(0),title:'CPI',currency:'USD',id:'two',forecast:'2%',previous:'1%',actual:'',status:'cancelled',impact:'high'},at(3))!
+  const scheduled=normalizeSmtEvent({ts,time:at(0),title:'CPI',currency:'USD',id:'two',forecast:'2%',previous:'1%',actual:'',status:'scheduled',impact:'high'},at(1))!
+  const again=normalizeSmtEvent({ts,time:at(0),title:'CPI',currency:'USD',id:'two',forecast:'2%',previous:'1%',actual:'',status:'scheduled',impact:'high'},at(5))!
+  const other=new EconomicLedger(join(mkdtempSync(join(tmpdir(),'ledger-cancel-')),'test.db'))
+  for (const row of [scheduled, cancelled, again]) other.publish([row], null)
+  expect(other.at(at(3))?.events[0]?.status).toBe('cancelled')
+  expect(other.at(at(5))?.events[0]?.status).toBe('scheduled')
+  expect(other.at(at(5))?.events[0]?.firstSeenAtUtc).toBe(at(1))
+  const released=event(2,'4%'), corrected=event(4,'6%'), restoredActual=event(6,'4%')
+  const actuals=new EconomicLedger(join(mkdtempSync(join(tmpdir(),'ledger-actual-')),'test.db'))
+  for (const row of [released, corrected, restoredActual]) actuals.publish([row], null)
+  expect(actuals.at(at(6))?.events[0]?.qualityWarnings).toContain('REVISION_SOURCE_ORDER_UNKNOWN')
+  expect(actuals.at(at(2))?.events[0]?.actual).toBe('4%')
+})
+
+it('names the same-request technical binding withhold without admitting analysis',()=>{
+  const instrument={providerId:'HFM_MT5',providerSymbol:'EURUSD',catalogVersion:'control',metadataComplete:true,baseCurrency:'EUR',quoteCurrency:'USD'}
+  const dti={providerId:'HFM_MT5',instrument,providerSymbol:'EURUSD',primaryTimeframe:'H1',status:'DEGRADED',
+    inputIdentity:'input',assessmentId:'assessment',decisionIdentity:'decision',sourceObservationDigest:'obs',
+    marketFreshness:{currentLiveEvidenceEligible:false},evaluationScope:'LIVE',assessmentTimestamp:at(0),
+    decisionTimeAuthority:'KNOWN',decisionUsableTimeSec:ts}
+  const reasons=technicalBindingWithheldReasons({symbol:'EURUSD',timeframe:'H1',server:'fixture',historical:false,cutoff:at(0),quality:{status:'VALID'},observationDigest:'obs',dti:dti as never})
+  expect(applicableTechnicalDecision({symbol:'EURUSD',timeframe:'H1',server:'fixture',historical:false,cutoff:at(0),quality:{status:'VALID'},observationDigest:'obs',dti:dti as never})).toBeNull()
+  expect(reasons).toEqual(expect.arrayContaining(['DTI_STATUS_DEGRADED','LIVE_EVIDENCE_INELIGIBLE']))
 })
 
 it('retains a committed generation on lease loss and partial invalid writes',()=>isolated(async()=>{
