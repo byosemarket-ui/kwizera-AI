@@ -1,4 +1,4 @@
-import {economicDecision} from "../../ai/market-data/mt5-hfm/mif/analysis/external-market-intelligence/economic-decision.js";
+import {economicDecision, technicalBindingWithheldReasons} from "../../ai/market-data/mt5-hfm/mif/analysis/external-market-intelligence/economic-decision.js";
 import { awaitObservedSecond, loadFibCatalog } from "../../ai/market-data/mt5-hfm/mif/analysis/fibonacci/catalog.js";
 import { deepTechnicalMarketContext } from "../../ai/market-data/mt5-hfm/mif/analysis/deep-technical-intelligence/market-freshness.js";
 import { randomUUID } from "node:crypto";
@@ -4620,11 +4620,21 @@ export async function handleMt5HfmMifApi(
       : null;
     if(economicRequest) {
       const primary=bundles.find(b=>b.timeframe===primaryTimeframe);
-      const decision=await economicDecision({symbol,timeframe:primaryTimeframe,cutoff:assessmentTimestamp,
+      const bindingInput={symbol,timeframe:primaryTimeframe,cutoff:assessmentTimestamp,
         historical:false,dti:assessment,quality:technicalGate.qualityWire,server:fibSource?.catalog?.server??null,
-        observationDigest:primary?.sourceObservationDigest??null});
+        observationDigest:primary?.sourceObservationDigest??null};
+      const decision=await economicDecision(bindingInput);
+      const withheld=decision.technical?null:{
+        outcome:"WITHHELD" as const,
+        reasons:technicalBindingWithheldReasons(bindingInput),
+        dtiStatus:assessment?.status??null,
+        currentLiveEvidenceEligible:assessment?.marketFreshness?.currentLiveEvidenceEligible??null,
+        assessmentId:assessment?.assessmentId??null,
+        engine4Decision:technicalGate.outcome.decision,
+        engine4Allowed:technicalGate.outcome.allowed,
+      };
       const response={ok:!!decision.technical,providerId:MIF_PROVIDER_ID,symbol,
-        ...(decision.technical?decision:{error:{code:"E4_POLICY_DENIED",message:"Technical authority withheld. Calendar remains informational."}}),
+        ...(decision.technical?decision:{error:{code:"E4_POLICY_DENIED",message:"Technical authority withheld. Calendar remains informational."},technicalBinding:withheld}),
         persisted:false,placesOrders:false,mutatesBroker:false,callsOpenAi:false,acceptsForExecution:false};
       assertNoSecretsInMt5HfmPayload(response);
       sendJson(res,decision.technical?200:422,response);

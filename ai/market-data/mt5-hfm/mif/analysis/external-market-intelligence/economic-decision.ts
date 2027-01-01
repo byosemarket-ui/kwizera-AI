@@ -33,6 +33,35 @@ export function applicableTechnicalDecision(input:Decision) {
     inputIdentity:d.inputIdentity,server:input.server,qualityDigest:digest(input.quality),cutoff:input.cutoff};
 }
 
+/** Same-request reasons for a withheld technical binding. Does not admit analysis. */
+export function technicalBindingWithheldReasons(input:Decision): string[] {
+  const reasons:string[]=[];
+  const d=input.dti;
+  if (!d) reasons.push("DTI_ABSENT");
+  if (!input.server) reasons.push("CATALOG_SERVER_ABSENT");
+  if (!input.quality) reasons.push("QUALITY_ABSENT");
+  if (!input.observationDigest) reasons.push("OBSERVATION_DIGEST_ABSENT");
+  if (!Number.isFinite(utc(input.cutoff))) reasons.push("CUTOFF_INVALID");
+  if (d) {
+    if (d.sourceObservationDigest!==input.observationDigest) reasons.push("OBSERVATION_DIGEST_MISMATCH");
+    if (d.providerId!=="HFM_MT5") reasons.push("PROVIDER_MISMATCH");
+    if (d.providerSymbol!==input.symbol) reasons.push("SYMBOL_MISMATCH");
+    if (d.primaryTimeframe!==input.timeframe) reasons.push("TIMEFRAME_MISMATCH");
+    if (!catalogLegs(input.symbol,d.instrument).length) reasons.push("CATALOG_LEGS_ABSENT");
+    if (!d.inputIdentity) reasons.push("INPUT_IDENTITY_ABSENT");
+    if (!d.assessmentId) reasons.push("ASSESSMENT_ID_ABSENT");
+    if (!d.decisionIdentity) reasons.push("DECISION_IDENTITY_ABSENT");
+    if (d.assessmentTimestamp!==input.cutoff) reasons.push("CUTOFF_MISMATCH");
+    if (d.evaluationScope!==(input.historical?"HISTORICAL_AS_OF":"LIVE")) reasons.push("SCOPE_MISMATCH");
+    if (!["WARNING","VALID"].includes(d.status)) reasons.push("DTI_STATUS_"+d.status);
+    if (!input.historical && !d.marketFreshness?.currentLiveEvidenceEligible) reasons.push("LIVE_EVIDENCE_INELIGIBLE");
+    if (d.decisionTimeAuthority!=="KNOWN") reasons.push("DECISION_TIME_UNKNOWN");
+    if (d.decisionUsableTimeSec==null) reasons.push("USABLE_TIME_ABSENT");
+    else if (d.decisionUsableTimeSec*1000>utc(input.cutoff)) reasons.push("USABLE_TIME_AFTER_CUTOFF");
+  }
+  return reasons;
+}
+
 // In-memory binding only. Never deserialize a browser claim into an admitted decision.
 const bindings=new WeakMap<object,ReturnType<typeof applicableTechnicalDecision>>();
 export function bindingFor(pkg:object) { return bindings.get(pkg)??null; }
